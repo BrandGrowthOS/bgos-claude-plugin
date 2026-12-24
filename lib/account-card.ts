@@ -11,6 +11,8 @@ import { readRaw, writeWhole } from './watcher-limit.mjs'
 const RETRY_MS = 60_000
 const POLL_MS = 10_000
 const TAP_MAX_AGE_MS = 90_000
+/** How long a stop that cannot be offered stands before the owner is told to look in the window. */
+const UNOFFERED_MS = 5 * 60_000
 /**
  * The owner's own tap on this card, too late to authorize a key: what they are told. One card per stop
  * (round 6, rvacctscreen5 N1): the card is retired then, never posted again, so the notice promises none.
@@ -23,6 +25,8 @@ type Receipt = {
   serial?: number
   /** The owner tapped this card too late and was told; the card is retired (settled). */
   expired?: boolean
+  /** The owner was told to finish in the agent's window, because this stop could not be offered as a card. */
+  told?: boolean
 }
 
 // Only a failed connection establishment proves the request never arrived.
@@ -67,7 +71,8 @@ export function createAccountCardIntake(deps: {
   findCard: (chat: string, callbackData: string) => Promise<CardRow | null>
   readMessage: (chat: string, id: number) => Promise<CardRow | null>
   copy: (key: string, approval: { frame: string; validFrom: number }) => Promise<{ outcome: string }>
-  notify: (chat: string, text: string) => Promise<void>
+  /** 'rejected': the server refused it, for certain. */
+  notify: (chat: string, text: string) => Promise<void | 'rejected'>
   log: (line: string) => void
 }) {
   const path = join(deps.dir, 'account-card.json')
@@ -78,29 +83,76 @@ export function createAccountCardIntake(deps: {
     writeWhole(deps.fs, path, text, { mode: 0o600 })
     if (readRaw(deps.fs, path).raw !== text) throw new Error('account card receipt was not saved')
   }
+  const readReceipt = (): { card: Receipt | null } | null => {
+    const { raw, unreadable } = readRaw(deps.fs, path)
+    if (unreadable) return null
+    try {
+      return { card: JSON.parse(raw ?? 'null') }
+    } catch {
+      deps.log('account screen: cannot verify card receipt')
+      return null
+    }
+  }
+  const agentLabel = () => {
+    const name = deps.agentName()
+    return name && !name.includes('@') ? name : 'Your agent'
+  }
+  /** The stop that cannot be offered now, since when, and when its notice may be tried (again). */
+  let unoffered: { key: string; sinceMs: number; nextMs: number } | null = null
+  /**
+   * rvplug533 (finding 3): a stop that cannot stand behind a card is never kept from the owner. Once it has
+   * stood for UNOFFERED_MS (a redraw or a screen read wrong is over by then: the watcher and this daemon both
+   * look again every minute), the owner is told once where to finish. The receipt says so before the notice
+   * goes out, so a daemon that restarts does not say it again; a later card for the same stop stays possible.
+   */
+  const tellManually = async (stop: { key: string }) => {
+    const now = deps.now()
+    if (unoffered?.key !== stop.key) unoffered = { key: stop.key, sinceMs: now, nextMs: now + UNOFFERED_MS }
+    if (now < unoffered.nextMs) return
+    const chat = deps.ownerChat()
+    const receipt = readReceipt()
+    if (!chat || !receipt) return
+    const card = receipt.card?.key === stop.key ? receipt.card : null
+    if (card && (card.told || card.manualNotice || (card.id !== 0 && card.settled))) return
+    unoffered.nextMs = now + RETRY_MS
+    const before: Receipt = card ?? { key: stop.key, id: 0, chat, digest: '', settled: false, rejected: true }
+    save({ ...before, told: true })
+    let sent: void | 'rejected' = undefined
+    try {
+      sent = await deps.notify(chat, `${agentLabel()} may be waiting on Claude's account screen. I could not verify that screen, so I cannot offer the choice here. Nothing was copied, and automatic typing is paused. Open the agent window to check the account and choose there.`)
+    } catch (err) {
+      if (neverConnected(err)) sent = 'rejected'
+      else deps.log('account screen: window notice unconfirmed')
+    }
+    if (sent === 'rejected') save(before)
+  }
   return {
     async tick() {
       const stop = readAccountStop(deps.fs, deps.dir)
-      if (!stop?.login || deps.claude() !== stop.claudePid || !sameAccountSession(stop, deps.session()) ||
-          !stop.frame || !Number.isFinite(stop.validFrom)) return
-      if (stop.key === pollingKey && deps.now() < nextTry) return
-      pollingKey = stop.key
-      const { raw, unreadable } = readRaw(deps.fs, path)
-      if (unreadable) return
-      let card: Receipt | null
-      try {
-        card = JSON.parse(raw ?? 'null')
-      } catch {
-        deps.log('account screen: cannot verify card receipt')
+      if (!stop || deps.claude() !== stop.claudePid) return
+      const session = deps.session()
+      const login = deps.login()
+      const same = sameAccountSession(stop, session)
+      // Whether this stop can stand behind a card: its login, conversation and screen are known and are the ones here.
+      if (!same || !stop.frame || !Number.isFinite(stop.validFrom) || !login || loginToken(login) !== stop.login) {
+        if (!stop.sessionId || !session || same) await tellManually(stop)
         return
       }
+      if (stop.actionable) unoffered = null
+      if (stop.key === pollingKey && deps.now() < nextTry) return
+      const receipt = readReceipt()
+      if (!receipt) return
+      let { card } = receipt
+      if (stop.actionable !== true && (card?.key !== stop.key || card.rejected === true)) {
+        await tellManually(stop)
+        return
+      }
+      pollingKey = stop.key
       // Older installations marked acknowledgements without an id settled.
       // They have never read an answer and can still reconcile the original.
       if (card?.key === stop.key && card.id !== 0 && card.settled) return
       const chat = deps.ownerChat()
       if (!chat) return
-      const login = deps.login()
-      if (!login || loginToken(login) !== stop.login) return
       // login: is reserved for daemon buttons. A generic tap event never reaches the session. A card that
       // 0.92.76 posted again for the same stop kept its own (":<serial>"): its tap is read by that callback.
       const serial = card?.key === stop.key && Number.isSafeInteger(card.serial) && card.serial! > 0 ? card.serial! : 0
@@ -109,13 +161,11 @@ export function createAccountCardIntake(deps: {
       // when the server refused it (as it was). A receipt that 0.92.76 left expired and unsettled, waiting
       // for a fresh card, is read again below and retired with the window instructions.
       if (card?.key !== stop.key || card.rejected === true) {
-        if (stop.actionable !== true) return
-        const name = deps.agentName()
-        const text = accountScreenText(name && !name.includes('@') ? name : 'Your agent')
+        const text = accountScreenText(agentLabel())
         nextTry = deps.now() + RETRY_MS
         // Persist intent before handing anything to the network. An id of zero and
         // no acknowledgement means reconcile, even after a crash or a lost reply.
-        const pending: Receipt = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false, attemptedAt: deps.now(), ...(serial ? { serial } : {}) }
+        const pending: Receipt = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false, attemptedAt: deps.now(), ...(serial ? { serial } : {}), ...(card?.key === stop.key && card.told ? { told: true } : {}) }
         save(pending)
         let id
         try {
@@ -150,7 +200,7 @@ export function createAccountCardIntake(deps: {
               deps.ownerChat() === chat && deps.claude() === stop.claudePid && deps.login() === login &&
               sameAccountSession(stop, deps.session()) && readAccountStop(deps.fs, deps.dir)?.key === stop.key) {
             nextTry = deps.now() + RETRY_MS
-            await deps.notify(chat, 'I could not verify delivery of the account choice. Open the agent window to check the account and choose there.')
+            if (await deps.notify(chat, 'I could not verify delivery of the account choice. Open the agent window to check the account and choose there.') === 'rejected') return
             save({ ...card, manualNotice: true })
           }
           return

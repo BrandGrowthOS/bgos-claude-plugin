@@ -47,7 +47,7 @@
 //                      path from $TMUX. Zero supervisor changes needed.
 //   BGOS_REMOTE_COMPACT=off  hard opt-out, wins over everything.
 
-import { isComposerFooter, plainComposer } from './account-screen.mjs'
+import { composerOf, isComposerFooter, plainComposer, TITLED_RULE_RE, topsBox } from './account-screen.mjs'
 import { GOAL_CONDITION_MAX } from './goal-status.ts'
 
 /** The runtime's own cap on a /goal condition, shared with the lane's mapper
@@ -249,7 +249,7 @@ export function buildProbeArgs(t: TmuxTarget): string[] {
 // its exact switch dialog). The other controls use a plain composer capture.
 type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?: boolean }
 
-export { isComposerFooter }
+export { isComposerFooter, TITLED_RULE_RE, topsBox }
 
 function tmuxCommandIndex(argv: readonly string[]) {
   return argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
@@ -257,6 +257,26 @@ function tmuxCommandIndex(argv: readonly string[]) {
 
 export function isTmuxKeyCommand(argv: readonly string[]): boolean {
   return argv[tmuxCommandIndex(argv)] === 'send-keys'
+}
+
+/** A turn that runs redraws its spinner and its reply several times a second, above the message box. The key goes
+ *  into the box: both reads must show a known pane, with the box and its footer the same, cell for cell. */
+function sameBox(before: string, after: string): boolean {
+  const [a, b] = [composerOf(before, true), composerOf(after, true)]
+  return a !== null && b !== null && a.box === b.box
+}
+
+/** Whether the box holds exactly the line this sequence typed, wrapped onto more rows: a goal condition can be
+ *  wider than the box. Only the blanks where a row ends may differ. */
+function holdsWrapped(pane: string, typed: string): boolean {
+  const rows = (composerOf(pane, true)?.draft ?? '').split('\n').map((row) => row.trim())
+  if (rows.length < 2) return false
+  let rest = typed.trim()
+  for (const row of rows) {
+    if (!row || !rest.startsWith(row)) return false
+    rest = rest.slice(row.length).trimStart()
+  }
+  return !rest
 }
 
 /** Capture again after every delay. No automatic Enter without the literal
@@ -269,7 +289,8 @@ export async function guardedTmux(argv: string[], run: (args: string[]) => Promi
   const capture = [...argv.slice(0, command), 'capture-pane', '-p', ...(styled ? ['-e'] : []), '-t', argv[command + 2]!]
   const pane = await run(capture)
   const plain = styled ? pane.replace(/\x1b\[[0-9;:]*m/g, '') : pane
-  const composer = plainComposer(plain)
+  const typed = expected && 'composer' in expected ? expected.composer : ''
+  const composer = plainComposer(plain) ?? (typed && holdsWrapped(plain, typed) ? typed : null)
   if (expected && 'approvedPane' in expected) {
     if (pane !== expected.approvedPane) throw new Error('model control pane changed')
     if (composer === null) {
@@ -287,7 +308,8 @@ export async function guardedTmux(argv: string[], run: (args: string[]) => Promi
       throw new Error('account screen or expected composer not visible')
     }
   }
-  if (await run(capture) !== pane) throw new Error('tmux pane changed')
+  const again = await run(capture)
+  if (again !== pane && (styled || !sameBox(pane, again))) throw new Error('tmux pane changed')
   return run(argv)
 }
 

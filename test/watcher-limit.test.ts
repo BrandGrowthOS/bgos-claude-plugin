@@ -1738,6 +1738,26 @@ for (const platform of ['win32', 'linux']) {
   }
 }
 
+for (const platform of ['win32', 'linux']) {
+  test('rvplug533 4: ' + platform + ' an account stop of a claude that ended does not hold the limit watch back; one of a living claude does', async () => {
+    for (const alive of [false, true]) {
+      const r = platform === 'win32' ? winRig() : linuxRig()
+      const fs = agentFs(r)
+      writeTranscript(fs, r, [limitRecord()])
+      switchAccount(fs, r, SWAP_AT)
+      const clock = fakeClock(SWAP_AT + MIN)
+      const stop = r.stateDir + (platform === 'win32' ? '\\' : '/') + 'account-stop.json'
+      fs.writeFile(stop, JSON.stringify({ schemaVersion: 1, key: 'd'.repeat(32), claudePid: 6001, login: null, source: null, actionable: false, sessionId: null, sessionGeneration: null, frame: null, validFrom: 0 }))
+      const helper = platform === 'win32' ? fakeHelper(() => picker()) : fakeTmux(socketOf(r), () => picker())
+      const { ctx } = ctxFor(r, fs, clock, helper.exec)
+      const pidAlive = ctx.pidAlive
+      await runLimitPass({ ...ctx, pidAlive: (pid: number) => pid === 6001 ? alive : pidAlive(pid) })
+      assert.equal(helper.calls.filter(c => c.args.includes('press') || c.args.includes('send-keys')).length, alive ? 0 : 1, `alive: ${alive}`)
+      assert.equal(fs.exists(stop), alive)
+    }
+  })
+}
+
 test('round 4 limit recovery rechecks a pending account choice as late as the key writer', async () => {
   for (const platform of ['linux', 'win32']) {
     const r = platform === 'win32' ? winRig() : linuxRig()

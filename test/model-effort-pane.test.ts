@@ -39,6 +39,26 @@ function screen(...lines: string[]): string {
   return ['● Done. The tests pass.', '', ...lines, '  ⏵⏵ accept edits on (shift+tab to cycle)', ''].join('\n')
 }
 
+test('rvplug533 2: a box whose top line carries the chat\'s title is read as any other; a line that is not that box\'s own is not', () => {
+  const titled = (title: string, cells = title.length) => `${'─'.repeat(60 - cells - 3)} ${title} ─`
+  const TITLED = titled('Reply with the word ok. (Branch)')
+  assert.equal([...TITLED].length, 60)
+  const cursor = { x: 2, y: 3, visible: true }
+  const idle = screen(TITLED, `❯\u00a0${INV} ${UNINV}`, RULE)
+  assert.equal(readComposer(idle), 'empty')
+  assert.equal(readComposer(idle, cursor), 'empty')
+  assert.equal(readComposer(screen(TITLED, `❯ rm -rf${INV} ${UNINV}`, RULE)), 'draft')
+  assert.equal(composerText(screen(TITLED, '❯ /model opus', RULE)), '/model opus')
+  // the footer of a turn that runs, with the effort marker (2.1.354)
+  const running = ['● Working.', '', TITLED, `❯\u00a0${INV} ${UNINV}`, RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents', `${' '.repeat(40)}◐ medium · /effort`, ''].join('\n')
+  assert.equal(readComposer(running), 'empty')
+  for (const top of [TITLED.slice(1), `─${TITLED}`, TITLED.replace(/ ─$/, ''), 'Reply with the word ok.']) {
+    assert.equal(readComposer(screen(top, `❯\u00a0${INV} ${UNINV}`, RULE)), 'unknown', top)
+  }
+  // the title is never the bottom line
+  assert.equal(readComposer(screen(RULE, `❯\u00a0${INV} ${UNINV}`, TITLED)), 'unknown')
+})
+
 test('pane state: alive, dead, in a mode, and garbage', () => {
   assert.deepEqual(parsePaneState('%7:/dev/ttys012:0:0:4242\n'), {
     paneId: '%7', tty: '/dev/ttys012', dead: false, inMode: false, pid: 4242,

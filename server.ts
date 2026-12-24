@@ -548,7 +548,7 @@ import {
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
 import { createAccountCardIntake, findAccountCardRow } from './lib/account-card.js'
-import { ACCOUNT_STOP_FILE_NAME, copyAccountForOwner } from './lib/watcher-account.mjs'
+import { ACCOUNT_STOP_FILE_NAME, ACCOUNT_STOP_TEND_MS, accountStopPending, copyAccountForOwner, tendAccountStop } from './lib/watcher-account.mjs'
 import { agentLoginEmail } from './lib/claude-login-email.mjs'
 import { defaultLimitHelperDir, limitTmuxPath } from './lib/limit-keys.mjs'
 import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
@@ -2771,7 +2771,7 @@ async function sendConnectionNotice(chatId: string, text: string, button?: { tex
 async function runTmux(argv: string[]): Promise<string> {
   if (isTmuxKeyCommand(argv)) {
     const dir = agentStateDir(homedir(), ASSISTANT_ID)
-    if (dir && existsSync(pathJoin(dir, ACCOUNT_STOP_FILE_NAME))) throw new Error('account decision pending')
+    if (dir && accountStopPending(nodeFs(), dir, agentClaudePid())) throw new Error('account decision pending')
   }
   return (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout
 }
@@ -23171,21 +23171,43 @@ async function main(): Promise<void> {
         const sender = row.senderAssistantId ?? row.sender_assistant_id
         return sender == null || String(sender) === ASSISTANT_ID ? row : null
       }
+      const sendAccountNotice = async (chat: string, text: string, button?: { text: string; callbackData: string }) => {
+        try {
+          return await sendConnectionNotice(chat, text, button)
+        } catch (err) {
+          // Retry only an explicit refusal. Timeouts and server errors may follow acceptance.
+          if ([400, 401, 403, 404, 422, 429].includes(httpStatusOf(err) ?? 0)) return 'rejected' as const
+          throw err
+        }
+      }
+      // This agent's screen, for the walk after a tap and for the look at a stop that stands.
+      const accountScreen = () => {
+        const ctx = { home: homedir(), env: process.env, platform: process.platform, fs: accountFs }
+        const row = process.platform === 'win32'
+          ? listAgents(ctx).find(a => a.assistantId === ASSISTANT_ID)
+          : { assistantId: ASSISTANT_ID, stateDir: accountNoticeDir }
+        return row ? { row, ctx: {
+          ...ctx, claude: activeClaude, pidAlive: defaultPidAlive, now: Date.now, log,
+          tmuxPath: limitTmuxPath(ctx), helperDir: defaultLimitHelperDir(), exec: nodeExec(),
+          sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
+        } } : null
+      }
+      // The Helper's pass covers only agents it keeps running: a question answered in the window must not
+      // hold this agent's typing back for good (rvplug533).
+      let nextAccountTend = 0
+      const tendAccount = async () => {
+        if (Date.now() < nextAccountTend || !accountFs.exists(pathJoin(accountNoticeDir, ACCOUNT_STOP_FILE_NAME))) return
+        nextAccountTend = Date.now() + ACCOUNT_STOP_TEND_MS
+        const screen = accountScreen()
+        if (screen) await tendAccountStop(screen.row, screen.ctx)
+      }
       const accountCards = createAccountCardIntake({
         dir: accountNoticeDir, fs: accountFs, now: Date.now, ownerId: USER_ID, log,
         agentName: () => accountAgentName, login: agentLoginEmail, claude: activeClaude, session: currentAccountSession,
         ownerChat: () => lockHeld && !updateDrainMode
           ? mainChatIds.find(id => chatOwnership.isOwners(id) && !groupChatIds.has(id) && !meetingChatIds.has(id) && !humanMessageEdits.isChatDeleted(id)) ?? null
           : null,
-        post: async (chat, text, button) => {
-          try {
-            return await sendConnectionNotice(chat, text, button)
-          } catch (err) {
-            // Retry only an explicit refusal. Timeouts and server errors may follow acceptance.
-            if ([400, 401, 403, 404, 422, 429].includes(httpStatusOf(err) ?? 0)) return 'rejected' as const
-            throw err
-          }
-        },
+        post: sendAccountNotice,
         findCard: async (chat, callbackData) => {
           const raw = await bgosGet(
             `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&limit=100`,
@@ -23194,7 +23216,7 @@ async function main(): Promise<void> {
           const match = findAccountCardRow(raw.messages, callbackData)
           return match && accountRow(match)
         },
-        notify: async (chat, text) => { await sendConnectionNotice(chat, text) },
+        notify: async (chat, text) => { if (await sendAccountNotice(chat, text) === 'rejected') return 'rejected' },
         readMessage: async (chat, id) => {
           const raw = await bgosGet(
             `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&afterId=${id - 1}&beforeId=${id + 1}&limit=1`,
@@ -23203,16 +23225,10 @@ async function main(): Promise<void> {
           return accountRow(raw.messages?.find(m => m.message.id === id)?.message)
         },
         copy: async (key, approval) => {
-          const ctx = { home: homedir(), env: process.env, platform: process.platform, fs: accountFs }
-          const row = process.platform === 'win32'
-            ? listAgents(ctx).find(a => a.assistantId === ASSISTANT_ID)
-            : { assistantId: ASSISTANT_ID, stateDir: accountNoticeDir }
-          if (!row) return { outcome: 'no_console' }
-          const result = await copyAccountForOwner(row, {
-            ...ctx, approval, login: agentLoginEmail, claude: activeClaude, session: currentAccountSession, pidAlive: defaultPidAlive, now: Date.now, log,
-            tmuxPath: limitTmuxPath(ctx), helperDir: defaultLimitHelperDir(), exec: nodeExec(),
-            sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
-          }, key)
+          const screen = accountScreen()
+          if (!screen) return { outcome: 'no_console' }
+          const { row, ctx } = screen
+          const result = await copyAccountForOwner(row, { ...ctx, approval, login: agentLoginEmail, session: currentAccountSession }, key)
           if (result.outcome !== 'answered') log(`account screen: ${result.outcome}`)
           return result
         },
@@ -23250,7 +23266,8 @@ async function main(): Promise<void> {
       setInterval(() => {
         if (accountNoticeBusy) return
         accountNoticeBusy = true
-        void Promise.all([accountCards.tick(), accountNotices.tick()])
+        const cards = tendAccount().catch(() => log('account screen: could not look at the screen again')).then(() => accountCards.tick())
+        void Promise.all([cards, accountNotices.tick()])
           .catch(() => log('account notice: could not read the card or notice'))
           .finally(() => {
             accountNoticeBusy = false

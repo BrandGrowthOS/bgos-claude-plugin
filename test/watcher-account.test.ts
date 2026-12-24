@@ -17,12 +17,12 @@ import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { createAccountCardIntake } from '../lib/account-card.ts'
-import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, copyAccountForOwner, decideAccountLook, loginToken, runAccountPass } from '../lib/watcher-account.mjs'
+import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, accountStopPending, copyAccountForOwner, decideAccountLook, dropEndedAccountStop, loginToken, runAccountPass, tendAccountStop } from '../lib/watcher-account.mjs'
 import { START_WATCH_SECONDS } from '../lib/account-keys.mjs'
 import { recoveredChat } from '../lib/account-screen.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, pretendClaude, pretendClock, shown } from './helpers/account-screens'
+import { CHAT, LIVE_354, LOGIN_354, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, looks354, pretendClaude, pretendClock, shown } from './helpers/account-screens'
 import { memoryFs } from './helpers/memory-fs'
 
 const MIN = 60_000
@@ -189,7 +189,14 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
     const key = json(at('.bgos-agent', '912', 'account-stop.json')).key
     return { agents: [{ id: '912', ...await copy(key, over) }] }
   }
+  /** The daemon's own look at a stop that stands (server.ts, about once a minute), with no watcher around. */
+  const tend = async (over: Record<string, unknown> = {}, afterMs = MIN) => {
+    await clock.sleep(afterMs)
+    publish()
+    return tendAccountStop({ assistantId: '912', stateDir, launcherLive: true }, { ...context(over), claude: () => state.claudePid as number, ...over })
+  }
   return {
+    tend, stateDir, context, publish,
     session: () => json(at('.bgos-plugin-state', '912', 'agent-state.json')),
     fs, clock, claude, signIn, daemon, pass, tap, copy, execs, watchers, logs, reads, keyOrder, home, at, cwd,
     watchPath: at('.bgos-agent', 'watcher', ACCOUNT_WATCH_FILE_NAME),
@@ -465,6 +472,9 @@ const recordedLive = (() => {
     '2.1.310 light-tc pasted': plain(fixture('claude-2.1.310-composer/light-tc-4-pasted-multiline.ansi')),
     '2.1.319 launch line on the rule': plain(fixture('claude-2.1.319-composer/pane.ansi')),
     '2.1.353 at 80': shown(trust.screen + trust.down.join('') + trust.live, 80, 30),
+    // rvplug533 (finding 2): the pane that really stands after Copy and Continue, the title in the box's top line
+    '2.1.354 after the copy, titled': LIVE_354['after Copy and Continue, the title in the top line']!.pane,
+    '2.1.354 in a turn': LIVE_354['in a turn']!.pane,
   }
 })()
 
@@ -846,6 +856,204 @@ test('a live recovery during the walk retires the stop before a same-PID recurre
   assert.equal(new Set(callbacks).size, 2)
   assert.notEqual(c.stop().key, first)
   assert.equal((await c.copy(first)).why, 'stop_changed')
+})
+
+// -- rvplug533 -----------------------------------------------------------------------------------------------
+
+/** The recorded 2.1.354 question, which takes its five recorded keys and then shows the pane recorded after them. */
+function recorded354(c: ReturnType<typeof computer>) {
+  const looks = looks354()
+  const keys = ['down', 'down', 'enter', 'up', 'enter']
+  let at = 0
+  c.claude.screen = () => looks[at] ?? LIVE_354['after Copy and Continue, the title in the top line']!.pane
+  c.claude.key = (key) => {
+    assert.equal(key, keys[at], `key ${at}`)
+    at += 1
+  }
+}
+/** An agent on that question, its watcher's pass and its daemon's card. */
+async function stopped354(over: { session?: () => any } = {}) {
+  const c = computer()
+  await c.settle()
+  switched(c, LOGIN_354)
+  recorded354(c)
+  await c.pass()
+  const posts: Array<{ text: string; callbackData: string }> = []
+  const notices: string[] = []
+  let answered = false
+  const card = createAccountCardIntake({
+    dir: c.stateDir, fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12', agentName: () => 'Ava', login: () => LOGIN_354,
+    claude: () => CLAUDE, session: over.session ?? c.session, log: () => {},
+    post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
+    readMessage: async (_chat, id) => answered ? {
+      id, chatId: 12, sender: 'assistant', text: posts[id - 1]!.text, answeredAt: new Date(c.clock.now()).toISOString(),
+      humanPrincipal: true, answerPayload: { answeredByUserId: '7', callbackData: posts[id - 1]!.callbackData },
+    } as any : null,
+    findCard: async () => null, notify: async (_chat, text) => { notices.push(text) }, copy: (key) => c.copy(key, over),
+  })
+  await card.tick()
+  return { c, card, posts, notices, tap: async () => { answered = true; await c.clock.sleep(MIN); await card.tick() } }
+}
+
+test('rvplug533 2 and 3: the recorded 2.1.354 question gets one card, the tap picks Copy and Continue, and the titled chat after it is the answer', async () => {
+  const { c, card, posts, notices, tap } = await stopped354()
+  assert.equal(c.stop().actionable, true)
+  assert.equal(c.stop().login, loginToken(LOGIN_354))
+  assert.equal(c.stop().source, null, 'the screen names no login it started as')
+  assert.equal(posts.length, 1)
+  for (let i = 0; i < 20; i++) {
+    await c.pass()
+    await card.tick()
+  }
+  assert.deepEqual([posts.length, notices, c.keyOrder], [1, [], []], 'one card, no key without the tap')
+  await tap()
+  assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
+  assert.equal(c.answer().outcome, 'answered')
+  assert.equal(c.stop(), null)
+  assert.deepEqual(notices, [])
+  for (let i = 0; i < 20; i++) {
+    await c.pass()
+    await card.tick()
+  }
+  assert.deepEqual([c.stop(), posts.length, notices, c.keyOrder.length], [null, 1, [], 5])
+})
+
+test('rvplug533 3: the 2.1.352 question drawn with a ─ line gets its card as well', async () => {
+  const { c, card, posts } = await stoppedAgent()
+  const screen = c.claude.screen
+  c.claude.screen = () => screen().replaceAll('▔', '─')
+  await c.pass()
+  await card.tick()
+  assert.equal(c.stop().actionable, true)
+  assert.equal(posts.length, 1)
+})
+
+test('rvplug533 5: the copy is a chat of its own: an id published right after Continue, by the same claude, still ends answered', async () => {
+  for (const changed of [{ sessionId: '1f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b', sessionGeneration: 'c'.repeat(32) }, { sessionGeneration: 'c'.repeat(32) }]) {
+    let live: any = { sessionId: SESSION, sessionGeneration: 'a'.repeat(32) }
+    const { c, notices, tap } = await stopped354({ session: () => live })
+    const key = c.claude.key
+    c.claude.key = (k) => {
+      key(k)
+      if (c.keyOrder.length < 5) return
+      live = { ...live, ...changed }
+      const path = c.at('.bgos-plugin-state', '912', 'agent-state.json')
+      c.fs.writeFile(path, JSON.stringify({ ...JSON.parse(c.fs.readFile(path)!), ...changed }))
+    }
+    await tap()
+    assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
+    assert.equal(c.answer().outcome, 'answered', c.answer().why)
+    assert.deepEqual([c.stop(), notices], [null, []])
+  }
+})
+
+test('rvplug533 5: another claude after Continue is still no answer, and the walk ends', async () => {
+  const { c, notices, tap } = await stopped354()
+  const key = c.claude.key
+  c.claude.key = (k) => {
+    key(k)
+    if (c.keyOrder.length < 5) return
+    const path = c.at('.bgos-plugin-state', '912', 'agent-state.json')
+    c.fs.writeFile(path, JSON.stringify({ ...JSON.parse(c.fs.readFile(path)!), claudePid: 7009 }))
+  }
+  await tap()
+  assert.deepEqual([c.answer().outcome, c.answer().why], ['ended', 'copy:claude_changed'])
+  assert.equal(notices.length, 1)
+})
+
+test('rvplug533 4: with the watcher\'s pass off for this agent, its daemon keeps the stop while the question stands and drops it once the chat is back', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  const { key } = c.stop()
+  for (let i = 0; i < 5; i++) {
+    await c.tend()
+    assert.equal(c.stop()?.key, key, 'the question still stands')
+    assert.equal(accountStopPending(c.fs, c.stateDir, CLAUDE), true)
+  }
+  // the owner answers in the window; no pass runs any more
+  c.claude.screen = () => LIVE_354['idle, the plain footer']!.pane
+  await c.tend()
+  assert.equal(c.stop(), null)
+  assert.equal(accountStopPending(c.fs, c.stateDir, CLAUDE), false)
+  assert.deepEqual(c.keyOrder, [], 'looking presses nothing')
+  const looks = c.looks()
+  await c.tend()
+  assert.equal(c.looks(), looks, 'no stop, no look')
+})
+
+test('rvplug533 4: a stop with no session known, or a file nobody can read, is dropped by the live chat too, and by nothing less', async () => {
+  for (const [what, write] of Object.entries({
+    'no session': (c: ReturnType<typeof computer>) => c.fs.writeFile(c.at('.bgos-agent', '912', 'account-stop.json'), JSON.stringify({ schemaVersion: 1, key: 'd'.repeat(32), claudePid: CLAUDE, login: null, source: null, actionable: false, sessionId: null, sessionGeneration: null, frame: null, validFrom: 0 })),
+    'not readable': (c: ReturnType<typeof computer>) => c.fs.writeFile(c.at('.bgos-agent', '912', 'account-stop.json'), '{}'),
+  })) {
+    const c = computer()
+    await c.pass()
+    if (what === 'no session') c.daemon({ sessionId: null, sessionGeneration: null })
+    write(c)
+    c.claude.screen = () => ''
+    await c.tend()
+    assert.ok(c.stop(), `${what}: a blank screen drops nothing`)
+    c.claude.screen = () => CHAT
+    await c.tend()
+    assert.equal(c.stop(), null, what)
+  }
+})
+
+test('rvplug533 4: a stop of a claude that ended holds nothing: not the daemon\'s keys, not the next pass, not the limit watch', async () => {
+  const { c } = await stoppedAgent()
+  const file = c.at('.bgos-agent', '912', 'account-stop.json')
+  const stop = c.fs.readFile(file)!
+  assert.equal(accountStopPending(c.fs, c.stateDir, 7009), false, 'claude started again')
+  assert.equal(accountStopPending(c.fs, c.stateDir, CLAUDE), true)
+  assert.equal(accountStopPending(c.fs, c.stateDir, null), true, 'a claude nobody can name proves nothing')
+  // the daemon of the new claude
+  c.daemon({ claudePid: 7009 })
+  await c.tend({ pidAlive: () => true })
+  assert.equal(c.stop(), null)
+  // the watcher, by the published state of the new claude, inside that claude's start window
+  c.fs.writeFile(file, stop)
+  await c.pass({ pidAlive: () => true })
+  assert.equal(c.stop(), null)
+  // the limit watch: a stop whose claude is gone, nobody new known
+  c.fs.writeFile(file, stop)
+  c.daemon({ claudePid: CLAUDE })
+  c.publish()
+  const row = { assistantId: '912', stateDir: c.stateDir }
+  assert.equal(dropEndedAccountStop(row, c.context({ pidAlive: (pid: number) => pid !== CLAUDE })), true)
+  assert.equal(c.stop(), null)
+  // the control: the same claude, alive
+  c.fs.writeFile(file, stop)
+  assert.equal(dropEndedAccountStop(row, c.context({ pidAlive: () => true })), false)
+  c.fs.writeFile(file, '{}')
+  assert.equal(dropEndedAccountStop(row, c.context({ pidAlive: () => false })), false, 'a file nobody can read names no claude')
+  assert.ok(c.stop())
+})
+
+test('rvplug533 3: a stop with no session known keeps one key over the rounds, so its notice is said once', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  c.daemon({ sessionId: null, sessionGeneration: null })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  const { key } = c.stop()
+  assert.equal(c.stop().actionable, false)
+  for (let i = 0; i < 15; i++) await c.pass()
+  assert.equal(c.stop().key, key)
+})
+
+test('rvplug533 1: a busy agent on a real 2.1.354 pane with a message waiting is no stop, whatever its footer', async () => {
+  for (const [name, { pane }] of Object.entries(LIVE_354)) {
+    const c = computer()
+    await c.settle()
+    switched(c)
+    c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now() - 15 * MIN).toISOString() })
+    c.claude.screen = () => pane
+    for (let i = 0; i < 12; i++) await c.pass()
+    assert.ok(c.looks() > 0)
+    assert.equal(c.stop(), null, name)
+  }
 })
 
 test('a compact account menu is diagnostic only and cannot request a card', async () => {

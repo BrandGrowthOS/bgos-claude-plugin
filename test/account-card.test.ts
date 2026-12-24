@@ -18,7 +18,7 @@ function rig() {
   const notices: string[] = []
   let now = Date.UTC(2026, 0, 2)
   const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, lost: false, hidden: false, outcome: 'answered', noId: false, onRead: () => {},
-    transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false }
+    transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false, notifyError: null as Error | null, notifyRefused: false }
   const intake = () => createAccountCardIntake({
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
     login: () => state.login, claude: () => state.pid, session: () => session,
@@ -43,7 +43,12 @@ function rig() {
       return post && !state.hidden ? { id: 201, chatId: Number(chat), text: post.text, sender: 'assistant' } : null
     },
     copy: async (key) => { copies.push(key); return { outcome: state.outcome } },
-    notify: async (chat, text) => { assert.equal(chat, '12'); notices.push(text) },
+    notify: async (chat, text) => {
+      assert.equal(chat, '12')
+      if (state.notifyError) throw state.notifyError
+      if (state.notifyRefused) return 'rejected' as const
+      notices.push(text)
+    },
     log: () => {},
   })
   const answer = () => ({
@@ -198,7 +203,8 @@ test('the active daemon reads the original card and hands verified consent to th
   const block = server.slice(server.indexOf('createAccountCardIntake({'), server.indexOf('createAccountNoticeIntake({'))
   assert.match(block, /lockHeld/)
   assert.match(block, /chatOwnership\.isOwners/)
-  assert.match(block, /sendConnectionNotice/)
+  assert.match(block, /post: sendAccountNotice,/)
+  assert.match(server, /const sendAccountNotice = async \([^]{0,160}?try \{\n\s+return await sendConnectionNotice\(chat, text, button\)/)
   assert.match(block, /conditional: false/)
   assert.match(block, /copyAccountForOwner/)
   assert.match(server, /accountCards\.tick\(\)/)
@@ -387,6 +393,132 @@ test('round 6 N1: a stop that can no longer be answered retires its card the sam
   await card.tick()
   await polls(g, card)
   assert.deepEqual([g.posts.length, g.notices, g.copies], [1, [TAP_EXPIRED_RETIRED], []])
+})
+
+// -- rvplug533 (finding 3): a stop that cannot be offered as a card gets one manual notice, never silence
+
+const STOP = '/agent/account-stop.json'
+const changeStop = (h: ReturnType<typeof rig>, over: Record<string, unknown>) => h.fs.writeFile(STOP, JSON.stringify({ ...JSON.parse(h.fs.readFile(STOP)!), ...over }))
+const refusedConnection = () => new Error('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNREFUSED', syscall: 'connect' }) })
+
+test('rvplug533 3: every stop that cannot be offered is told once, with the window instructions, after it has stood a while', async () => {
+  const cases: Record<string, (h: ReturnType<typeof rig>) => void> = {
+    'no login read from the screen': h => changeStop(h, { login: null, actionable: false, frame: null }),
+    'a screen read only in part': h => changeStop(h, { actionable: false }),
+    'no session known': h => changeStop(h, { sessionId: null, sessionGeneration: null, actionable: false }),
+    'a stop of an older plugin, without a frame': h => changeStop(h, { frame: undefined, validFrom: undefined }),
+    'the login on the screen is not the one here now': h => { h.state.login = LOGIN_C },
+  }
+  for (const [what, change] of Object.entries(cases)) {
+    const h = rig()
+    change(h)
+    const card = h.intake()
+    for (let i = 0; i < 4; i++) {
+      await card.tick()
+      h.advance()
+    }
+    assert.deepEqual(h.notices, [], `${what}: a screen that is being drawn says nothing yet`)
+    for (let i = 0; i < 180; i++) {
+      await card.tick()
+      h.advance()
+    }
+    assert.equal(h.notices.length, 1, what)
+    assert.match(h.notices[0]!, /^Ava may be waiting on .*account screen.*Nothing was copied.*typing is paused.*Open the agent window/)
+    assert.doesNotMatch(h.notices[0]! + h.fs.readFile('/agent/account-card.json'), /@|owner-b|example\.com/)
+    // a daemon that starts again tells it no second time
+    const again = h.intake()
+    for (let i = 0; i < 10; i++) {
+      await again.tick()
+      h.advance()
+    }
+    assert.deepEqual([h.notices.length, h.posts.length, h.copies], [1, 0, []], what)
+  }
+})
+
+test('rvplug533 3: a stop told by hand still gets its card once its screen can be read, and no second notice', async () => {
+  const h = rig()
+  changeStop(h, { actionable: false })
+  const card = h.intake()
+  for (let i = 0; i < 8; i++) {
+    await card.tick()
+    h.advance()
+  }
+  assert.deepEqual([h.notices.length, h.posts.length], [1, 0])
+  changeStop(h, { actionable: true })
+  await card.tick()
+  assert.equal(h.posts.length, 1)
+  changeStop(h, { actionable: false })
+  await polls(h, card)
+  await polls(h, card)
+  assert.deepEqual([h.notices.length, h.posts.length], [1, 1])
+  changeStop(h, { actionable: true })
+  h.advance()
+  h.state.answer = h.answer()
+  await card.tick()
+  assert.deepEqual(h.copies, ['a'.repeat(32)])
+})
+
+test('rvplug533 3: a card nobody can use any more, because the login here changed again, is told once', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  h.state.login = LOGIN_C
+  h.state.answer = h.answer()
+  await polls(h, card)
+  await polls(h, card)
+  assert.deepEqual([h.posts.length, h.notices.length, h.copies], [1, 1, []])
+})
+
+test('rvplug533 3: a notice the server refused, or that never left, is tried again; one that may have arrived is not', async () => {
+  for (const [what, set, clear, want] of [
+    ['refused', (h: ReturnType<typeof rig>) => { h.state.notifyRefused = true }, (h: ReturnType<typeof rig>) => { h.state.notifyRefused = false }, 1],
+    ['no connection', (h: ReturnType<typeof rig>) => { h.state.notifyError = refusedConnection() }, (h: ReturnType<typeof rig>) => { h.state.notifyError = null }, 1],
+    ['lost answer', (h: ReturnType<typeof rig>) => { h.state.notifyError = new Error('timeout') }, (h: ReturnType<typeof rig>) => { h.state.notifyError = null }, 0],
+  ] as const) {
+    const h = rig()
+    changeStop(h, { actionable: false })
+    set(h)
+    const card = h.intake()
+    for (let i = 0; i < 7; i++) {
+      await card.tick()
+      h.advance()
+    }
+    assert.equal(h.notices.length, 0, what)
+    clear(h)
+    for (let i = 0; i < 7; i++) {
+      await card.tick()
+      h.advance()
+    }
+    assert.equal(h.notices.length, want, what)
+  }
+})
+
+test('rvplug533 3: no notice for a stop that is over, of another claude or conversation, or already answered on its card', async () => {
+  for (const [what, change] of Object.entries({
+    'gone after two minutes': h => { h.advance(); h.advance(); h.fs.rm(STOP) },
+    'another claude': h => { h.state.pid++ },
+    'another conversation': h => changeStop(h, { sessionId: '1f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b' }),
+  } satisfies Record<string, (h: ReturnType<typeof rig>) => void>)) {
+    const h = rig()
+    changeStop(h, { actionable: false })
+    const card = h.intake()
+    await card.tick()
+    change(h)
+    await polls(h, card)
+    await polls(h, card)
+    assert.deepEqual([h.notices, h.posts.length], [[], 0], what)
+  }
+  const h = rig()
+  const card = h.intake()
+  h.state.outcome = 'no_question'
+  await card.tick()
+  h.state.answer = h.answer()
+  await card.tick()
+  assert.equal(h.notices.length, 1, 'the tap that failed says so')
+  changeStop(h, { actionable: false, login: null })
+  await polls(h, card)
+  await polls(h, card)
+  assert.equal(h.notices.length, 1)
 })
 
 test('round 6 N2: a receipt that round 5 left waiting for a fresh card gets none; the owner is told where to finish, once', async () => {

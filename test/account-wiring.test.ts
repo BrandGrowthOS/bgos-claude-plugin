@@ -11,6 +11,8 @@ import assert from 'node:assert/strict'
 import ts from 'typescript'
 
 import { createAccountSessionTracker } from '../lib/agent-state.ts'
+import { ACCOUNT_STOP_TEND_MS, accountStopPending } from '../lib/watcher-account.mjs'
+import { memoryFs } from './helpers/memory-fs.ts'
 
 const server = () => readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
 
@@ -28,15 +30,17 @@ test('round 5 V2: runTmux refuses every tmux key while an account stop is pendin
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText
   const ran: string[][] = []
-  let pending = true
+  const stop = '/home/ava/.bgos-agent/912/account-stop.json'
+  const fs = memoryFs({ [stop]: JSON.stringify({ schemaVersion: 1, key: 'a'.repeat(32), claudePid: 42, login: null, actionable: false }) })
+  let claude: number | null = 42
   const names = {
     isTmuxKeyCommand: (argv: string[]) => argv.includes('send-keys'),
     agentStateDir: (home: string, id: string) => `${home}/.bgos-agent/${id}`,
     homedir: () => '/home/ava',
     ASSISTANT_ID: '912',
-    existsSync: (path: string) => pending && path === '/home/ava/.bgos-agent/912/account-stop.json',
-    pathJoin: (...parts: string[]) => parts.join('/'),
-    ACCOUNT_STOP_FILE_NAME: 'account-stop.json',
+    nodeFs: () => fs,
+    accountStopPending,
+    agentClaudePid: () => claude,
     execFileAsync: async (file: string, args: string[]) => { ran.push([file, ...args]); return { stdout: 'ok' } },
   }
   const runTmux = new Function(...Object.keys(names), `${source}\nreturn runTmux`)(...Object.values(names)) as (argv: string[]) => Promise<string>
@@ -44,9 +48,27 @@ test('round 5 V2: runTmux refuses every tmux key while an account stop is pendin
   await assert.rejects(runTmux(key), /account decision pending/)
   assert.deepEqual(ran, [], 'no key while the stop file is there')
   assert.equal(await runTmux(['tmux', '-L', 'hoai', 'capture-pane', '-p', '-t', '=hoai:']), 'ok', 'a read still runs')
-  pending = false
+  claude = null
+  await assert.rejects(runTmux(key), /account decision pending/, 'a claude nobody can name proves nothing')
+  claude = 43
+  assert.equal(await runTmux(key), 'ok', 'rvplug533 4: a stop of a claude that ended holds no key')
+  claude = 42
+  fs.writeFile(stop, '{}')
+  await assert.rejects(runTmux(key), /account decision pending/, 'a file nobody can read counts')
+  fs.rm(stop)
   assert.equal(await runTmux(key), 'ok', 'the key runs once the stop is gone')
-  assert.deepEqual(ran.map((argv) => argv[3]), ['capture-pane', 'send-keys'])
+  assert.deepEqual(ran.map((argv) => argv[3]), ['capture-pane', 'send-keys', 'send-keys'])
+})
+
+test('rvplug533: the daemon looks again at a stop that stands, before its card, and hands a refused notice back to the card', () => {
+  const text = server()
+  const block = text.slice(text.indexOf('const accountFs = nodeFs()'), text.indexOf('}, ACCOUNT_NOTICE_POLL_MS).unref()'))
+  assert.match(block, /if \(screen\) await tendAccountStop\(screen\.row, screen\.ctx\)/)
+  assert.match(block, /nextAccountTend = Date\.now\(\) \+ ACCOUNT_STOP_TEND_MS/)
+  assert.match(block, /tendAccount\(\)\.catch\([^]*?\)\.then\(\(\) => accountCards\.tick\(\)\)/)
+  assert.match(block, /claude: activeClaude, pidAlive: defaultPidAlive/)
+  assert.match(block, /notify: async \(chat, text\) => \{ if \(await sendAccountNotice\(chat, text\) === 'rejected'\) return 'rejected' \}/)
+  assert.ok(ACCOUNT_STOP_TEND_MS <= 60_000, 'well inside the time a stop stands before its notice')
 })
 
 test('round 5 V1: every admitted hook event reaches the account session tracker, and the card and the walk read it', () => {

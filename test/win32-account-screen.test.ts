@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { ACCOUNT_HEAD, COPY_HEAD, recoveredChat } from '../lib/account-screen.mjs'
-import { CHAT, GT_UNDER_REPLY, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, UNDER_A_REPLY, shown } from './helpers/account-screens.ts'
+import { CHAT, GT_UNDER_REPLY, LIVE_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, UNDER_A_REPLY, looks354, recordedStart, shown } from './helpers/account-screens.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
@@ -92,7 +92,7 @@ test('with no heading up, the watch says only whether a session is up, by the tw
   assert.match(script, /\} elseif \(\$null -ne \$tail\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
   assert.match(script, /bypass permissions on/)
   assert.ok(script.includes('\\u2500{10,}'))
-  assert.match(script, /top \+ 1 < i && row == rows\[top\]\.Trim\(\)/)
+  assert.match(script, /top \+ 1 < i && TopsBox\(rows\[top\]\.Trim\(\), row\)/)
   assert.ok(script.includes('@"^[>\\u276f](?: |$)"'))
   assert.equal([...script.matchAll(/\$line = 'HOAI-SCREEN-CLEAR LIVE'/g)].length, 1)
 })
@@ -108,7 +108,7 @@ test('the console judges fragments after the latest live row on both watch and p
   const script = code()
   const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
   assert.match(state, /::AfterLastLiveRow\(\$text\)/)
-  assert.match(state, /\$tail\.Trim\(\) -cnotmatch '\^/)
+  assert.match(state, /-not \[HoaiAccountConsole\]::FooterRows\(\$tail\)\) \{\n\s+\$line = 'HOAI-SCREEN-PARTIAL'/)
   const check = script.indexOf('$state.sessionGeneration -cne $binding.sessionGeneration')
   assert.ok(check > 0 && check < script.indexOf('::Press('))
   assert.match(state, /::ClearChat\(\$whole\)[^]*HOAI-SCREEN-PARTIAL/)
@@ -192,8 +192,52 @@ test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on t
   assert.deepEqual(got.map((g, i) => `${i}:${g}`), want.map((w, i) => `${i}:${w}`))
 })
 
+// rvplug533 (findings 1 and 2): the footers and the titled top line of 2.1.354, in the C# twin as in Node, and the
+// watch's own word for each pane (Get-ScreenState, the function as it stands in the helper).
+const footerPanes = () => {
+  const turn = LIVE_354['in a turn']!.pane.replace(/\s+$/, '').split('\n')
+  const box = turn.slice(0, turn.findIndex((row) => row.includes('bypass permissions on')))
+  const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  const effort = `${' '.repeat(80)}◐ medium · /effort`
+  const titled = LIVE_354['after Copy and Continue, the title in the top line']!.pane.split('\n')
+  const top = titled.findIndex((row) => /^─+ Reply .* ─$/.test(row))
+  const line = titled[top]!
+  const withTop = (row: string) => titled.map((old, i) => (i === top ? row : old)).join('\n')
+  return {
+    live: [
+      ...Object.values(LIVE_354).map(({ pane }) => pane),
+      ...['bypass-2.1.354-80x24', 'bypass-2.1.355-50x30', 'trust-2.1.352-60x30'].flatMap((name) => Object.values(recordedStart(name, 'gate-starts.json')).filter((pane) => /bypass permissions on/.test(pane))),
+      ...[['  ⏸ manual mode on · esc to interrupt'], ['  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt', effort], [`${mode} · esc to inter…`]].map((under) => [...box, ...under].join('\n')),
+      withTop(`${'─'.repeat(120 - 18)} 報告書 (Branch) ─`),
+    ],
+    other: [
+      ...[[`${mode} · esc to cancel`], [`${mode} · enter to confirm`], ['  ⏵⏵ bypass per…'], [`${mode} · yes…`], [effort], [mode, effort, effort], [effort, mode], [mode, `${' '.repeat(80)}◐ medium · /model`], [mode, '  ❯ medium · /effort'], ['  ? for shortcuts', mode, effort]]
+        .map((under) => [...box, ...under].join('\n')),
+      ...[line.slice(1), `─${line}`, line.replace(/ ─$/, ''), line.replaceAll('─', '━')].map(withTop),
+    ],
+  }
+}
+
+test('rvplug533: the recorded 2.1.354 panes are a session up in the C# twin as in Node, and any other footer or top line is none', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const { live, other } = footerPanes()
+  assert.ok(live.length >= 12)
+  const panes = [...live, ...other]
+  assert.equal(panes.map((pane) => (recoveredChat(pane) ? '1' : '0')).join(''), '1'.repeat(live.length) + '0'.repeat(other.length))
+  assert.equal(clearChat(panes).join(''), '1'.repeat(live.length) + '0'.repeat(other.length))
+})
+
+test('rvplug533: the watch calls each recorded 2.1.354 live pane live, and the recorded account question a screen', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const { live } = footerPanes()
+  const script = source()
+  const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
+  const looks = looks354().map((look) => look.replace(/\n?hoai-pane-width:\d+\s*$/, ''))
+  assert.deepEqual(askTwin([...live, ...looks], '  Get-ScreenState $text', state), [...live.map(() => 'HOAI-SCREEN-CLEAR LIVE'), ...looks.map(() => 'HOAI-SCREEN')])
+})
+
 /** The helper's own C# ClearChat on each pane, compiled and run by PowerShell: '1' or '0' per pane. */
-function clearChat(panes: string[]): string[] {
+const clearChat = (panes: string[]) => askTwin(panes, "  if ([HoaiAccountConsole]::ClearChat($text)) { '1' } else { '0' }")
+/** One answer per pane from the helper's own C#, and from its `functions` when the question needs them. */
+function askTwin(panes: string[], ask: string, functions = ''): string[] {
   const script = source()
   const src = script.slice(script.indexOf("$src = @'\n") + 9, script.indexOf("\n'@\n"))
   assert.match(src, /public static bool ClearChat\(string text\)/)
@@ -202,9 +246,10 @@ function clearChat(panes: string[]): string[] {
   writeFileSync(join(dir, 'clear.ps1'), [
     `$src = @'\n${src}\n'@`,
     'Add-Type -TypeDefinition $src -ErrorAction Stop',
+    functions,
     'foreach ($line in [IO.File]::ReadAllLines($args[0])) {',
     '  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))',
-    "  if ([HoaiAccountConsole]::ClearChat($text)) { '1' } else { '0' }",
+    ask,
     '}',
   ].join('\n'))
   const run = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'clear.ps1'), join(dir, 'panes.txt')], { encoding: 'utf8' })

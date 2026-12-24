@@ -40,7 +40,7 @@
  * prompt's first input column, on that row. Anything else remains unknown.
  */
 
-import { EXACT_MODEL_LABELS, PANE_STATE_SEPARATOR, isComposerFooter, isModelFamily } from './compact-inject.ts'
+import { EXACT_MODEL_LABELS, PANE_STATE_SEPARATOR, TITLED_RULE_RE, isComposerFooter, isModelFamily, topsBox } from './compact-inject.ts'
 
 export interface PaneState {
   /** tmux pane id, %N. */
@@ -287,7 +287,9 @@ function locateComposer(capture: string): Composer | null {
   for (let i = lines.length - 1; i >= 1; i--) {
     const above = lines[i - 1]!
     const boxed = BOX_PROMPT_RE.test(lines[i]!) && BOX_TOP_RE.test(above)
-    const ruled = RULE_PROMPT_RE.test(lines[i]!) && RULE_RE.test(above)
+    // Since 2.1.354 the top line may carry the chat's title; it is the box's own only over a bottom line as wide.
+    const titled = TITLED_RULE_RE.test(above.trimEnd())
+    const ruled = RULE_PROMPT_RE.test(lines[i]!) && (RULE_RE.test(above) || titled)
     if (!boxed && !ruled) continue
     const close = boxed ? BOX_BOTTOM_RE : RULE_RE
     let end = -1
@@ -298,6 +300,7 @@ function locateComposer(capture: string): Composer | null {
       }
     }
     if (end < 0 || !lines.slice(end + 1).every(isComposerFooter)) return null
+    if (!boxed && titled && !topsBox(above.trimEnd(), lines[end]!.trimEnd())) return null
     const read = (raw: string) => (boxed ? unframe(glyphs(raw)) : glyphs(raw))
     const first = afterPrompt(read(raws[i]!))
     if (!first) return null

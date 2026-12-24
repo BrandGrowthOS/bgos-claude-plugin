@@ -350,6 +350,32 @@ test('an empty composer after submission skips the paste Enter', async () => {
   assert.deepEqual(sent, ['/goal clear', 'Enter'])
 })
 
+test('rvplug533: a goal condition wider than the box is submitted once the box holds exactly that line, wrapped; any other draft is not', async () => {
+  const { LIVE_354 } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const condition = 'every review finding is fixed with a test that fails without its change, the full suite and the typecheck are green, and the report names the commit'
+  const steps = buildGoalSetInjectionSteps(GOAL_TARGET, condition)!
+  const empty = LIVE_354['in a turn']!.pane
+  const box = (...rows: string[]) => empty.replace(/\n❯\s*\n/, `\n${rows.join('\n')}\n`)
+  const wrapped = ['❯ /goal every review finding is fixed with a test that fails without its change, the full suite and the', '  typecheck are green, and the report names the commit']
+  const drive = async (draft: string) => {
+    const sent: string[] = []
+    for (const { argv, expected } of steps) {
+      await guardedTmux(argv, async args => {
+        if (args.includes('capture-pane')) return sent.length === 1 ? draft : empty
+        sent.push(args.at(-1)!)
+        return ''
+      }, expected)
+    }
+    return sent
+  }
+  assert.deepEqual(await drive(box(...wrapped)), [`/goal ${condition}`, 'Enter'])
+  for (const draft of [
+    box(wrapped[0]!), box(wrapped[0]!, `${wrapped[1]} now`), box(wrapped[0]!.replace('/goal', '/clear'), wrapped[1]!), box(...wrapped, '  and one more row'),
+    box(wrapped[0]!.replace('every review', 'every  review'), wrapped[1]!), box(...wrapped).replace('· Cooking…', '  Do you want to proceed?'), box(wrapped[0]!, `  ❯ ${wrapped[1]!.trim()}`),
+  ]) await assert.rejects(drive(draft), /composer/, draft)
+})
+
 test('a verified model pane must still match at the last read', async () => {
   const { CHAT, confirmScreen } = await import('./helpers/account-screens.ts')
   const { guardedTmux, buildModelSwitchConfirmArgs } = await import('../lib/compact-inject.ts')

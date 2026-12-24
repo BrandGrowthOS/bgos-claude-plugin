@@ -113,10 +113,10 @@ public static class HoaiAccountConsole {
     int after = -1, top = -1;
     for (int i = 0; i < rows.Length; i++) {
       string row = rows[i].Trim();
-      if (System.Text.RegularExpressions.Regex.IsMatch(row, @"^[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?(?: \u00b7 \u2190 for agents)?$")) after = i + 1;
-      if (!System.Text.RegularExpressions.Regex.IsMatch(row, @"^\u2500{10,}$")) continue;
-      if (top >= 0 && top + 1 < i && row == rows[top].Trim() &&
-          System.Text.RegularExpressions.Regex.IsMatch(rows[top + 1].Trim(), @"^[>\u276f](?: |$)")) after = i + 1;
+      if (Bypass(row)) after = i + 1;
+      if (Is(row, TitledRule)) top = i;
+      if (!Is(row, @"^\u2500{10,}$")) continue;
+      if (top >= 0 && top + 1 < i && TopsBox(rows[top].Trim(), row) && Is(rows[top + 1].Trim(), @"^[>\u276f](?: |$)")) after = i + 1;
       top = i;
     }
     return after < 0 ? null : String.Join("\n", rows, after, rows.Length - after);
@@ -124,7 +124,8 @@ public static class HoaiAccountConsole {
 
   // A stale box under a new drawing cannot retire an offer. The same rule as lib/account-screen.mjs
   // plainComposer in recovery (round 5): the message box at the BOTTOM (its top rule, the prompt and
-  // any draft rows, the same bottom rule or hoai's live launch line over it, at most two footer rows),
+  // any draft rows, the same bottom rule or hoai's live launch line over it, at most two footer rows and
+  // the effort marker; since 2.1.354 the top rule may carry the chat's title),
   // or a live footer alone under transcript; above it any transcript, but no row of another screen.
   const string ForeignWords = @"This session belongs|Started as another|Copy this session|Logged in as|Exit Claude Code|Change login|Copy to \S+ and continue|don't ask again for|Continuing this conversation in a new account|Go Back|Do you want to (?:proceed|make this edit|create|allow|continue)|Trust this (?:folder|repository|directory|plugin)|Quick safety check|Accessing workspace|Resuming the full session|Select (?:model|login method)|Choose the text style|WARNING: (?:Loading development|Claude Code running)|Not logged in|\b(?:[Ee]nter|[Ee]sc|[Tt]ab|[Ss]pace|\u2191/?\u2193?|[Aa]rrow keys?) to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)\b";
   static readonly string[] KnownRows = {
@@ -168,12 +169,53 @@ public static class HoaiAccountConsole {
     return false;
   }
   static bool Rule(string row) { return Is(row, @"^(?:\u2500{8,}|\u2501{8,})$"); }
-  static bool Bypass(string row) { return Is(row, @"^[\u23f5\u25b6 ]*bypass permissions on(?: \(shift\+tab to cycle\))?(?: \u00b7 \u2190 for agents)?$"); }
+  // The top line of the box with the chat's title in it (2.1.354), as lib/account-screen.mjs topsBox: the bottom
+  // line's rule, as wide; fewer characters only where the title has one that may take two cells.
+  const string TitledRule = @"^\u2500+ (\S(?:.*\S)?) \u2500+$";
+  static int Chars(string text) { int n = 0; foreach (char c in text) if (!Char.IsLowSurrogate(c)) n++; return n; }
+  static bool TopsBox(string top, string bottom) {
+    if (!Rule(bottom)) return false;
+    if (top == bottom) return true;
+    if (bottom[0] != '\u2500' || !Is(top, TitledRule)) return false;
+    int cells = Chars(top), width = Chars(bottom);
+    string title = System.Text.RegularExpressions.Regex.Match(top, TitledRule).Groups[1].Value;
+    return cells == width || (cells < width && Is(title, @"[\u0300-\u036f\u1100-\u115f\u200d\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\u2e80-\uffff]"));
+  }
+  // The footers, built from the recorded parts as in lib/account-screen.mjs: a mode, its hint, a turn that runs,
+  // the agents, a cut at a narrow width, and the effort marker of 2.1.354 beside them or on a row of its own.
+  static System.Collections.Generic.List<string> Footers(string mode, string[] hints) {
+    System.Collections.Generic.List<string> all = new System.Collections.Generic.List<string>();
+    foreach (string hint in hints) foreach (string agents in new string[] { "", " \u00b7 \u2190 for agents" }) all.Add(mode + hint + agents);
+    return all;
+  }
+  static readonly string[] Hints = { "", " (shift+tab to cycle)", " \u00b7 esc to interrupt", " (shift+tab to cycle) \u00b7 esc to interrupt" };
+  static readonly System.Collections.Generic.List<string> BypassFooters = Footers("bypass permissions on", Hints);
+  static readonly System.Collections.Generic.List<string> EditsFooters = Footers("accept edits on", Hints);
+  static readonly System.Collections.Generic.List<string> ManualFooters = Footers("manual mode on", new string[] { " \u00b7 ? for shortcuts", " \u00b7 esc to interrupt" });
+  static bool FooterOf(System.Collections.Generic.List<string> footers, string mode, string words) {
+    if (words == mode || footers.Contains(words)) return true;
+    if (!words.EndsWith("\u2026", StringComparison.Ordinal)) return false;
+    string cut = words.Substring(0, words.Length - 1);
+    if (cut.Length < mode.Length) return false;
+    foreach (string footer in footers) if (footer.Length > cut.Length && footer.StartsWith(cut, StringComparison.Ordinal)) return true;
+    return false;
+  }
+  static string WithoutEffort(string row) {
+    return System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"(?:^| )[^\s\p{L}\p{N}\u276f>] [a-z]{3,12} \u00b7 /effort$", "").Trim();
+  }
+  static bool EffortRow(string row) { return row.Trim().Length > 0 && WithoutEffort(row).Length == 0; }
+  static string Unmarked(string words) { return words.TrimStart('\u23f5', '\u25b6', ' '); }
+  static bool Bypass(string row) { return FooterOf(BypassFooters, "bypass permissions on", Unmarked(WithoutEffort(row))); }
   public static bool ComposerFooter(string row) {
-    string t = row.Trim();
-    return t.Length == 0 || t == "? for shortcuts" || t == "paste again to expand" ||
-      Is(t, @"^\u23f8 manual mode on(?: \u00b7 \? for shortcuts(?: \u00b7 \u2190 for agents)?)?$") ||
-      Is(t, @"^[\u23f5\u25b6 ]*(?:bypass permissions|accept edits) on(?: \(shift\+tab to cycle\))?(?: \u00b7 \u2190 for agents)?$");
+    string t = WithoutEffort(row);
+    if (t.Length == 0 || t == "? for shortcuts" || t == "paste again to expand") return true;
+    if (t.StartsWith("\u23f8 ", StringComparison.Ordinal)) return FooterOf(ManualFooters, "manual mode on", t.Substring(2));
+    return Bypass(t) || FooterOf(EditsFooters, "accept edits on", Unmarked(t));
+  }
+  // Whether nothing but footer rows stands in `tail` (what AfterLastLiveRow found under the live row).
+  public static bool FooterRows(string tail) {
+    foreach (string row in tail.Split('\n')) if (!ComposerFooter(row)) return false;
+    return true;
   }
   public static bool ClearChat(string text) {
     System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>();
@@ -181,9 +223,10 @@ public static class HoaiAccountConsole {
     while (rows.Count > 0 && rows[0].Length == 0) rows.RemoveAt(0);
     while (rows.Count > 0 && rows[rows.Count - 1].Length == 0) rows.RemoveAt(rows.Count - 1);
     if (rows.Count == 0) return false;
-    if (Bypass(rows[rows.Count - 1].Trim())) {
-      bool transcript = !ForeignRows(rows, rows.Count - 1);
-      for (int i = 0; i < rows.Count - 1; i++) if (Rule(rows[i].Trim())) transcript = false;
+    int foot = rows.Count > 1 && EffortRow(rows[rows.Count - 1]) ? rows.Count - 2 : rows.Count - 1;
+    if (Bypass(rows[foot])) {
+      bool transcript = !ForeignRows(rows, foot);
+      for (int i = 0; i < foot; i++) if (Rule(rows[i].Trim()) || Is(rows[i], TitledRule)) transcript = false;
       if (transcript) return true;
     }
     int end = rows.Count;
@@ -193,6 +236,9 @@ public static class HoaiAccountConsole {
       if (rows[end].Trim().Length > 0) footer.Insert(0, rows[end].Trim());
     }
     if (footer.Count == 0 && end < rows.Count) return false;
+    if (footer.Count > 0 && EffortRow(footer[footer.Count - 1])) footer.RemoveAt(footer.Count - 1);
+    if (footer.Count == 0 && end < rows.Count) return false;
+    foreach (string row in footer) if (EffortRow(row)) return false;
     if (footer.Count > 2 || (footer.Count == 2 && footer[0] != "paste again to expand")) return false;
     if (end < 3) return false;
     string bottom = rows[end - 1];
@@ -200,10 +246,10 @@ public static class HoaiAccountConsole {
     while (p > 0 && Is(rows[p], @"^  [^ \u276f>\u2594\u2500]")) p--;
     System.Text.RegularExpressions.Match prompt = System.Text.RegularExpressions.Regex.Match(rows[p], @"^[>\u276f](?:[ \u00a0](.*))?$");
     int top = p - 1;
-    if (!prompt.Success || top < 0 || !Rule(rows[top])) return false;
+    if (!prompt.Success || top < 0) return false;
     if (p < end - 2 && prompt.Groups[1].Value.Length == 0) return false;
     System.Text.RegularExpressions.Match launch = System.Text.RegularExpressions.Regex.Match(bottom, @"^\[hoai\] launch: outcome=live [^\u2500\u2501]+?(\u2500+|\u2501+)$");
-    if (bottom != rows[top] && !(launch.Success && launch.Groups[1].Value[0] == rows[top][0] && bottom.Length == rows[top].Length)) return false;
+    if (!TopsBox(rows[top], bottom) && !(launch.Success && Rule(rows[top]) && launch.Groups[1].Value[0] == rows[top][0] && bottom.Length == rows[top].Length)) return false;
     if (ForeignRows(rows, top)) return false;
     return true;
   }
@@ -276,7 +322,7 @@ function Get-ScreenState([string]$text) {
   if ($null -ne $tail) { $text = $tail }
   if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
     $line = 'HOAI-SCREEN'
-  } elseif ($null -ne $tail -and ($tail.Trim() -cnotmatch '^(?:\? for shortcuts|paste again to expand|\u23f8 manual mode on(?: \u00b7 \? for shortcuts(?: \u00b7 \u2190 for agents)?)?|[\u23f5\u25b6 ]*accept edits on(?: \(shift\+tab to cycle\))?)?$')) {
+  } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::FooterRows($tail)) {
     $line = 'HOAI-SCREEN-PARTIAL'
   } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::ClearChat($whole)) {
     $line = 'HOAI-SCREEN-PARTIAL'

@@ -74,6 +74,47 @@ export function recordedLooks(): string[] {
   return parts.map((_, i) => shown(parts.slice(0, i + 1).join('')) + '\n' + widthRow())
 }
 
+type Start = { size: [number, number]; parts: { t: number; text: string }[][] }
+const startsOf = (file: string) => (JSON.parse(readFileSync(new URL(`../fixtures/${file}`, import.meta.url), 'utf8')) as { starts: Record<string, Start> }).starts
+
+/**
+ * Every pane of a recorded start as a plain capture reads it, one per piece Claude Code wrote (`<part>/<piece>`):
+ * test/fixtures/helper-check-questions.json (2.1.354, with a turn that runs, the account question and what stands
+ * after Copy and Continue) and test/fixtures/gate-starts.json (2.1.352 to 2.1.355, in windows of 50 to 200 columns).
+ */
+export function recordedStart(name: string, file = 'helper-check-questions.json'): Record<string, string> {
+  const { size, parts } = startsOf(file)[name]!
+  const panes: Record<string, string> = {}
+  let bytes = ''
+  for (const [i, part] of parts.entries()) {
+    for (const [j, piece] of part.entries()) {
+      bytes += piece.text
+      panes[`${i}/${j}`] = shown(bytes, ...size)
+    }
+  }
+  return panes
+}
+
+/** The recorded 2.1.354 panes with a session up, by what stands under the message box (rvplug533, finding 1). */
+export const LIVE_354: Record<string, { pane: string; width: number }> = {
+  'idle, the plain footer': { pane: recordedStart('channels')['1/9']!, width: 120 },
+  'idle, the footer with agents': { pane: recordedStart('channels')['1/8']!, width: 120 },
+  'soon after the start, the effort on the footer row': { pane: recordedStart('channels')['1/4']!, width: 120 },
+  'soon after the start, the whole footer and the effort': { pane: recordedStart('channels')['1/7']!, width: 120 },
+  'a turn that begins': { pane: recordedStart('limit')['0/3']!, width: 100 },
+  'in a turn': { pane: recordedStart('limit')['0/9']!, width: 100 },
+  'in a turn, later': { pane: recordedStart('limit')['0/10']!, width: 100 },
+  'after Copy and Continue, the title in the top line': { pane: recordedStart('account')['6/1']!, width: 120 },
+}
+
+/** The login the recorded 2.1.354 account question names. It does not name the one before: "another account". */
+export const LOGIN_354 = 'second@example.com'
+/** That question look by look, each read with its width: as it opens, after two Downs, the confirm screen, after its Up. */
+export function looks354(): string[] {
+  const panes = recordedStart('account')
+  return ['1/4', '2/0', '3/0', '4/0', '5/0'].map((at) => `${panes[at]!}\n${widthRow()}`)
+}
+
 type ScreenOpts = { at?: number; marker?: string; options?: string[]; numbered?: boolean; footer?: string | null; above?: string[]; below?: string[] }
 
 /**

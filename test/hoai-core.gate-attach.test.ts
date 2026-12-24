@@ -583,7 +583,7 @@ test('Windows helpers handle partial account dialogs before reporting live or pr
   const read = (name: string) => readFileSync(new URL('../bin/' + name + '.ps1', import.meta.url), 'utf8')
   const watch = read('win32-account-screen')
   const gate = read('win32-accept-dev-channels')
-  assert.match(watch, /AfterLastLiveRow\(\$text\)[^]*\$tail\.Trim\(\) -cnotmatch '\^[^]*HOAI-SCREEN-PARTIAL[^]*HOAI-SCREEN-CLEAR LIVE/)
+  assert.match(watch, /AfterLastLiveRow\(\$text\)[^]*-not \[HoaiAccountConsole\]::FooterRows\(\$tail\)[^]*HOAI-SCREEN-PARTIAL[^]*HOAI-SCREEN-CLEAR LIVE/)
   assert.match(gate, /\$KnownGates = @\(\n  '<RULE> WARNING: Loading development channels /)
   assert.match(gate, /I am using this for local development/)
   assert.match(gate, /enter to confirm/i)

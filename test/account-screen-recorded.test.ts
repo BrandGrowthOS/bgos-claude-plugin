@@ -13,12 +13,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
-import { canOfferAccountCopy, plainComposer, recoveredChat } from '../lib/account-screen.mjs'
+import { canOfferAccountCopy, plainComposer, planAccountScreen, recoveredChat } from '../lib/account-screen.mjs'
 import {
   buildGoalSetInjectionSteps, buildInjectionSteps, buildInterruptSteps, buildSetEffortInjectionSteps, buildSetModelInjectionSteps,
   guardedTmux, type TmuxTarget,
 } from '../lib/compact-inject.ts'
-import { MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, RECORDED_LOGIN, recordedLooks, shown } from './helpers/account-screens.ts'
+import { LIVE_354, LOGIN_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, RECORDED_LOGIN, looks354, recordedLooks, recordedStart, shown } from './helpers/account-screens.ts'
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
 /** The index of the last row that matches, or -1 (the typecheck's library has no findLastIndex). */
@@ -537,4 +537,155 @@ test('round 6 M3 and M4: an option wrapped at a narrow width is read only under 
     }
   }
   assert.ok(wraps >= 6, `the narrow widths wrap options (${wraps})`)
+})
+
+// -- rvplug533: what Claude Code 2.1.354 really draws -------------------------------------------------------
+
+/** Every recorded live pane of 2.1.352 to 2.1.355 in the windows agents get, 50 to 200 columns. */
+const STARTED = ['bypass-2.1.354', 'bypass-2.1.354-80x24', 'bypass-2.1.354-200x50', 'bypass-2.1.355-50x30', 'trust-2.1.352-60x30', 'trust-2.1.355']
+  .flatMap((name) => Object.entries(recordedStart(name, 'gate-starts.json')).filter(([, pane]) => /bypass permissions on/.test(pane)).map(([at, pane]) => ({ name: `${name} ${at}`, pane })))
+/** Every control's keys on a pane that takes them. */
+const KEYS: Record<string, string[]> = {
+  'goal clear': ['/goal clear', 'Enter'], '/compact': ['/compact', 'Enter'], 'goal set': ['/goal ship the page', 'Enter'],
+  'steer Escape': ['Escape'], set_model: ['/model sonnet', 'Enter'], set_effort: ['/effort high', 'Enter'],
+}
+const rowsUnder = (pane: string) => {
+  const rows = pane.replace(/\s+$/, '').split('\n')
+  return { rows, bottom: lastRow(rows, (row) => /^─{8,}$/.test(row)) }
+}
+
+test('rvplug533 1: every control goes out, whole, on every recorded 2.1.354 live pane: idle, in a turn, with the effort marker, under a titled box', async () => {
+  assert.equal(Object.keys(LIVE_354).length, 8)
+  assert.match(LIVE_354['in a turn']!.pane, /bypass permissions on \(shift\+tab to cycle\) · esc to interrupt · ← for agents\n +◐ medium · \/effort/)
+  assert.match(LIVE_354['after Copy and Continue, the title in the top line']!.pane, /\n─+ Reply with the word ok\. \(Branch\) ─\n❯/)
+  for (const [name, { pane }] of Object.entries(LIVE_354)) {
+    assert.equal(plainComposer(pane), '', name)
+    assert.equal(recoveredChat(pane), true, name)
+    for (const [control, steps] of Object.entries(controls())) assert.deepEqual(await drive(steps, pane, control.startsWith('set_')), KEYS[control], `${name}, ${control}`)
+  }
+})
+
+test('rvplug533 1: the same in every window recorded, 50 to 200 columns: the effort marker on a row of its own, a footer cut with …', async () => {
+  assert.ok(STARTED.length >= 6 && STARTED.some(({ pane }) => /← for a…\n +◐ medium/.test(pane)) && STARTED.some(({ pane }) => /cycle\)\n +◐ medium/.test(pane)))
+  for (const { name, pane } of STARTED) {
+    assert.equal(plainComposer(pane), '', name)
+    for (const [control, steps] of Object.entries(controls())) assert.deepEqual(await drive(steps, pane, control.startsWith('set_')), KEYS[control], `${name}, ${control}`)
+  }
+})
+
+test('rvplug533 1: a running turn redraws its spinner between the two reads, and the key still goes out; a changed box or a screen over it stops it', async () => {
+  const turn = LIVE_354['in a turn']!.pane
+  assert.match(turn, /\n· Cooking…\n/)
+  const [escape] = buildInterruptSteps(TARGET)
+  const press = async (second: string) => {
+    const sent: string[] = []
+    let reads = 0
+    await guardedTmux(escape!.argv, async (argv) => {
+      if (argv.includes('capture-pane')) return ++reads === 1 ? turn : second
+      sent.push(argv.at(-1)!)
+      return ''
+    }, escape!.expected).catch(() => {})
+    return { sent, reads }
+  }
+  assert.deepEqual(await press(turn.replace('· Cooking…', '✢ Cooking… (12s · ↓ 1.2k tokens)')), { sent: ['Escape'], reads: 2 })
+  assert.deepEqual(await press(turn.replace('· Cooking…', '● Done.')), { sent: ['Escape'], reads: 2 })
+  for (const [what, second] of Object.entries({
+    'a draft': withDraft(turn, 'wait'), 'another footer': turn.replace(' · esc to interrupt', ''), 'a question over the box': turn.replace('· Cooking…', '  Do you want to proceed?'),
+    'the account question': looks354()[0]!, 'a blank pane': '',
+  })) assert.deepEqual((await press(second)).sent, [], what)
+})
+
+test('rvplug533 1: a footer is only the recorded words: any other row under a 2.1.354 box still stops every control', async () => {
+  for (const name of ['in a turn', 'soon after the start, the whole footer and the effort']) {
+    const { rows, bottom } = rowsUnder(LIVE_354[name]!.pane)
+    const box = rows.slice(0, bottom + 1)
+    const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+    const effort = `${' '.repeat(80)}◐ medium · /effort`
+    assert.equal(plainComposer([...box, `${mode} · esc to interrupt · ← for agents`, effort].join('\n')), '', 'the control')
+    for (const under of [
+      [`${mode} · esc to cancel`], [`${mode} · enter to confirm`], [`${mode} · esc to interrupt · y to approve`], [`${mode} · esc…`, 'more'], [`${mode.slice(0, 16)}…`], [`${mode} · yes…`],
+      [effort], [mode, effort, effort], [effort, mode], [mode, `${' '.repeat(80)}◐ medium · /model`], [mode, '  ❯ medium · /effort'], [mode, '  1. medium · /effort'], [mode, '  medium · /effort'],
+      ['  ? for shortcuts', mode, effort], [mode, '', effort, '', mode],
+    ]) {
+      const bad = [...box, ...under].join('\n')
+      assert.equal(plainComposer(bad), null, JSON.stringify(under))
+      assert.equal(recoveredChat(bad), false, JSON.stringify(under))
+      await noKeys(bad, JSON.stringify(under))
+    }
+  }
+})
+
+test('rvplug533 2: the top line of the box may carry the chat\'s title, and nothing else is a top line', async () => {
+  const { rows, bottom } = rowsUnder(LIVE_354['after Copy and Continue, the title in the top line']!.pane)
+  const top = bottom - 2
+  const width = [...rows[bottom]!].length
+  const titled = (title: string, cells = [...title].length) => `${'─'.repeat(width - cells - 3)} ${title} ─`
+  assert.equal(rows[top], titled('Reply with the word ok. (Branch)'), 'the recorded line')
+  for (const line of [titled('Continue'), titled('Do you want to proceed?'), titled('a'), titled('Prüfe die Zahlen…'), titled('報告書 (Branch)', 15), titled('Ship it 🚀', 10)]) {
+    assert.equal(recoveredChat(edit(rows, top, line)), true, line)
+    assert.equal(plainComposer(edit(rows, top, line)), '', line)
+  }
+  for (const line of [
+    titled('Reply').slice(1), `─${titled('Reply')}`, titled('Reply').replace(/ ─$/, ''), titled('Reply').replace(/ ─$/, '  '), ` ${titled('Reply').slice(1)}`, titled('Reply').replaceAll('─', '━'),
+    `${'─'.repeat(width - 6)} Reply`, 'Reply with the word ok.', titled('報告書', 3).slice(0, -8) + '─'.repeat(12),
+  ]) {
+    const bad = edit(rows, top, line)
+    assert.equal(recoveredChat(bad), false, line)
+    await noKeys(bad, line)
+  }
+  // the title is only ever the top line: at the bottom it is no box
+  assert.equal(recoveredChat(edit(rows, bottom, rows[top]!)), false)
+})
+
+test('rvplug533 3: the recorded 2.1.354 account question and its confirm screen offer a card, look by look, under any conversation', () => {
+  const looks = looks354()
+  assert.match(looks[0]!, /\n─{120}\n  This session belongs to another account\n\n  Started as    another account\n/)
+  const plans = looks.map((look) => planAccountScreen(look, { login: LOGIN_354, ownerApproved: true }) as any)
+  assert.deepEqual(plans.map((plan) => [plan.act, plan.gate, plan.key]), [['press', 'account', 'down'], ['press', 'account', 'down'], ['press', 'account', 'enter'], ['press', 'copy', 'up'], ['press', 'copy', 'enter']])
+  for (const [n, look] of looks.entries()) {
+    assert.equal(canOfferAccountCopy(look, LOGIN_354), true, `look ${n}`)
+    assert.equal(canOfferAccountCopy(look, 'first@example.com'), false, `look ${n}, another login`)
+    for (const [what, rows] of Object.entries(ORDINARY_ROWS)) assert.equal(canOfferAccountCopy(lookUnder(look, rows), LOGIN_354), true, `look ${n}, ${what}`)
+    for (const rows of PARTIAL_ROWS) assert.equal(canOfferAccountCopy(lookUnder(look, rows), LOGIN_354), false, `look ${n}, ${JSON.stringify(rows)}`)
+  }
+})
+
+test('rvplug533 3: the 2.1.352 question with only its line drawn as ─ offers a card as well', () => {
+  for (const [n, look] of recordedLooks().entries()) assert.equal(canOfferAccountCopy(look.replaceAll('▔', '─'), RECORDED_LOGIN), true, `look ${n}`)
+})
+
+test('rvplug533 3: a line of ─ is the question\'s own only when it is whole, and no message box stands above it', () => {
+  for (const [n, look] of looks354().entries()) {
+    const rows = look.split('\n')
+    const rule = rows.findIndex((row) => /^─{120}$/.test(row))
+    for (const line of ['─'.repeat(119), '─'.repeat(121), '━'.repeat(120), `${'─'.repeat(119)}▔`, '', `${'─'.repeat(110)} Reply ─`]) {
+      assert.equal(canOfferAccountCopy(edit(rows, rule, line), LOGIN_354), false, `look ${n}: ${line.slice(0, 5)} ${[...line].length}`)
+    }
+    // the bottom line of an old message box is no line of the question
+    for (const top of ['─'.repeat(120), `${'─'.repeat(112)} Reply ─`]) {
+      assert.equal([...top].length, 120)
+      const box = [...rows.slice(0, rule), top, '❯ ', ...rows.slice(rule)].join('\n')
+      assert.equal(canOfferAccountCopy(box, LOGIN_354), false, `look ${n} under a box`)
+    }
+  }
+})
+
+test('rvplug533 3: the short question (no old login named) has exactly its three options', () => {
+  const rows = looks354()[0]!.split('\n')
+  const copy = rows.findIndex((row) => row.includes('Copy to '))
+  const started = rows.findIndex((row) => row.includes('Started as'))
+  const again = `    Continue, and don't ask again for another account → ${LOGIN_354}`
+  assert.equal(canOfferAccountCopy([...rows.slice(0, copy + 1), again, ...rows.slice(copy + 1)].join('\n'), LOGIN_354), false, 'a fourth option')
+  assert.equal(canOfferAccountCopy(rows.filter((_, i) => i !== copy - 1).join('\n'), LOGIN_354), false, 'an option gone')
+  assert.equal(canOfferAccountCopy(edit(rows, started, '  Started as    first@example.com'), LOGIN_354), false, 'a login named, and the fourth option missing')
+  assert.equal(canOfferAccountCopy(edit(rows, started, '  Started as    another accounts'), LOGIN_354), false)
+})
+
+test('rvplug533 3: a console read (no width) with the line drawn as ─ offers a card; a line shorter than the screen does not', () => {
+  const console354 = (look: string) => look.replace(/\n?hoai-pane-width:\d+\s*$/, '').replaceAll('❯', '>')
+  for (const [n, look] of looks354().entries()) {
+    assert.equal(canOfferAccountCopy(console354(look), LOGIN_354), true, `look ${n}`)
+    assert.equal(canOfferAccountCopy(console354(look).replace('─'.repeat(120), '─'.repeat(60)), LOGIN_354), false, `look ${n}`)
+    assert.equal(canOfferAccountCopy(console354(look).replace('─'.repeat(120), 'unrecognized'), LOGIN_354), false, `look ${n}`)
+  }
 })
