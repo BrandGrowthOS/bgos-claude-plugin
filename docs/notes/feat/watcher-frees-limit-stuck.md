@@ -362,6 +362,24 @@ requests of recent sessions named one of the two logins used there, the other th
 
 Why not the others: the Helper's `switchedAt` exists only for a switch made in its Accounts page (none that night); the
 credential file's time also moves on a token refresh, and a Mac keeps the login in the Keychain; an answered account
-screen says only that the login had changed by then. A missing or odd record, an older Claude Code, a watcher that
-started after the limit, or a switch inside 5 s of the limit stays "not known", as before. An account file that cannot
+screen says only that the login had changed by then. A missing or odd record, an older Claude Code, a switch whose order
+these two do not prove, or a request that names a third login stays "not known", as before. An account file that cannot
 be read is asked again on the next look. Tests: `test/watcher-limit-switch-after.test.ts`.
+
+**The request names the login in use now** (`limitOnLoginNow`, 24 Dec 2026). Then that login is written down instead of
+"not known", also when the watcher had no read from before the limit. Nothing is pressed on that: it is the login in use,
+and the next switch is the proof. Why it is needed: once the agent has worked again after a restart that failed, the next
+stop at the same reset is one of its own (`keepStop`), and with "not known" at it a switch freed nothing. It also ends the
+daemon's word for a switch right before the limit, whose record can still name the login from before that switch.
+
+A request names the person, not the organization. So the login in use must have been signed in before the stop
+(`profileFetchedAt` earlier than it: no sign in since), no other organization of that person may be known to the watcher
+since it started, and another login read before the limit must be known by its id. Else it stays "not known". What is left:
+a switch in the Accounts page moves the agent to a saved login, whose time can be days old, and a restarted watcher has
+forgotten the other organization. Both need a second refusal or a stop with no read, and cost one Enter on the safe choice
+or one restart when the owner goes back to the limited login.
+
+A stop kept with a failed restart (`limitRestart.stop`) can meet its next refusal before its login was read. The reads
+around that refusal may name a login the old session does not speak for, so they do not count for it. The same rule does,
+taken from the time of the stop and with the request refused at that stop asked too, and `recordLimitAccount` then
+writes the login into that stop.

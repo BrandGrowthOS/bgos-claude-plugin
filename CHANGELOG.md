@@ -12,7 +12,7 @@ Restart in the app now waits longer for the agent's answer before it says the ag
 
 An agent restarted during a usage limit also gets its card to carry on, which was lost with the old session.
 
-When you switch the Claude login after an agent hit its usage limit, the Helper now knows the limit was on the old login, also when it had not looked at the login in between. It answers the limit screen with the safe choice within a few minutes, where it used to wait for the reset, which can be days away.
+When you switch the Claude login after an agent hit its usage limit, the Helper now knows the limit was on the old login, also when it had not looked at the login in between. It answers the limit screen with the safe choice within a few minutes, where it used to wait for the reset, which can be days away. If it was the login you had just switched to that hit the limit, your next switch frees the agent too.
 
 ## 0.92.76
 
