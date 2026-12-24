@@ -307,9 +307,9 @@ Together or LiteLLM). A refused key is not sent.
 | `VAULT_HOST_NOT_PINNED`, `VAULT_OWNER_ONLY` | As for a fill |
 | `VAULT_REQUEST_REFUSED` | The server refused; the message is its own sentence |
 | `VAULT_KEY_SERVER_OLD` | The server does not offer key calls yet |
-| `VAULT_KEY_DESKTOP_NOT_HERE` | The desktop app is not open on this computer, or is closing |
+| `VAULT_KEY_DESKTOP_NOT_HERE` | The desktop app is not open on this computer, or is closing. Also when its agent browser was switched off with `HOAI_AGENT_BROWSER=0`: the local door belongs to it |
 | `VAULT_KEY_DOOR_EXPOSED` | The desktop app's local record is not private to this user |
-| `VAULT_KEY_DESKTOP_OLD`, `VAULT_KEY_DESKTOP_REFUSED` | The desktop app needs an update, or a restart |
+| `VAULT_KEY_DESKTOP_OLD`, `VAULT_KEY_DESKTOP_REFUSED` | The desktop app needs an update, or a restart. A development build with no HOAI server address set also answers the first |
 | `VAULT_KEY_APP_NOT_READY` | The desktop app is not signed in or did not answer |
 | `VAULT_KEY_NOT_ALLOWED` | HOAI could not confirm this agent may use this key |
 | `VAULT_KEY_SERVICE_UNKNOWN` | HOAI does not know which service the key is for. It was not sent |
