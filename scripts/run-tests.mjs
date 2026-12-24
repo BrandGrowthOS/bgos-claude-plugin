@@ -33,13 +33,13 @@ const files = readdirSync(join(repoRoot, 'test'))
   .map((name) => join('test', name))
 const entries = files.map((file) => ({ file, source: readFileSync(join(repoRoot, file), 'utf8') }))
 const allGroups = testGroups(entries)
-// Unset is the whole suite. A CI job that has no time for all of it names one part, and another job runs the other
+// Unset is the whole suite. A CI job that has no time for all of it names one part, and other jobs run the others
 // (.github/workflows/tests.yml, Windows). Not handed on: a run that a test starts is a whole one.
 const part = process.env.RUN_TESTS_PART || null
 delete process.env.RUN_TESTS_PART
 const parts = [...new Set(allGroups.map((group) => group.part))]
 if (part && !parts.includes(part)) {
-  console.error(`[run-tests] FAILED: RUN_TESTS_PART is ${JSON.stringify(part)}, and the parts are ${parts.join(' and ')}`)
+  console.error(`[run-tests] FAILED: RUN_TESTS_PART is ${JSON.stringify(part)}, and the parts are ${parts.join(', ')}`)
   process.exit(1)
 }
 const groups = allGroups.filter((group) => !part || group.part === part)
