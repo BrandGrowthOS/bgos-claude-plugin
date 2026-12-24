@@ -803,6 +803,145 @@ test('after restarts that failed the limit resets: that is news, so the owner is
   assert.match(told.at(-1)!, /The limit reset at 2026-12-27 10:10 UTC, so usage is available again.*Tap Restart now/)
 })
 
+/**
+ * A first stop on login A whose restarts fail (`tries` of them), then the owner restarts the agent by hand and it
+ * works on login B, goes back to A before A's limit resets, is refused at that same reset, and signs in to B again.
+ * `known`: the Helper reads the logins; without it only the daemon's record says which login a stop began on.
+ * `restart` is what the restarts of the SECOND stop do. Returns each notice the owner got, and the second stop's time.
+ */
+async function secondStopAtTheSameReset(o: Parameters<typeof world>[1], tries: number, known: boolean, restart?: NonNullable<Parameters<typeof world>[1]>['restart']) {
+  let second = false
+  const w = world(['912'], { ...o, seen: known, restart: (id, at, fs) => (second && restart ? restart(id, at, fs) : { ok: false, back: false, message: 'launchctl timed out' }) })
+  let login = 'B'
+  const signIn = (to: 'A' | 'B') => {
+    login = to
+    w.fs.writeFile(`${HOME}/.claude.json`, account(to === 'A' ? 1 : 2))
+  }
+  signIn('B')
+  // The login read a minute before a limit is the one that is signed in at it.
+  if (known) w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken(login), readAt: w.now() }), { before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken(login) }) })
+  else w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+  daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+  const told: string[] = []
+  const look = async (atMs: number) => {
+    w.set(Math.max(w.now(), atMs))
+    const out = (await w.pass())['912']
+    if (w.notice('912') !== null) {
+      told.push(said(w, '912'))
+      w.fs.rm(`${dir('912')}/${LIMIT_NOTICE_FILE_NAME}`)
+    }
+    return out
+  }
+  const start = w.now()
+  // With no screen to press the session first gets its grace, so the first try is made at the second look.
+  for (let at = 0; w.restarts.length < tries && at < 3 * HOUR; at += 5 * MIN) await look(start + at)
+  assert.equal(w.restarts.length, tries, 'the tries of the first stop')
+  second = true
+  write(w.fs, '912', w.now() + 2 * MIN, turn(w.now() + 2 * MIN))
+  assert.equal((await look(w.now() + 3 * MIN)).outcome, 'none', 'it works')
+  signIn('A')
+  const stopAt = w.now() + 2 * MIN
+  write(w.fs, '912', stopAt, limitRecord(stopAt))
+  daemonSaw(w, '912', 1, stopAt + 20_000)
+  assert.equal((await look(stopAt + MIN)).outcome, 'limited', 'login A is at its limit')
+  signIn('B')
+  return { w, told, look, stopAt }
+}
+
+const NO_CHOICES: Array<[string, Parameters<typeof world>[1]]> = [
+  ['no tmux', { over: { tmuxPath: null } }],
+  ['a pane that cannot be read', { screen: () => ({ code: 1 }) }],
+  ['choices up, not safe to press', { screen: pointerMoved }],
+]
+
+test('after a restart that failed the agent worked again, and is then stopped at the same reset: that is a second stop, so the owner is told of it, once', async () => {
+  for (const [screen, o] of NO_CHOICES) {
+    for (const tries of [1, 3]) {
+      for (const known of [true, false]) {
+        const name = `${screen}, ${tries} tries failed before, ${known ? 'login known' : 'login not known'}`
+        const { w, told, look, stopAt } = await secondStopAtTheSameReset(o, tries, known)
+        assert.equal(told.length, 1, `${name}: told of the first stop`)
+        // At the first look, not hours later. Only on the daemon's word, with its three restarts made, does that
+        // word count again when the first of them is five hours old.
+        const held = tries === 3 && !known
+        await look(stopAt + 2 * MIN)
+        assert.equal(told.length, held ? 1 : 2, `${name}: told as soon as another login is signed in`)
+        // Every restart fails, and the old session is refused every hour.
+        for (let at = 2 * MIN; at <= 6 * HOUR; at += 10 * MIN) {
+          if (at > HOUR && (at - 2 * MIN) % HOUR === 0) write(w.fs, '912', stopAt + at - MIN, limitRecord(stopAt + at - MIN))
+          await look(stopAt + at)
+        }
+        assert.equal(told.length, 2, `${name}: told of the second stop, once`)
+        const [day, time] = iso(stopAt).split('T')
+        assert.ok(told[1]!.includes(`stopped at ${day} ${time!.slice(0, 5)} UTC`), `${name}: ${told[1]}`)
+        assert.match(told[1]!, /Tap Restart now/, name)
+        assert.equal(w.restarts.length, 3, `${name}: three tries for one limit, as before`)
+      }
+    }
+  }
+})
+
+test('the second stop is refused again before its restart is due: the login of THAT stop still counts, so the restart is made, also when the turn before it left the transcript tail', async () => {
+  for (const [screen, o] of NO_CHOICES) {
+    for (const [tail, setUp] of [
+      ['the turn still in the tail', () => {}],
+      ['the turn no longer in the tail', (w: World, atMs: number) => write(w.fs, '912', atMs, JSON.stringify({ type: 'user', timestamp: iso(atMs), message: { role: 'user', content: 'x'.repeat(300 * 1024) } }))],
+    ] as Array<[string, (w: World, atMs: number) => void]>) {
+      const name = `${screen}, ${tail}`
+      const { w, told, look, stopAt } = await secondStopAtTheSameReset(o, 1, true, (id, at, fs) => (write(fs, id, at + 1000, turn(at + 1000)), { ok: true, back: true }))
+      await look(stopAt + 2 * MIN)
+      // Login B is signed in at this refusal, but the session that got it still speaks for A.
+      setUp(w, stopAt + 5 * MIN)
+      write(w.fs, '912', stopAt + 5 * MIN, limitRecord(stopAt + 5 * MIN))
+      for (let at = 6 * MIN; at <= 45 * MIN; at += 75_000) await look(stopAt + at)
+      assert.equal(w.restarts.length, 2, name)
+      assert.match(told.at(-1)!, /restarted it on the new login .* and it is back/, name)
+    }
+  }
+})
+
+test('the turn that ended the first stop left the transcript tail before the second refusal: the Helper saw it work, so that is still a second stop', async () => {
+  for (const own of [false, true]) {
+    const w = world(['912'], { over: { tmuxPath: null }, restart: () => ({ ok: false, back: false, message: 'launchctl timed out' }) })
+    let login = 'B'
+    w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken(login), readAt: w.now() }), { before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken(login) }) })
+    await w.pass()
+    w.set(w.now() + 5 * MIN)
+    await w.pass()
+    assert.equal(w.restarts.length, 1)
+    const firstKey = w.notice('912')!.key
+    // It worked; `own`: and login B then met a limit of its own, which is all the Helper saw after that turn.
+    const workedAt = w.now() + MIN
+    write(w.fs, '912', workedAt, turn(workedAt), ...(own ? [limitRecord(workedAt + 1000, RESETS_B)] : []))
+    w.set(workedAt + MIN)
+    assert.equal((await w.pass())['912'].outcome, own ? 'limited' : 'none')
+    login = 'A'
+    const stopAt = w.now() + 2 * MIN
+    w.fs.writeFile(transcriptOf('912'), '')
+    write(w.fs, '912', stopAt, limitRecord(stopAt))
+    w.set(stopAt + MIN)
+    await w.pass()
+    login = 'B'
+    w.set(stopAt + 2 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'cannot_press')
+    assert.notEqual(w.notice('912')!.key, firstKey, own ? 'after a limit of login B' : 'after a look at it working')
+    assert.equal(w.notice('912')!.limitAt, iso(stopAt))
+  }
+})
+
+test('the login at the second stop is read only some looks later: it is kept for that stop, so a refusal after it does not lose the restart', async () => {
+  const { w, look, stopAt } = await secondStopAtTheSameReset({ screen: pointerMoved }, 1, false, (id, at, fs) => (write(fs, id, at + 1000, turn(at + 1000)), { ok: true, back: true }))
+  // The daemon has no record of it, and the Helper's first answer about login A comes only now.
+  w.fs.rm(`${dir('912')}/limit-wake/limit-wake.json`)
+  let login = 'A'
+  w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken(login), readAt: w.now() }), { before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken('A') }) })
+  assert.equal((await look(stopAt + 3 * MIN)).outcome, 'limited')
+  login = 'B'
+  write(w.fs, '912', stopAt + 5 * MIN, limitRecord(stopAt + 5 * MIN))
+  for (let at = 6 * MIN; at <= 45 * MIN; at += 75_000) await look(stopAt + at)
+  assert.equal(w.restarts.length, 2)
+})
+
 test('no proof of another login, no restart: the same account, and a reset that passed, keep the old rules', async () => {
   const same = world(['912'], { screen: pointerMoved })
   same.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken('A'), readAt: same.now() }), {})
