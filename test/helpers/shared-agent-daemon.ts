@@ -52,9 +52,16 @@ export async function until(done: () => boolean, what: string, ms = 30_000): Pro
   }
 }
 
+/**
+ * The parent of every folder a daemon runs in here. bun lists each folder above the one it starts in, and a Mac's own
+ * temp folder can hold over a million entries: from there one start took 12 to 16 s, and 2 s from here, at the same
+ * load. That alone used up the 60 s limit of a test that starts two or three. Linux has its temp folder here already.
+ */
+const TEMP = process.platform === 'win32' ? tmpdir() : '/tmp'
+
 /** The last release's files, unpacked once from this clone's own history. */
 export function unpackBaseline(): { root: string; remove: () => void } {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'plugin-09260-')))
+  const root = realpathSync(mkdtempSync(join(TEMP, 'plugin-09260-')))
   const tar = spawnSync('sh', ['-c', 'git archive "$1" server.ts lib bin package.json tsconfig.json .claude-plugin hooks skills commands | tar -x -C "$2"', 'sh', BASELINE_COMMIT, root], { cwd: ROOT, encoding: 'utf8' })
   assert.equal(tar.status, 0, tar.stderr)
   symlinkSync(join(ROOT, 'node_modules'), join(root, 'node_modules'))
@@ -81,6 +88,8 @@ export interface PretendServer {
   reads: URL[]
   laneRows: Row[]
   stateReply?: (req: IncomingMessage, res: ServerResponse) => void
+  /** Holds back the answer to a text the daemon sent, which the server already has (`sent`). */
+  beforeSendReply?: () => Promise<void> | undefined
   ownerOnly: (event: string, payload: Record<string, unknown>) => void
   /** Which button the owner taps on the next permission cards, or null to leave them open. */
   tapCards: number | null
@@ -127,6 +136,7 @@ export async function startPretendServer(init: { inbox: Array<Record<string, unk
     if (req.method !== 'GET') server.sent.push({ method: String(req.method), path, body, person: !!req.headers['x-bgos-session'] })
     server.requests.push(req.method + ' ' + path)
     if (req.method === 'GET') server.reads.push(url)
+    if (path === 'send-message') await server.beforeSendReply?.()
     if (path === 'integrations/lanes/state' && server.stateReply) return server.stateReply(req, res)
     const lane = { actorUserId: FRIEND, assistantId: ASSISTANT, stamp: 'person:' + FRIEND, pairingId: '1' }
     if (path === 'integrations/lanes/session') return json({ sessionToken: 'lsess_standin_person_0001', expiresAt: new Date(Date.now() + 3600000).toISOString(), lane })
@@ -254,7 +264,7 @@ function writeStandInClaude(binDir: string, tooOldForLanes: boolean): void {
 
 export async function startDaemon(server: PretendServer, opts: { root?: string; pluginRoot?: string; autoApprove?: boolean; cursors?: Record<string, number>; accountKey?: boolean; tooOldForLanes?: boolean } = {}): Promise<Daemon> {
   const pluginRoot = opts.pluginRoot ?? ROOT
-  const root = opts.root ?? realpathSync(mkdtempSync(join(tmpdir(), 'shared-agent-')))
+  const root = opts.root ?? realpathSync(mkdtempSync(join(TEMP, 'shared-agent-')))
   const home = join(root, 'home')
   const folder = join(root, 'work')
   const binDir = join(root, 'bin')

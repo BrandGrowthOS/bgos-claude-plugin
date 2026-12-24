@@ -18057,13 +18057,14 @@ function updateDrainSnapshot() {
 }
 
 /**
- * What an update's drain waits for: the fresh work above, and thread work, which a restart would stop. Tool admission
- * reads it too: while a thread runs, the restart is not committed, so a tool call is not refused. A click on a plugin
- * install that goes ahead at 45 s is the exception: it has committed, and the restart can cut off a call admitted then.
+ * What an update's drain waits for: the fresh work above, thread work, which a restart would stop, and a sharing notice
+ * still being answered, which the next start would send again. Tool admission reads it too: while a thread runs, the
+ * restart is not committed, so a tool call is not refused. A click on a plugin install that goes ahead at 45 s is the
+ * exception: it has committed, and the restart can cut off a call admitted then.
  */
 function restartDrainSnapshot() {
   const snapshot = updateDrainSnapshot()
-  return { ...snapshot, activeOperations: snapshot.activeOperations + liveThreadWork(laneWork, asideForks) }
+  return { ...snapshot, activeOperations: snapshot.activeOperations + liveThreadWork(laneWork, asideForks) + notifying.size }
 }
 
 const updateRpc = new UpdateRpcHandler({
@@ -19964,7 +19965,20 @@ const lanePositions = new LanePositions(pathJoin(homedir(), '.bgos-agent', Strin
 let lanesOnForThisAgent: boolean | null = null
 const recovering = new Set<string>()
 const readAgain = new Set<string>()
-const notifying = new Set<string>()
+const notifying = new Map<string, Promise<void>>()
+let noticesStopped = false
+
+/** One sharing notice. A stopping agent starts none: the next start sends it. */
+async function sendSharingNotice(chat: string, text: string): Promise<void> {
+  if (noticesStopped) throw new Error('stopping')
+  await sendDaemonText(chat, text)
+}
+
+/** Settles once every notice already at the server is also saved as sent, so the next start does not send it again. */
+function stopSharingNotices(): Promise<unknown> {
+  noticesStopped = true
+  return Promise.all(notifying.values())
+}
 
 function finishLaneRead(chat: string, from: number) {
   if (lanesOnForThisAgent === false && lanePositions.skipped.get(chat) === from && !readAgain.has(chat)) lanePositions.forget(chat)
@@ -19975,13 +19989,12 @@ function checkLanePositions() {
   const on = lanesOnForThisAgent
   const owner = chatOwnership.ownerChats().find(id => mainChatIds.includes(id))
   const notify = (chat: string, work: () => Promise<void>) => {
-    if (notifying.has(chat) || chatOwnership.isOwners(chat) || groupChatIds.has(chat) || meetingChatIds.has(chat)) return
-    notifying.add(chat)
-    void work().catch(() => log('A sharing notice will be retried.')).finally(() => notifying.delete(chat))
+    if (noticesStopped || notifying.has(chat) || chatOwnership.isOwners(chat) || groupChatIds.has(chat) || meetingChatIds.has(chat)) return
+    notifying.set(chat, work().catch(() => log('A sharing notice will be retried.')).finally(() => notifying.delete(chat)))
   }
   for (const [chat, from] of lanePositions.skipped) {
     if (on === true) lanePositions.forget(chat)
-    else if (on === null) notify(chat, () => lanePositions.warn(chat, owner, sendDaemonText))
+    else if (on === null) notify(chat, () => lanePositions.warn(chat, owner, sendSharingNotice))
     else if (!recovering.has(chat)) {
       recovering.add(chat)
       void pollChat(chat, from).finally(() => {
@@ -19992,7 +20005,7 @@ function checkLanePositions() {
   }
   for (const [chat, id] of lanePositions.stamped) {
     if (id <= 0) continue
-    if (on === false) notify(chat, () => lanePositions.switchedOff(chat, id, sendDaemonText))
+    if (on === false) notify(chat, () => lanePositions.switchedOff(chat, id, sendSharingNotice))
     else lanePositions.checkTaken(chat)
   }
 }
@@ -22464,7 +22477,9 @@ async function main(): Promise<void> {
     // validated is not read as a crash. Never on a fault: uncaughtException and main().catch do not come through
     // here, and the fault handlers' broken pipe on some other stream is 'broken-pipe', never a clean end.
     idleUpdate?.noteEnded(isCleanEnd(cause))
-    // Give session-death clears a bounded chance before releasing authority.
+    const noticesSaved = stopSharingNotices()
+    // Give session-death clears, and the answer to a sharing notice already
+    // sent, a bounded chance before releasing authority.
     // SIGKILL and a failed backend still rely on the server's lease expiry.
     const finish = () => {
       // A clean stop takes the published state away (only when it is ours), so
@@ -22491,7 +22506,7 @@ async function main(): Promise<void> {
       process.exit(code)
     }
     void Promise.race([
-      workingStopped,
+      Promise.all([workingStopped, noticesSaved]),
       new Promise<void>(resolve => setTimeout(resolve, 2000)),
     ]).finally(finish)
   }

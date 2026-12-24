@@ -6,7 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { noteBrowserDiscarded } from '../lib/person-access.mjs'
 import { laneDaemonEnv, lanePaths } from '../lib/lane-core.mjs'
-import { ASSISTANT, FRIEND, MEMBER, OWNER, ROOT, LANES_SKIP, startDaemon, startPretendServer, until, liveMessage, storedMessage, edit, react, answerRow, postButtons, type Note, type PretendServer } from './helpers/shared-agent-daemon.ts'
+import { ASSISTANT, FRIEND, MEMBER, OWNER, ROOT, LANES_SKIP, startDaemon, startPretendServer, until, liveMessage, storedMessage, edit, react, answerRow, postButtons, type Daemon, type Note, type PretendServer } from './helpers/shared-agent-daemon.ts'
 
 const lane = 'person:' + FRIEND
 const ownerChat = 501
@@ -29,9 +29,15 @@ async function person(server: PretendServer, root: string) {
   client.fallbackNotificationHandler = async n => {
     if (n.method === 'notifications/claude/channel') notes.push(n.params as unknown as Note)
   }
-  await client.connect(transport)
-  await client.listTools()
-  await until(() => server.connected() === 2, 'both sockets', 8000)
+  try {
+    await client.connect(transport)
+    await client.listTools()
+    await until(() => server.connected() === 2, 'both sockets', 8000)
+  } catch (err) {
+    // A process left behind keeps this file from ending.
+    await client.close().catch(() => {})
+    throw err
+  }
   return { client, notes, paths: p }
 }
 
@@ -40,12 +46,13 @@ async function rig(t: TestContext, lanesOn = true) {
     { id: ownerChat, assistantId: ASSISTANT, kind: 'main', userId: OWNER },
     { id: chatId, assistantId: ASSISTANT, kind: 'main', userId: FRIEND },
   ] })
-  const owner = await startDaemon(server, { cursors: { [chatId]: 900 } })
+  // Before anything starts, so a start that fails or runs out of time leaves no process behind either.
+  const r = { server } as { server: PretendServer; owner: Daemon; friend: Awaited<ReturnType<typeof person>> }
+  t.after(async () => { await r.friend?.client.close(); await r.owner?.stop(); await server.close() })
+  r.owner = await startDaemon(server, { cursors: { [chatId]: 900 } })
   server.laneRows.push({ ...storedMessage({ ...row(901), lane }), created_at: new Date().toISOString() })
-  const friend = await person(server, owner.root)
-  const r = { owner, friend, server }
-  t.after(async () => { await r.friend.client.close(); await r.owner.stop(); await server.close() })
-  await until(() => ids(friend.notes).includes(901), 'person poll', 8000)
+  r.friend = await person(server, r.owner.root)
+  await until(() => ids(r.friend.notes).includes(901), 'person poll', 8000)
   return r
 }
 
@@ -153,6 +160,7 @@ test('a stopped person gets one resend notice per switch and the next messages g
     await until(() => notices().length === (start === 1001 ? 1 : 2), 'one notice per switch', 4000)
     assert.deepEqual(ids(r.owner.notes), [start + 1, start + 2, start + 3])
     const root = r.owner.root
+    await until(() => Number(readFileSync(join(positions(root), chatId + '.stamp'), 'utf8')) === -start, 'the notice saved as sent')
     await r.owner.stop(true)
     r.owner = await startDaemon(server, { root })
     server.cut()
@@ -259,7 +267,7 @@ test('an unknown destination leaves only the lowest position, warns both chats o
   server.lanesOn = false
   r.owner = await startDaemon(server, { root })
   const warnings = () => server.sent.filter(s => s.path === 'send-message')
-  await until(() => warnings().length >= 2, 'both fixed notices', 5000)
+  await until(() => existsSync(join(positions(root), chatId + '.person')), 'both fixed notices, saved as sent')
   await r.owner.stop(true)
   r.owner = await startDaemon(server, { root })
   await pause(700)
@@ -271,7 +279,64 @@ test('an unknown destination leaves only the lowest position, warns both chats o
   assert.deepEqual(ids(r.owner.notes), [1001, 1002, 1003])
 })
 
-for (const broken of ['', '{', '{"v":1,"rows":[{"raw":{"text":"obsolete"}}],"on":true}']) {
+/** Stops the owner's daemon while the server still holds back the answer to the text just sent. */
+async function stopBeforeReply(r: Awaited<ReturnType<typeof rig>>, sentSoFar: () => number, nth: number) {
+  let answer!: () => void
+  const held = new Promise<void>(ok => { answer = ok })
+  r.server.beforeSendReply = () => sentSoFar() === nth ? held : undefined
+  return async () => {
+    await until(() => sentSoFar() === nth, 'text ' + nth + ' at the server', 8000)
+    const stopped = r.owner.stop(true)
+    await pause(300)
+    answer()
+    await stopped
+    assert.equal(sentSoFar(), nth, 'a stopping agent starts no other text')
+    r.server.beforeSendReply = undefined
+  }
+}
+
+for (const nth of [1, 2]) test('a stop before the answer to sharing notice ' + nth + ' arrives does not send it again', options, async t => {
+  const r = await rig(t)
+  const { server } = r
+  const root = r.owner.root
+  server.stateReply = unavailable
+  store(server, 1001)
+  await until(() => existsSync(waitFile(root)), 'the saved position')
+  await r.owner.stop(true)
+  const old = new Date(Date.now() - 601000)
+  utimesSync(waitFile(root), old, old)
+  // The connection no longer says that sharing is on, and the question about it gets no answer.
+  server.lanesOn = false
+  const warned =() => server.sent.filter(s => s.path === 'send-message').map(s => s.body.chatId)
+  const stop = await stopBeforeReply(r, () => warned().length, nth)
+  r.owner = await startDaemon(server, { root })
+  await stop()
+  r.owner = await startDaemon(server, { root })
+  await until(() => existsSync(join(positions(root), chatId + '.person')), 'both notices saved as sent', 8000)
+  await pause(700)
+  assert.deepEqual(warned(), [ownerChat, chatId])
+})
+
+test('a stop before the answer to a resend notice arrives does not send it again', options, async t => {
+  const r = await rig(t)
+  const { server } = r
+  const root = r.owner.root
+  await r.friend.client.close()
+  server.ownerOnly('inbound_message', liveMessage({ ...row(1001), lane }))
+  const stamp = join(positions(root), chatId + '.stamp')
+  await until(() => existsSync(stamp), 'the saved private message')
+  const asked = () => server.sent.filter(s => s.body.text === retry).map(s => s.body.chatId)
+  const stop = await stopBeforeReply(r, () => asked().length, 1)
+  server.lanesOn = false
+  store(server, 1002)
+  await stop()
+  r.owner = await startDaemon(server, { root })
+  await until(() => Number(readFileSync(stamp, 'utf8')) === -1001, 'the notice saved as sent', 8000)
+  await pause(700)
+  assert.deepEqual(asked(), [chatId])
+})
+
+for (const broken of['', '{', '{"v":1,"rows":[{"raw":{"text":"obsolete"}}],"on":true}']) {
   test('obsolete handoffs are removed without playback, old file length ' + broken.length, options, async t => {
     const r = await rig(t)
     const { server } = r
@@ -333,7 +398,8 @@ test('a reaction and a card alone discover a switch off', options, async t => {
   server.lanesOn = false
   react(server, row(1001))
   answerRow(card, 0, FRIEND, 'shared_recipient')
-  await pause(4500)
+  await until(() => owner.notes.length >= 2, 'the reaction and the card')
+  await pause(700)
   assert.deepEqual([ids(owner.notes), ids(friend.notes)], [[1001, card.id], [901]])
 })
 
