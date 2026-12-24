@@ -4,11 +4,15 @@
  *
  * Run: npx tsx --test test/win32-account-screen.test.ts
  */
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ACCOUNT_HEAD, COPY_HEAD } from '../lib/account-screen.mjs'
+import { ACCOUNT_HEAD, COPY_HEAD, recoveredChat } from '../lib/account-screen.mjs'
+import { CHAT, GT_UNDER_REPLY, LIVE_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, UNDER_A_REPLY, looks354, recordedStart, shown } from './helpers/account-screens.ts'
+import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
 const source = () => bytes().toString('utf8')
@@ -32,8 +36,10 @@ test('three keys exist: up, down and Enter, by virtual key, and no other key, te
 
 test('a press reads the screen again and compares the whole hash before the key', () => {
   const script = code()
-  const changed = script.indexOf('if ($hash -cne $ExpectHash) { exit 7 }')
+  const changed = script.indexOf('if ($hash -cne $ExpectHash) {')
   assert.ok(changed > 0)
+  assert.match(script.slice(changed, script.indexOf('::Press(')), /Get-ScreenState .*exit 9[^]*exit 7/)
+  assert.match(script, /HOAI-SCREEN-PARTIAL/)
   assert.ok(script.indexOf('::Press(') > changed, 'every key is after the check')
   assert.ok(script.indexOf("if (-not $ClaudePid -or ($Mode -eq 'press' -and (-not $ExpectHash -or -not $Key -or -not $ClaudeStart))) { exit 64 }") > 0)
 })
@@ -75,6 +81,7 @@ test('the watch says once, before its first look, when the claude it is for star
 test('the watch prints a screen only while an account heading is on it, in the words the rules use; a chat leaves as one plain word', () => {
   const script = code()
   assert.ok(script.includes(`$text.Contains('${ACCOUNT_HEAD}')`))
+  assert.ok(script.includes("$text.Contains('Started as another account')"))
   assert.ok(script.includes(`$text.Contains('${COPY_HEAD}')`))
   assert.match(script, /HOAI-SCREEN-CLEAR/)
   assert.doesNotMatch(script, /Out-File|Set-Content|Add-Content|WriteAllText|StreamWriter/, 'it writes no file')
@@ -82,11 +89,12 @@ test('the watch prints a screen only while an account heading is on it, in the w
 
 test('with no heading up, the watch says only whether a session is up, by the two signs the rules use: the footer row and the message box', () => {
   const script = code()
-  assert.match(script, /\} elseif \(\[HoaiAccountConsole\]::SessionUp\(\$text\)\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
-  assert.ok(script.includes('StartsWith("bypass permissions on", StringComparison.Ordinal)'))
-  assert.ok(script.includes("new string('\\u2500', 10)"), 'a drawn line is ten of the stroke')
-  assert.ok(script.includes("(rows[i][0] == '>' || rows[i][0] == '\\u276f') && drawn[i - 1] && drawn[i + 1]"), 'the marker row between two drawn lines')
-  assert.equal([...script.matchAll(/'HOAI-SCREEN-CLEAR LIVE'/g)].length, 1)
+  assert.match(script, /\} elseif \(\$null -ne \$tail\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
+  assert.match(script, /bypass permissions on/)
+  assert.ok(script.includes('\\u2500{10,}'))
+  assert.match(script, /top \+ 1 < i && TopsBox\(rows\[top\]\.Trim\(\), row\)/)
+  assert.ok(script.includes('@"^[>\\u276f](?: |$)"'))
+  assert.equal([...script.matchAll(/\$line = 'HOAI-SCREEN-CLEAR LIVE'/g)].length, 1)
 })
 
 test('the watch ends by itself: when its time is up, when the agent is gone, and when nobody reads it any more', () => {
@@ -94,6 +102,20 @@ test('the watch ends by itself: when its time is up, when the agent is gone, and
   assert.match(script, /\$clock\.Elapsed\.TotalSeconds -lt \$Seconds/)
   assert.match(script, /GetProcessById/)
   assert.match(script, /catch \{ exit 0 \}/)
+})
+
+test('the console judges fragments after the latest live row on both watch and press', () => {
+  const script = code()
+  const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
+  assert.match(state, /::AfterLastLiveRow\(\$text\)/)
+  assert.match(state, /-not \[HoaiAccountConsole\]::FooterRows\(\$tail\)\) \{\n\s+\$line = 'HOAI-SCREEN-PARTIAL'/)
+  const check = script.indexOf('$state.sessionGeneration -cne $binding.sessionGeneration')
+  assert.ok(check > 0 && check < script.indexOf('::Press('))
+  assert.match(state, /::ClearChat\(\$whole\)[^]*HOAI-SCREEN-PARTIAL/)
+  assert.match(script, /\$stop\.frame -cne \$binding\.frame[^]*::Snapshot\(\) -cne \$text[^]*::Press\(/)
+  assert.match(script, /\$stop\.validFrom -ne \$binding\.validFrom/)
+  assert.match(state, /HOAI-SCREEN-PARTIAL/)
+  assert.match(script, /Get-ScreenState \$text[^]*Get-ScreenState \$text/)
 })
 
 test('no login can reach it: no parameter for one, and no address in it', () => {
@@ -110,7 +132,7 @@ test('plain ASCII with LF line ends, so PowerShell 5.1 reads it the same under a
 test('the exits it documents are the ones the module reads', () => {
   const header = source().split('\nparam(')[0]!
   const keys = readFileSync(new URL('../lib/account-keys.mjs', import.meta.url), 'utf8')
-  for (const exit of [0, 2, 3, 4, 5, 7, 8, 64]) {
+  for (const exit of [0, 2, 3, 4, 5, 7, 8, 9, 64]) {
     assert.match(header, new RegExp(`\\b${exit} `), `${exit} is in the header`)
     assert.match(code(), new RegExp(`exit ${exit}\\b`), `${exit} is used`)
   }
@@ -119,4 +141,168 @@ test('the exits it documents are the ones the module reads', () => {
   assert.doesNotMatch(keys, /\[3, 'not_sent'\]/)
   // 8: the claude was not the one at the check right before the key, and nothing was written.
   assert.match(keys, /\[8, 'gone'\]/)
+})
+
+// Round 5 (ACCTSCREEN5, B2 on Windows): the helper's ClearChat is the console's recovery rule, so it must
+// say what lib/account-screen.mjs recoveredChat says on every recorded pane and every refusal. Its C# is
+// compiled and run by PowerShell wherever one is installed (pwsh on a Mac or Linux, powershell.exe on
+// Windows); no console is touched, only the pure function.
+const powershell = ['pwsh', 'powershell.exe'].find((cmd) => spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore' }).status === 0)
+test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on the recorded live panes, with any transcript, and on every foreign row', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
+  const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, import.meta.url), 'utf8')
+  const dir310 = new URL('./fixtures/claude-2.1.310-composer/', import.meta.url)
+  const trust = JSON.parse(fixture('trust-widths-2.1.353.json')).paints['trust-80-2.1.353']
+  const live = [
+    ...readdirSync(dir310).filter((f) => f.endsWith('.ansi')).map((f) => plain(readFileSync(new URL(f, dir310), 'utf8'))),
+    plain(fixture('claude-2.1.319-composer/pane.ansi')),
+    shown(trust.screen + trust.down.join('') + trust.live, 80, 30),
+    CHAT,
+    CHAT.replace('❯ ', '❯ typing\n  second line'),
+    '  ● Back.\n\n  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+  ]
+  const above = (pane: string, rows: string[]) => [...rows, '', pane].join('\n')
+  function launchLines() {
+    const rows = plain(fixture('claude-2.1.319-composer/pane.ansi')).split('\n').map((row) => row.trimEnd())
+    const at = rows.findIndex((row) => /^\[hoai\] launch: outcome=live .*─+$/.test(row))
+    const line = rows[at]!
+    return [line, line.slice(0, -1), `${line}─`, line.replace(/─+$/, (rule) => '━'.repeat(rule.length)), `${line.slice(0, -1)}━`]
+      .map((row) => rows.map((old, i) => (i === at ? row : old)).join('\n'))
+  }
+  const panes = [
+    ...live,
+    ...live.map((pane) => above(pane, ['❯ Read the brief first, then the two reports, and', '  tell me which one', '', '● Two things.', '  ⎿  Read 3 files'])),
+    ...['▔', 'This sess', '  Copy this session to owner-b@example.com?', '  ❯ 1. Yes', '  enter to confirm · esc to cancel', 'unrecognized', '中', 'Continue'].flatMap((row) => live.slice(-6).map((pane) => above(pane, [row]))),
+    '   ', CHAT + '\n> Continue', CHAT + '\nThis session belongs to\nanother account', '  ● Copying the session...',
+    // round 6: ordinary transcript words and partly drawn rows above a live pane or over a lone live footer
+    // round 7: the same rows as a Mac draws a reply (⏺, U+23FA)
+    ...[...Object.values(ORDINARY_ROWS), ...PARTIAL_ROWS, ...Object.values(MAC_ORDINARY_ROWS), ...MAC_PARTIAL_ROWS].flatMap((rows) => [
+      ...live.slice(-6).map((pane) => above(pane, rows)),
+      [...rows, '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n'),
+    ]),
+    // round 6 (P4, P5, PW4): hoai's launch line over the bottom rule, one cell short or long, or ending in a heavy rule
+    ...launchLines(),
+    // round 6 (P6, P8): two footer rows not under a paste, and a draft on several rows with an empty first row
+    CHAT + '\n  ⏵⏵ bypass permissions on (shift+tab to cycle)', CHAT.replace('? for shortcuts', 'paste again to expand') + '\n  ? for shortcuts',
+    CHAT.replace('❯ ', '❯ \n  second line'), CHAT.replace('❯ ', '❯\n  second line\n  third line'),
+  ]
+  const want = panes.map((pane) => (recoveredChat(pane) ? '1' : '0'))
+  assert.ok(want.filter((w) => w === '1').length >= 2 * live.length && want.includes('0'), 'both answers are asked for')
+  const got = clearChat(panes)
+  assert.deepEqual(got.map((g, i) => `${i}:${g}`), want.map((w, i) => `${i}:${w}`))
+})
+
+// rvplug533 (findings 1 and 2): the footers and the titled top line of 2.1.354, in the C# twin as in Node, and the
+// watch's own word for each pane (Get-ScreenState, the function as it stands in the helper).
+const footerPanes = () => {
+  const turn = LIVE_354['in a turn']!.pane.replace(/\s+$/, '').split('\n')
+  const box = turn.slice(0, turn.findIndex((row) => row.includes('bypass permissions on')))
+  const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  const effort = `${' '.repeat(80)}◐ medium · /effort`
+  const titled = LIVE_354['after Copy and Continue, the title in the top line']!.pane.split('\n')
+  const top = titled.findIndex((row) => /^─+ Reply .* ─$/.test(row))
+  const line = titled[top]!
+  const withTop = (row: string) => titled.map((old, i) => (i === top ? row : old)).join('\n')
+  return {
+    live: [
+      ...Object.values(LIVE_354).map(({ pane }) => pane),
+      ...['bypass-2.1.354-80x24', 'bypass-2.1.355-50x30', 'trust-2.1.352-60x30'].flatMap((name) => Object.values(recordedStart(name, 'gate-starts.json')).filter((pane) => /bypass permissions on/.test(pane))),
+      ...[['  ⏸ manual mode on · esc to interrupt'], ['  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt', effort], [`${mode} · esc to inter…`]].map((under) => [...box, ...under].join('\n')),
+      withTop(`${'─'.repeat(120 - 18)} 報告書 (Branch) ─`),
+    ],
+    other: [
+      ...[[`${mode} · esc to cancel`], [`${mode} · enter to confirm`], ['  ⏵⏵ bypass per…'], [`${mode} · yes…`], [effort], [mode, effort, effort], [effort, mode], [mode, `${' '.repeat(80)}◐ medium · /model`], [mode, '  ❯ medium · /effort'], ['  ? for shortcuts', mode, effort]]
+        .map((under) => [...box, ...under].join('\n')),
+      ...[line.slice(1), `─${line}`, line.replace(/ ─$/, ''), line.replaceAll('─', '━')].map(withTop),
+    ],
+  }
+}
+
+test('rvplug533: the recorded 2.1.354 panes are a session up in the C# twin as in Node, and any other footer or top line is none', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const { live, other } = footerPanes()
+  assert.ok(live.length >= 12)
+  const panes = [...live, ...other]
+  assert.equal(panes.map((pane) => (recoveredChat(pane) ? '1' : '0')).join(''), '1'.repeat(live.length) + '0'.repeat(other.length))
+  assert.equal(clearChat(panes).join(''), '1'.repeat(live.length) + '0'.repeat(other.length))
+})
+
+test('rvplug533: the watch calls each recorded 2.1.354 live pane live, and the recorded account question a screen', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const { live } = footerPanes()
+  const script = source()
+  const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
+  const looks = looks354().map((look) => look.replace(/\n?hoai-pane-width:\d+\s*$/, ''))
+  assert.deepEqual(askTwin([...live, ...looks], '  Get-ScreenState $text', state), [...live.map(() => 'HOAI-SCREEN-CLEAR LIVE'), ...looks.map(() => 'HOAI-SCREEN')])
+})
+
+/** The helper's own C# ClearChat on each pane, compiled and run by PowerShell: '1' or '0' per pane. */
+const clearChat = (panes: string[]) => askTwin(panes, "  if ([HoaiAccountConsole]::ClearChat($text)) { '1' } else { '0' }")
+/** One answer per pane from the helper's own C#, and from its `functions` when the question needs them. */
+function askTwin(panes: string[], ask: string, functions = ''): string[] {
+  const script = source()
+  const src = script.slice(script.indexOf("$src = @'\n") + 9, script.indexOf("\n'@\n"))
+  assert.match(src, /public static bool ClearChat\(string text\)/)
+  const dir = scratchDir('hoai-clearchat-')
+  writeFileSync(join(dir, 'panes.txt'), panes.map((pane) => Buffer.from(pane, 'utf8').toString('base64')).join('\n'))
+  writeFileSync(join(dir, 'clear.ps1'), [
+    `$src = @'\n${src}\n'@`,
+    'Add-Type -TypeDefinition $src -ErrorAction Stop',
+    functions,
+    'foreach ($line in [IO.File]::ReadAllLines($args[0])) {',
+    '  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))',
+    ask,
+    '}',
+  ].join('\n'))
+  const run = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', join(dir, 'clear.ps1'), join(dir, 'panes.txt')], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  return run.stdout.split(/\r?\n/).filter(Boolean)
+}
+
+// Round 7 (rvacctscreen6 finding 2): a row of another screen marked ">" right under a reply reads as the first
+// words of a known row. Round 6 let the reply's relief reach it, so above a live pane, or over a lone live footer,
+// it read as a session up. The review's 16 panes: its 8 rows above the first recorded 2.1.310 pane, and over the
+// live footer alone. Each is no session up, in Node and in the C# twin; the plain reply above them is one.
+const firstLive = () => {
+  const dir310 = new URL('./fixtures/claude-2.1.310-composer/', import.meta.url)
+  const first = readdirSync(dir310).filter((f) => f.endsWith('.ansi')).sort()[0]!
+  return readFileSync(new URL(first, dir310), 'utf8').replace(/\x1b\[[0-9;:]*m/g, '')
+}
+const gtPanes = () => GT_UNDER_REPLY.flatMap((rows) => [
+  [...rows, '', firstLive()].join('\n'),
+  [...rows, '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n'),
+])
+
+test('round 7 (finding 2): the review\'s 16 panes, a row marked ">" right under a reply, are no session up in Node', () => {
+  const panes = gtPanes()
+  assert.equal(panes.length, 16)
+  assert.deepEqual(panes.map((pane) => (recoveredChat(pane) ? '1' : '0')).join(''), '0'.repeat(16))
+  // the control: the reply alone, above the same pane and over the same footer
+  assert.equal(recoveredChat(['● Done.', '', firstLive()].join('\n')), true)
+  assert.equal(recoveredChat(['● Done.', '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')), true)
+})
+
+test('round 7 (finding 2): the review\'s 16 panes, a row marked ">" right under a reply, are no session up in the C# twin', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const panes = gtPanes()
+  const controls = [['● Done.', '', firstLive()].join('\n'), ['● Done.', '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')]
+  assert.deepEqual(clearChat([...panes, ...controls]).join(''), '0'.repeat(16) + '11')
+})
+
+// Round 8 (ACCTSCREEN8, rvacctscreen7 finding 2): the reply relief is gone, in both twins. rvacctscreen7's 12 panes (a
+// row marked ">" under a reply, then an unmarked row reading as the first words of a known row) and the one word
+// wrapped reply row, above the first recorded 2.1.310 pane and over the lone live footer: no session up, so no key
+// and no retired stop. The reply alone stays one.
+const underReplyPanes = () => UNDER_A_REPLY.flatMap((rows) => [
+  [...rows, '', firstLive()].join('\n'),
+  [...rows, '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n'),
+])
+
+test('round 8: no relief under a reply, rvacctscreen7\'s 12 panes and the one word wrapped row are no session up in Node', () => {
+  const panes = underReplyPanes()
+  assert.equal(panes.length, 14)
+  assert.deepEqual(panes.map((pane) => (recoveredChat(pane) ? '1' : '0')).join(''), '0'.repeat(14))
+  assert.equal(recoveredChat(['● Done.', '', firstLive()].join('\n')), true)
+})
+
+test('round 8: no relief under a reply, the same 14 panes are no session up in the C# twin', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const controls = [['● Done.', '', firstLive()].join('\n'), ['⏺ Done.', '', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n')]
+  assert.deepEqual(clearChat([...underReplyPanes(), ...controls]).join(''), '0'.repeat(14) + '11')
 })

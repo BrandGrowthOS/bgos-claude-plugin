@@ -16,10 +16,10 @@
 #                              running or its start cannot be read. Then
 #                              every 0.4 s print one line about the visible rows:
 #                              HOAI-SCREEN <sha256 hex> <base64 of the UTF-8 text> while one of the
-#                              two account headings is on the screen; otherwise HOAI-SCREEN-CLEAR LIVE
+#                              account headings is on the screen; otherwise HOAI-SCREEN-CLEAR LIVE
 #                              when a live session shows (its footer row, or its message box: the
-#                              same two signs as lib/account-screen.mjs sessionUp), else
-#                              HOAI-SCREEN-CLEAR. An agent's chat never leaves this process. Sends
+#                              same two signs as lib/account-screen.mjs recoveredChat), else
+#                              HOAI-SCREEN-PARTIAL on fragments, else HOAI-SCREEN-CLEAR. An agent's chat never leaves this process. Sends
 #                              nothing.
 #   -Mode press -Key K -ExpectHash H -ClaudeStart S
 #                              read the screen again; ONLY if its sha256 is still H, and,
@@ -33,7 +33,8 @@
 # console did not take the key as a whole, 4 the screen could not be read,
 # 5 add-type failed, 7 the screen is not the approved one (nothing was sent),
 # 8 the claude is not the one any more: it ended, its start cannot be read, or its
-# pid has another start (nothing was sent), 64 no claude pid, or a press without a
+# pid has another start (nothing was sent), 9 live session before a key,
+# 64 no claude pid, or a press without a
 # key, a hash or the claude's start.
 param(
   [Parameter(Mandatory = $true)][ValidatePattern('^[0-9]{1,10}$')][string]$ConsolePid,
@@ -93,6 +94,8 @@ public static class HoaiAccountConsole {
         COORD at; at.X = info.Win.L; at.Y = (short)y;
         uint read;
         if (!ReadConsoleOutputCharacterW(output, row, (uint)width, at, out read)) return null;
+        // A row the console hands over in part leaves the whole look unread.
+        if (read != 0 && read != (uint)width) return null;
         // A row the console counts nothing of is one nobody read (an empty one counts its blanks): never "".
         all.Append(read == 0 ? "\ufffd" : new string(row, 0, (int)read).TrimEnd());
         if (y < info.Win.B) all.Append('\n');
@@ -103,29 +106,152 @@ public static class HoaiAccountConsole {
     }
   }
 
-  // A live session on the screen: its footer row ("bypass permissions on" opens a row), or its message
-  // box (a drawn line, the row of its own marker, a drawn line). Rows as lib/account-screen.mjs reads
-  // them for sessionUp: every run of anything but printable ASCII and the marker is one space.
-  public static bool SessionUp(string text) {
-    var rows = new System.Collections.Generic.List<string>();
-    var drawn = new System.Collections.Generic.List<bool>();
-    string line = new string('\u2500', 10);
-    foreach (string raw in text.Split('\n')) {
-      StringBuilder words = new StringBuilder();
-      bool run = false;
-      foreach (char c in raw) {
-        if ((c >= ' ' && c <= '~') || c == '\u276f') { words.Append(c); run = false; }
-        else if (!run) { words.Append(' '); run = true; }
-      }
-      string w = words.ToString().Trim();
-      bool d = raw.Contains(line);
-      if (d || w.Length > 0) { rows.Add(w); drawn.Add(d); }
+  // Recovery is a complete box (possibly a multiline draft) or live
+  // footer. Preserve everything below it, even a single non-ASCII cell.
+  public static string AfterLastLiveRow(string text) {
+    string[] rows = text.Split('\n');
+    int after = -1, top = -1;
+    for (int i = 0; i < rows.Length; i++) {
+      string row = rows[i].Trim();
+      if (Bypass(row)) after = i + 1;
+      if (Is(row, TitledRule)) top = i;
+      if (!Is(row, @"^\u2500{10,}$")) continue;
+      if (top >= 0 && top + 1 < i && TopsBox(rows[top].Trim(), row) && Is(rows[top + 1].Trim(), @"^[>\u276f](?: |$)")) after = i + 1;
+      top = i;
     }
-    for (int i = 0; i < rows.Count; i++) {
-      if (rows[i].StartsWith("bypass permissions on", StringComparison.Ordinal)) return true;
-      if (i > 0 && i + 1 < rows.Count && !drawn[i] && rows[i].Length > 0 && (rows[i][0] == '>' || rows[i][0] == '\u276f') && drawn[i - 1] && drawn[i + 1]) return true;
-    }
+    return after < 0 ? null : String.Join("\n", rows, after, rows.Length - after);
+  }
+
+  // A stale box under a new drawing cannot retire an offer. The same rule as lib/account-screen.mjs
+  // plainComposer in recovery (round 5): the message box at the BOTTOM (its top rule, the prompt and
+  // any draft rows, the same bottom rule or hoai's live launch line over it, at most two footer rows and
+  // the effort marker; since 2.1.354 the top rule may carry the chat's title),
+  // or a live footer alone under transcript; above it any transcript, but no row of another screen.
+  const string ForeignWords = @"This session belongs|Started as another|Copy this session|Logged in as|Exit Claude Code|Change login|Copy to \S+ and continue|don't ask again for|Continuing this conversation in a new account|Go Back|Do you want to (?:proceed|make this edit|create|allow|continue)|Trust this (?:folder|repository|directory|plugin)|Quick safety check|Accessing workspace|Resuming the full session|Select (?:model|login method)|Choose the text style|WARNING: (?:Loading development|Claude Code running)|Not logged in|\b(?:[Ee]nter|[Ee]sc|[Tt]ab|[Ss]pace|\u2191/?\u2193?|[Aa]rrow keys?) to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)\b";
+  static readonly string[] KnownRows = {
+    "This session belongs to another account", "Started as another account", "Started as", "Logged in as", "Exit Claude Code", "Change login", "Copy to",
+    "Copy this session to", "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.",
+    "Continue", "Continue, and don't ask again for", "Go Back", "enter to confirm \u00b7 esc to exit", "enter to confirm \u00b7 esc to cancel", "Enter to confirm",
+    "Do you want to proceed?", "Trust this folder?", "Trust this repository?", "Select model", "Accessing workspace:",
+    "Quick safety check", "WARNING:", "Resuming the full session", "Select login method", "Choose the text style",
+  };
+  static bool Is(string text, string pattern) { return System.Text.RegularExpressions.Regex.IsMatch(text, pattern); }
+  // Any first part of the words, none included: a row being drawn stops at any cell.
+  static string StartOf(string words) {
+    string rest = "";
+    for (int i = words.Length - 1; i >= 0; i--) rest = "(?:" + System.Text.RegularExpressions.Regex.Escape(words.Substring(i, 1)) + rest + ")?";
+    return rest;
+  }
+  // The account screens' rows that carry an address, whole or cut after the address began (round 6).
+  static readonly string AddressRow = @"^(?:(?:Started as|Logged in as):? \S+|Copy to \S+" + StartOf(" and continue") + @"|Copy this session to \S+|Continue, and don't ask again for \S+(?: \S+(?: \S+)?)?)$";
+  // A row of the conversation by its mark: a reply (U+25CF, or U+23FA as a Mac draws it: round 7), a tool's
+  // result, or a message (U+276F, not ">") at the first column.
+  const string Transcript = @"^(?:\s*[\u25cf\u23fa\u23bf]|\u276f(?: |$))";
+  // As lib/account-screen.mjs foreignRow: a marked conversation row may hold any words; no row is let off for
+  // standing under a reply (ACCTSCREEN8), and none that the console did not hand over (Snapshot).
+  public static bool ForeignRow(string row) {
+    if (row == "\ufffd") return true;
+    if (Is(row, @"[\x00-\x08\x0b-\x1f\x7f\u2594]")) return true;
+    string text = System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"\s+", " ");
+    if (text.Length == 0) return false;
+    if (Is(row, @"^[\p{L}\p{N}]")) return true;
+    if (Is(row, @"^\s+\u276f") || Is(row, @"^\s*[\u276f>]\s*\d{1,2}\.\s")) return true;
+    if (Is(row, Transcript)) return false;
+    string words = System.Text.RegularExpressions.Regex.Replace(text, @"^[\u276f>] ?", "");
+    if (Is(text, ForeignWords) || Is(words, AddressRow)) return true;
+    if (words.Length > 0) foreach (string known in KnownRows)
+      if (known.StartsWith(words, StringComparison.Ordinal)) return true;
     return false;
+  }
+  // Whether any of the first `count` rows is foreign (ForeignRow).
+  public static bool ForeignRows(System.Collections.Generic.List<string> rows, int count) {
+    for (int i = 0; i < count; i++) if (ForeignRow(rows[i])) return true;
+    return false;
+  }
+  static bool Rule(string row) { return Is(row, @"^(?:\u2500{8,}|\u2501{8,})$"); }
+  // The top line of the box with the chat's title in it (2.1.354), as lib/account-screen.mjs topsBox: the bottom
+  // line's rule, as wide; fewer characters only where the title has one that may take two cells.
+  const string TitledRule = @"^\u2500+ (\S(?:.*\S)?) \u2500+$";
+  static int Chars(string text) { int n = 0; foreach (char c in text) if (!Char.IsLowSurrogate(c)) n++; return n; }
+  static bool TopsBox(string top, string bottom) {
+    if (!Rule(bottom)) return false;
+    if (top == bottom) return true;
+    if (bottom[0] != '\u2500' || !Is(top, TitledRule)) return false;
+    int cells = Chars(top), width = Chars(bottom);
+    string title = System.Text.RegularExpressions.Regex.Match(top, TitledRule).Groups[1].Value;
+    return cells == width || (cells < width && Is(title, @"[\u0300-\u036f\u1100-\u115f\u200d\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\u2e80-\uffff]"));
+  }
+  // The footers, built from the recorded parts as in lib/account-screen.mjs: a mode, its hint, a turn that runs,
+  // the agents, a cut at a narrow width, and the effort marker of 2.1.354 beside them or on a row of its own.
+  static System.Collections.Generic.List<string> Footers(string mode, string[] hints) {
+    System.Collections.Generic.List<string> all = new System.Collections.Generic.List<string>();
+    foreach (string hint in hints) foreach (string agents in new string[] { "", " \u00b7 \u2190 for agents" }) all.Add(mode + hint + agents);
+    return all;
+  }
+  static readonly string[] Hints = { "", " (shift+tab to cycle)", " \u00b7 esc to interrupt", " (shift+tab to cycle) \u00b7 esc to interrupt" };
+  static readonly System.Collections.Generic.List<string> BypassFooters = Footers("bypass permissions on", Hints);
+  static readonly System.Collections.Generic.List<string> EditsFooters = Footers("accept edits on", Hints);
+  static readonly System.Collections.Generic.List<string> ManualFooters = Footers("manual mode on", new string[] { " \u00b7 ? for shortcuts", " \u00b7 esc to interrupt" });
+  static bool FooterOf(System.Collections.Generic.List<string> footers, string mode, string words) {
+    if (words == mode || footers.Contains(words)) return true;
+    if (!words.EndsWith("\u2026", StringComparison.Ordinal)) return false;
+    string cut = words.Substring(0, words.Length - 1);
+    if (cut.Length < mode.Length) return false;
+    foreach (string footer in footers) if (footer.Length > cut.Length && footer.StartsWith(cut, StringComparison.Ordinal)) return true;
+    return false;
+  }
+  static string WithoutEffort(string row) {
+    return System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"(?:^| )[^\s\p{L}\p{N}\u276f>] [a-z]{3,12} \u00b7 /effort$", "").Trim();
+  }
+  static bool EffortRow(string row) { return row.Trim().Length > 0 && WithoutEffort(row).Length == 0; }
+  static string Unmarked(string words) { return words.TrimStart('\u23f5', '\u25b6', ' '); }
+  static bool Bypass(string row) { return FooterOf(BypassFooters, "bypass permissions on", Unmarked(WithoutEffort(row))); }
+  public static bool ComposerFooter(string row) {
+    string t = WithoutEffort(row);
+    if (t.Length == 0 || t == "? for shortcuts" || t == "paste again to expand") return true;
+    if (t.StartsWith("\u23f8 ", StringComparison.Ordinal)) return FooterOf(ManualFooters, "manual mode on", t.Substring(2));
+    return Bypass(t) || FooterOf(EditsFooters, "accept edits on", Unmarked(t));
+  }
+  // Whether nothing but footer rows stands in `tail` (what AfterLastLiveRow found under the live row).
+  public static bool FooterRows(string tail) {
+    foreach (string row in tail.Split('\n')) if (!ComposerFooter(row)) return false;
+    return true;
+  }
+  public static bool ClearChat(string text) {
+    System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>();
+    foreach (string row in text.Split('\n')) rows.Add(row.TrimEnd());
+    while (rows.Count > 0 && rows[0].Length == 0) rows.RemoveAt(0);
+    while (rows.Count > 0 && rows[rows.Count - 1].Length == 0) rows.RemoveAt(rows.Count - 1);
+    if (rows.Count == 0) return false;
+    int foot = rows.Count > 1 && EffortRow(rows[rows.Count - 1]) ? rows.Count - 2 : rows.Count - 1;
+    if (Bypass(rows[foot])) {
+      bool transcript = !ForeignRows(rows, foot);
+      for (int i = 0; i < foot; i++) if (Rule(rows[i].Trim()) || Is(rows[i], TitledRule)) transcript = false;
+      if (transcript) return true;
+    }
+    int end = rows.Count;
+    System.Collections.Generic.List<string> footer = new System.Collections.Generic.List<string>();
+    while (end > 0 && ComposerFooter(rows[end - 1]) && rows.Count - end < 3) {
+      end--;
+      if (rows[end].Trim().Length > 0) footer.Insert(0, rows[end].Trim());
+    }
+    if (footer.Count == 0 && end < rows.Count) return false;
+    if (footer.Count > 0 && EffortRow(footer[footer.Count - 1])) footer.RemoveAt(footer.Count - 1);
+    if (footer.Count == 0 && end < rows.Count) return false;
+    foreach (string row in footer) if (EffortRow(row)) return false;
+    if (footer.Count > 2 || (footer.Count == 2 && footer[0] != "paste again to expand")) return false;
+    if (end < 3) return false;
+    string bottom = rows[end - 1];
+    int p = end - 2;
+    while (p > 0 && Is(rows[p], @"^  [^ \u276f>\u2594\u2500]")) p--;
+    System.Text.RegularExpressions.Match prompt = System.Text.RegularExpressions.Regex.Match(rows[p], @"^[>\u276f](?:[ \u00a0](.*))?$");
+    int top = p - 1;
+    if (!prompt.Success || top < 0) return false;
+    if (p < end - 2 && prompt.Groups[1].Value.Length == 0) return false;
+    System.Text.RegularExpressions.Match launch = System.Text.RegularExpressions.Regex.Match(bottom, @"^\[hoai\] launch: outcome=live [^\u2500\u2501]+?(\u2500+|\u2501+)$");
+    if (!TopsBox(rows[top], bottom) && !(launch.Success && Rule(rows[top]) && launch.Groups[1].Value[0] == rows[top][0] && bottom.Length == rows[top].Length)) return false;
+    if (ForeignRows(rows, top)) return false;
+    return true;
   }
 
   public static string Sha256Hex(string text) {
@@ -187,6 +313,25 @@ try { Add-Type -TypeDefinition $src -ErrorAction Stop } catch { exit 5 }
 [HoaiAccountConsole]::FreeConsole() | Out-Null
 if (-not [HoaiAccountConsole]::AttachConsole([uint32]$ConsolePid)) { exit 2 }
 
+# Only exact headings need the row planner. Never forward chat text on a
+# fragment, or let an older message box underneath it count as recovery.
+function Get-ScreenState([string]$text) {
+  $line = 'HOAI-SCREEN-CLEAR'
+  $whole = $text
+  $tail = [HoaiAccountConsole]::AfterLastLiveRow($text)
+  if ($null -ne $tail) { $text = $tail }
+  if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
+    $line = 'HOAI-SCREEN'
+  } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::FooterRows($tail)) {
+    $line = 'HOAI-SCREEN-PARTIAL'
+  } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::ClearChat($whole)) {
+    $line = 'HOAI-SCREEN-PARTIAL'
+  } elseif ($null -ne $tail) {
+    $line = 'HOAI-SCREEN-CLEAR LIVE'
+  }
+  return $line
+}
+
 if ($Mode -eq 'watch') {
   # First and once: when the claude this walk is for started. Every press gets it back, and its key goes
   # to that very process only.
@@ -204,11 +349,9 @@ if ($Mode -eq 'watch') {
     try { [System.Diagnostics.Process]::GetProcessById([int]$ConsolePid).Dispose() } catch { exit 2 }
     $text = [HoaiAccountConsole]::Snapshot()
     if ($null -eq $text) { exit 4 }
-    $line = 'HOAI-SCREEN-CLEAR'
-    if ($text.Contains('This session belongs to another account') -or $text.Contains('Copy this session to ')) {
+    $line = Get-ScreenState $text
+    if ($line -eq 'HOAI-SCREEN') {
       $line = 'HOAI-SCREEN ' + [HoaiAccountConsole]::Sha256Hex($text) + ' ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
-    } elseif ([HoaiAccountConsole]::SessionUp($text)) {
-      $line = 'HOAI-SCREEN-CLEAR LIVE'
     }
     $bytes = [System.Text.Encoding]::ASCII.GetBytes($line + "`n")
     try {
@@ -224,7 +367,26 @@ if ($Mode -eq 'watch') {
 $text = [HoaiAccountConsole]::Snapshot()
 if ($null -eq $text) { exit 4 }
 $hash = [HoaiAccountConsole]::Sha256Hex($text)
-if ($hash -cne $ExpectHash) { exit 7 }
+if ($hash -cne $ExpectHash) {
+  if ((Get-ScreenState $text) -eq 'HOAI-SCREEN-CLEAR LIVE') { exit 9 }
+  exit 7
+}
+# The daemon can switch conversation while this press helper starts.
+# Recheck the published session and stop locally after the screen read.
+if ($env:HOAI_ACCOUNT_BINDING) {
+  try {
+    $binding = $env:HOAI_ACCOUNT_BINDING | ConvertFrom-Json -ErrorAction Stop
+    $state = [IO.File]::ReadAllText($binding.statePath) | ConvertFrom-Json -ErrorAction Stop
+    $stop = [IO.File]::ReadAllText($binding.stopPath) | ConvertFrom-Json -ErrorAction Stop
+    if (-not $binding.sessionId -or -not $binding.sessionGeneration -or
+        $state.claudePid -ne $ClaudePid -or $state.sessionId -cne $binding.sessionId -or
+        $state.sessionGeneration -cne $binding.sessionGeneration -or $stop.key -cne $binding.key -or
+        $stop.sessionId -cne $binding.sessionId -or $stop.sessionGeneration -cne $binding.sessionGeneration -or
+        $stop.frame -cne $binding.frame -or $stop.validFrom -ne $binding.validFrom -or $stop.actionable -ne $true) { exit 8 }
+  } catch { exit 8 }
+}
+# The state reads above can take time. Reject even a one-cell change.
+if ([HoaiAccountConsole]::Snapshot() -cne $text) { exit 7 }
 $claude = [uint32]$ClaudePid
 $start = [long]$ClaudeStart
 $written = switch ($Key) {

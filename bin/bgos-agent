@@ -1267,16 +1267,8 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
     # hoai's own verdict, from before the screen's words (which could say anything).
     held_why="$(sed -n 's/^[^"]* why=\([^ ]*\).*/\1/p' "$sd/launch-status" 2>/dev/null | head -n 1)"
     case "$held_why" in
-      gate-refused:account)
-        # Held on the FIRST sighting. hoai answers this screen (lib/gate-block.tcl, the account rule)
-        # only when the account on it is the one the agent uses now (its login, or the saved account's
-        # folder HOAI chose), in the words known from Claude Code; this one did not pass, so which
-        # login to continue on is the owner's choice.
-        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks which login to continue this session on (\"This session belongs to another account\"). HOAI answers that by itself only when it can tell that the account on the screen is the one this agent uses now, and it could not tell that here. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
-      gate-refused:copy)
-        # hoai chose Copy on the account screen (its account matched), and the screen after it was not
-        # the confirm screen it knows: nothing was pressed there.
-        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asked which login to continue this session on, and HOAI chose to copy it to the login this agent uses now, but the screen after that did not show the words HOAI knows, so HOAI pressed nothing there. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+      gate-refused:account|gate-refused:copy)
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks which login to continue this session on. Only you can decide whether to share the chat history. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-refused:login)
         # Claude Code is signed out on this machine (gatefix3): signing in is the owner's.
         echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks how to log in (\"Select login method\"): it is not signed in on this machine, and HOAI never signs in for the owner. Sign in once in the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
@@ -1287,7 +1279,7 @@ case "$(cat "$sd/launch-status" 2>/dev/null)" in
       gate-unreadable:resume|gate-unreadable:conversation)
         # The question about an old chat in other words than the ones hoai answers (lib/gate-block.tcl): it may name a
         # price (any share of the usage limit goes on, all of it too).
-        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks whether to go on with this agent's old chat, in words HOAI does not answer by itself: \"${held_screen:-no words were read}\". It may cost money, so HOAI pressed nothing. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
+        echo "[$(ts)] STOPPED: agent $id is not started again. Claude Code asks whether to go on with this agent's old chat, in words HOAI does not answer by itself. It may cost money, so HOAI pressed nothing. Open the folder with hoai and choose there: cd \"$workdir\" && hoai. Then restart the agent: hoai-agent restart --assistant $id" ;;
       gate-selection-stuck:*)
         # An arrow went out and the marker was never read on the line it was sent for: no Enter followed.
         held_before=""

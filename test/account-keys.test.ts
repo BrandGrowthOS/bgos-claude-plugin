@@ -24,6 +24,7 @@ const LOOK_MS = 400
 
 type PressAnswer = 'sent' | 'changed' | 'not_sent' | 'unknown'
 type Rig = Parameters<typeof pretendClaude>[1] & {
+  ownerApproved?: boolean
   login?: string | null
   press?: (key: Key, claude: ReturnType<typeof pretendClaude>, nth: number) => PressAnswer | Promise<PressAnswer>
   beforeFirstKey?: () => boolean
@@ -47,6 +48,7 @@ async function walk(rig: Rig = {}) {
   let presses = 0
   const started = clock.now()
   const result: any = await walkAccountScreen({
+    ownerApproved: rig.ownerApproved ?? true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       return { text: claude.screen(), hash: 'h' }
@@ -129,10 +131,11 @@ test('no key before two equal reads: a screen that changes at every look gets no
   const clock = pretendClock()
   let looks = 0
   const result: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       looks += 1
-      return { text: accountScreen({ above: [`tick ${looks}`] }), hash: String(looks) }
+      return { text: accountScreen({ at: looks % 2 }), hash: String(looks) }
     },
     press: async () => assert.fail('a key on a screen that is still painting'),
     login: () => LOGIN_B,
@@ -140,8 +143,8 @@ test('no key before two equal reads: a screen that changes at every look gets no
     waitForMs: 5_000,
     ...ONE,
   })
-  assert.equal(result.outcome, 'stuck')
-  assert.equal(result.why, 'never_settled')
+  assert.equal(result.outcome, 'ended')
+  assert.equal(result.why, 'screen_changed')
   assert.equal(result.keySent, false)
 })
 
@@ -157,7 +160,7 @@ test('another login, or none known, gets no key, and the refusal says why with t
     assert.equal(result.gate, 'account')
     assert.equal(result.why, why)
     assert.equal(result.keySent, false)
-    assert.match(result.words, /^This session belongs to another account /)
+    assert.equal('words' in result, false)
     assert.doesNotMatch(JSON.stringify(result), /@/, 'no address in what is reported')
   }
 })
@@ -171,9 +174,9 @@ test('after Copy, a confirm screen that names another login is refused and not a
 })
 
 test('a confirm screen met on its own is refused: nobody here chose Copy', async () => {
-  const { result, claude } = await walk({ start: 'confirm' })
+  const { result, claude } = await walk({ start: 'confirm', ownerApproved: false })
   assert.deepEqual(claude.keys, [])
-  assert.deepEqual([result.outcome, result.gate, result.why], ['refused', 'copy', 'not_led'])
+  assert.deepEqual([result.outcome, result.gate, result.why], ['refused', 'copy', 'owner_required'])
 })
 
 test('when no confirm screen comes after Copy it is stuck, never "copied", and nothing more is pressed', async () => {
@@ -190,11 +193,11 @@ test('a marker that moves by itself stops the walk: somebody else is at the keys
   assert.deepEqual([back.result.outcome, back.result.why, back.presses], ['stuck', 'marker_moved_itself', 1])
 })
 
-test('a key the helper refused because the screen changed was not sent, so it may be planned again', async () => {
+test('a changed final read ends the walk without retrying', async () => {
   const { result, claude, presses } = await walk({ press: (key, c, nth) => { if (nth === 1) return 'changed'; c.key(key); return 'sent' } })
-  assert.equal(presses, 6)
-  assert.deepEqual(claude.keys, ['down', 'down', 'enter', 'up', 'enter'])
-  assert.equal(result.outcome, 'answered')
+  assert.equal(presses, 1)
+  assert.deepEqual(claude.keys, [])
+  assert.deepEqual([result.outcome, result.why], ['ended', 'screen_changed'])
 })
 
 test('a key that may or may not have gone out counts as sent: it is waited for, never repeated', async () => {
@@ -221,7 +224,7 @@ test('the record is asked once, before the first key; when it cannot be written 
 })
 
 test('no account screen within the time given: no key, and the words say so', async () => {
-  const { result, claude, tookMs } = await walk({ start: 'chat', waitForMs: 3_000 })
+  const { result, claude, tookMs } = await walk({ start: 'chat', ownerApproved: false, waitForMs: 3_000 })
   assert.deepEqual(claude.keys, [])
   assert.deepEqual([result.outcome, result.why], ['none', 'no_account_screen'])
   assert.ok(tookMs >= 3_000 && tookMs < 5_000)
@@ -231,6 +234,7 @@ test('a screen somebody answers while it is being looked at ends the walk with n
   const clock = pretendClock()
   let looks = 0
   const result: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       looks += 1
@@ -260,12 +264,13 @@ test('a screen that goes away after an arrow was answered by somebody else: no m
 })
 
 test('a reader that ends or cannot read stops the walk and says which', async () => {
-  const run = (look: () => Promise<any>) => walkAccountScreen({ look, press: async () => 'sent', login: () => LOGIN_B, now: () => 0, waitForMs: 10, ...ONE })
+  const run = (look: () => Promise<any>) => walkAccountScreen({ ownerApproved: true, look, press: async () => 'sent', login: () => LOGIN_B, now: () => 0, waitForMs: 10, ...ONE })
   assert.deepEqual(await run(async () => ({ ended: 'helper_exit_2' })).then((r: any) => [r.outcome, r.why]), ['ended', 'helper_exit_2'])
   // The first key waits until the screen has stood KEY_WAIT_MS, so this clock moves a look at a time.
   let n = 0
   let t = 0
   const mid: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       t += LOOK_MS
       return n++ < Math.ceil(KEY_WAIT_MS / LOOK_MS) + 2 ? { text: accountScreen({ at: 2 }), hash: 'h' } : { ended: 'console_gone' }
@@ -275,11 +280,12 @@ test('a reader that ends or cannot read stops the walk and says which', async ()
   assert.deepEqual([mid.outcome, mid.why, mid.keySent, mid.gate], ['ended', 'console_gone', true, 'account'])
 })
 
-test('the walk stops after a fixed number of arrows, whatever the screen shows', async () => {
+test('the walk rejects extra rows before the first arrow', async () => {
   const many = [...Array.from({ length: 12 }, (_, i) => `Row ${i}`), ...accountOptions().slice(2)]
   const { result, claude } = await walk({ account: { options: many } })
-  assert.equal(claude.keys.length, MAX_ARROWS)
-  assert.deepEqual([result.outcome, result.why], ['stuck', 'too_many_arrows'])
+  assert.ok(claude.keys.length < MAX_ARROWS)
+  assert.deepEqual(claude.keys, [])
+  assert.deepEqual([result.outcome, result.why], ['refused', 'incomplete_menu'])
   assert.deepEqual(claude.picked, [])
 })
 
@@ -290,6 +296,7 @@ test('over random lateness, whatever the marker starts on, every Enter lands on 
     const clock = pretendClock()
     const claude = pretendClaude(clock, { account: { at: Math.floor(next() * 4) }, confirm: { at: Math.floor(next() * 2) }, lateMs: Math.floor(next() * 4_000) })
     const result: any = await walkAccountScreen({
+      ownerApproved: true,
       look: async () => {
         await clock.sleep(100 + Math.floor(next() * 900))
         return { text: claude.screen(), hash: 'h' }
@@ -318,6 +325,7 @@ async function scripted(script: string[], extra: Record<string, unknown> = {}) {
   let i = 0
   const presses: string[] = []
   const result: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       i += 1
@@ -346,7 +354,7 @@ test('an arrow whose screen goes away ends the walk at once: the screen that com
   const { result, presses, looks } = await scripted(script)
   assert.deepEqual(presses, ['down'])
   assert.deepEqual([result.outcome, result.why, result.keySent], ['none', 'screen_went_away', true])
-  assert.deepEqual([script[looks - 2], script[looks - 1]], ['', ''], 'it ended on the second look without the screen')
+  assert.equal(looks, STOOD + 1, 'it ended on the first look without the screen')
 })
 
 test('keys go only to the claude the walk began with: one that ends or is started again gets no further key', async () => {
@@ -360,7 +368,7 @@ test('keys go only to the claude the walk began with: one that ends or is starte
   const never = await walk({ claude: () => null })
   assert.deepEqual([never.claude.keys, never.result.outcome, never.result.why], [[], 'ended', 'no_claude'])
   const clock = pretendClock()
-  const unnamed: any = await walkAccountScreen({ look: async () => ({ text: accountScreen({ at: 2 }), hash: 'h' }), press: async () => assert.fail('a key for no claude'), login: () => LOGIN_B, now: clock.now, waitForMs: 1 } as never)
+  const unnamed: any = await walkAccountScreen({ ownerApproved: true, look: async () => ({ text: accountScreen({ at: 2 }), hash: 'h' }), press: async () => assert.fail('a key for no claude'), login: () => LOGIN_B, now: clock.now, waitForMs: 1 } as never)
   assert.deepEqual([unnamed.outcome, unnamed.why], ['ended', 'no_claude'])
 })
 
@@ -391,7 +399,12 @@ test('a claude started again after Continue is no copy: the new one\'s chat does
 test('no first key until the account screen has stood KEY_WAIT_MS: a key an earlier claude left in the console has shown by then', async () => {
   for (const lateMs of [0, 1_500, 5_000, 12_000]) {
     const { result, claude } = await walk({ lateMs, before: (c) => c.key('down') })
-    assert.deepEqual(claude.picked, [COPY, 'Continue'], `${lateMs} ms late`)
+    if (lateMs > 0) {
+      assert.deepEqual(claude.keys, ['down'], 'only the preexisting arrow')
+      assert.equal(result.why, 'screen_changed')
+      continue
+    }
+    assert.deepEqual(claude.picked, [COPY, 'Continue'])
     assert.equal(result.outcome, 'answered')
     assert.ok(claude.keyTimes[1]! - 1_000_000 >= KEY_WAIT_MS, 'the first key of the walk waited')
   }
@@ -405,6 +418,7 @@ test('the first key waits KEY_WAIT_MS from the moment the account screen is firs
   let firstSeen: number | null = null
   const keyTimes: number[] = []
   const result: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       if (clock.now() - startMs < 20_000) return { text: '', hash: null }
@@ -440,7 +454,7 @@ test('Continue counts as answered only once the session is seen to come up: a sc
   const looks = [...Array(STOOD).fill(shown(accountScreen({ at: 2 }))), shown(confirmScreen({ at: 0 })), shown(confirmScreen({ at: 0 })), { text: '', hash: null }, { text: '', hash: null, live: true }]
   const clock = pretendClock()
   let i = 0
-  const windows: any = await walkAccountScreen({ look: async () => (await clock.sleep(LOOK_MS), looks[Math.min(i++, looks.length - 1)]), press: async () => 'sent', login: () => LOGIN_B, now: clock.now, waitForMs: 1_500, ...ONE })
+  const windows: any = await walkAccountScreen({ ownerApproved: true, look: async () => (await clock.sleep(LOOK_MS), looks[Math.min(i++, looks.length - 1)]), press: async () => 'sent', login: () => LOGIN_B, now: clock.now, waitForMs: 1_500, ...ONE })
   assert.deepEqual([windows.outcome, windows.answered], ['answered', ['account', 'copy']])
 })
 
@@ -455,8 +469,8 @@ test('an arrow shows only on the screen it went to: the same rows on the other s
   const account = accountScreen({ at: 2 })
   const confirm = confirmScreen({ options: ['Go Back', 'Something else', 'Continue'], at: 1 })
   const { result, presses } = await scripted([...Array<string>(STOOD).fill(account), confirm, confirm, confirm, ...Array<string>(STOOD).fill(account)])
-  assert.deepEqual(presses, ['enter', 'down'])
-  assert.deepEqual([result.outcome, result.gate, result.why], ['stuck', 'copy', 'key_not_seen'])
+  assert.deepEqual(presses, ['enter'])
+  assert.deepEqual([result.outcome, result.gate, result.why], ['refused', 'copy', 'incomplete_menu'])
 })
 
 /** Files in memory, for consoleLease. */
@@ -480,6 +494,7 @@ test('one walk per console: a second walk presses nothing while the first holds 
   assert.ok(held, 'a free console is taken')
   const claude = pretendClaude(clock)
   const busy: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       return { text: claude.screen(), hash: 'h' }
@@ -500,6 +515,7 @@ test('one walk per console: a second walk presses nothing while the first holds 
   // given time to wait, it waits, and walks once the console is free
   let looks = 0
   const waited: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       if (++looks === 60) held.release(null)
@@ -625,6 +641,7 @@ test('two walks on one console (hoai at a start, the Helper on a running agent),
           (async () => {
             await clock.sleep(startMs)
             return walkAccountScreen({
+              ownerApproved: true,
               look: async () => {
                 await clock.sleep(LOOK_MS)
                 if (claude.keys.length > 20) return { ended: 'cap' }
@@ -766,6 +783,7 @@ test('a press is one helper call naming the key and the approved screen, and its
   for (const [out, said] of [
     [{ code: 0 }, 'sent'],
     [{ code: 7 }, 'changed'],
+    [{ code: 9 }, 'recovered'],
     [{ code: 2 }, 'not_sent'],
     [{ code: 4 }, 'not_sent'],
     [{ code: 5 }, 'not_sent'],
@@ -826,6 +844,7 @@ async function consoleWalk(onPress: (args: string[]) => { code: number | null },
   const { stdout } = rig.starts[0]!.child
   stdout.emit('data', Buffer.from(said))
   const result: any = await walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       stdout.emit('data', Buffer.from(line(accountScreen({ at: 2 }))))
@@ -900,6 +919,7 @@ async function strayKey({ dieAt, deltaMs, printDelayMs, taken, helper }: { dieAt
   const { stdout } = rig.starts[0]!.child
   stdout.emit('data', Buffer.from(`HOAI-CLAUDE ${table.get(101)}\r\n`))
   const walking = walkAccountScreen({
+    ownerApproved: true,
     look: async () => {
       await clock.sleep(LOOK_MS)
       if (old.keys.length > 20) return { ended: 'cap' }
@@ -960,9 +980,9 @@ test('a claude killed while the press helper starts leaves no key behind: Exit, 
   assert.ok(found.pid!.length > 0 && found.pid!.every((run) => run.startsWith('pid taken')), `by pid alone: ${found.pid!.join('; ')}`)
 })
 
-test('watchConsoleAccount is the walk on that console: it reports what came of it and stops its own helper', async () => {
+test('watchConsoleAccount observes a menu without pressing and stops its own helper', async () => {
   const rig = helperRig()
-  const watch = watchConsoleAccount({ consolePid: 42, login: () => LOGIN_C, helperDir: 'C:\\hoai\\bin', ...rig, ...ONE })
+  const watch = watchConsoleAccount({ consolePid: 42, helperDir: 'C:\\hoai\\bin', ...rig, ...ONE })
   assert.deepEqual(rig.starts[0]!.args.slice(-8), ['-ConsolePid', '42', '-ClaudePid', '1', '-Mode', 'watch', '-Seconds', '300'])
   assert.doesNotMatch(JSON.stringify(rig.starts.map((s) => [s.file, s.args, s.opts])), /@/)
   const { stdout } = rig.starts[0]!.child
@@ -970,11 +990,11 @@ test('watchConsoleAccount is the walk on that console: it reports what came of i
   await new Promise((resolve) => setTimeout(resolve, 2_100))
   stdout.emit('data', Buffer.from(line(accountScreen())))
   const result: any = await watch.done
-  assert.deepEqual([result.outcome, result.gate, result.why], ['refused', 'account', 'other_login'])
+  assert.deepEqual([result.outcome, result.gate, result.why], ['refused', 'account', 'owner_required'])
   assert.equal(rig.starts[0]!.child.killed, true)
   assert.equal(rig.presses.length, 0)
   const stopped = helperRig()
-  const other = watchConsoleAccount({ consolePid: 42, login: () => LOGIN_B, helperDir: 'C:\\hoai\\bin', ...stopped, ...ONE })
+  const other = watchConsoleAccount({ consolePid: 42, helperDir: 'C:\\hoai\\bin', ...stopped, ...ONE })
   other.stop()
   assert.deepEqual(await other.done.then((r: any) => [r.outcome, r.gate, r.why]), ['ended', null, 'closed'])
   assert.equal(stopped.starts[0]!.child.killed, true)
@@ -984,7 +1004,7 @@ test('every console look has a time limit: a helper that prints nothing, at firs
   assert.ok(FIRST_LOOK_LIMIT_MS >= LOOK_LIMIT_MS && FIRST_LOOK_LIMIT_MS <= 60_000 && LOOK_LIMIT_MS >= 2_000, 'a compile may take a while; a line comes every 0.4 s after it')
   const silent = helperRig()
   const screen = consoleAccountScreen({ consolePid: 42, claudePid: CLAUDE_PID, helperDir: 'C:\\hoai\\bin', seconds: 60, ...silent, limits: { firstMs: 60, nextMs: 30 } })
-  const walking = walkAccountScreen({ look: screen.look, press: screen.press, login: () => LOGIN_B, now: Date.now, waitForMs: 60_000, ...ONE })
+  const walking = walkAccountScreen({ ownerApproved: true, look: screen.look, press: screen.press, login: () => LOGIN_B, now: Date.now, waitForMs: 60_000, ...ONE })
   const out: any = await Promise.race([walking, new Promise((resolve) => setTimeout(() => resolve({ why: 'still waiting after 2 s' }), 2_000))])
   assert.deepEqual([out.outcome, out.why], ['ended', 'look_timeout'])
   assert.equal(silent.starts[0]!.child.killed, true)
@@ -1239,4 +1259,57 @@ test('three keys exist in the module, and nothing in it can type text', () => {
   const source = readFileSync(new URL('../lib/account-keys.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /'-l'|send-keys', '-l|SendKeys|Escape|BTab|C-c/)
   assert.deepEqual([...source.matchAll(/\b(?:up|down|enter): '(\w+)'/g)].map((m) => m[1]), ['Up', 'Down', 'Enter'])
+})
+
+test('Windows startup watcher sends no key when the menu follows a live channel by eight seconds', async () => {
+  const clock = pretendClock(0)
+  const rig = helperRig()
+  const watch = watchConsoleAccount({
+    consolePid: 42, ...{ login: () => LOGIN_B }, now: clock.now, helperDir: 'C:\\hoai\\bin',
+    enough: () => clock.now() >= 30_000, ...rig, ...ONE,
+  })
+  const { stdout } = rig.starts[0]!.child
+  stdout.emit('data', Buffer.from(SAID_START))
+  for (let i = 0; i < 100 && !rig.starts[0]!.child.killed; i++) {
+    stdout.emit('data', Buffer.from(clock.now() < 8000 ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : line(accountScreen())))
+    await clock.sleep(LOOK_MS)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  watch.stop()
+  const result = await watch.done
+  assert.equal(rig.presses.length, 0)
+  assert.equal(result.outcome, 'refused')
+  assert.deepEqual(result.answered, [])
+})
+
+test('round 4 even with consent no incomplete recorded menu reaches the key writer', async () => {
+  const { recordedLooks, RECORDED_LOGIN } = await import('./helpers/account-screens.ts')
+  for (const frame of recordedLooks()) {
+    const cells = Array.from(frame.trimEnd())
+    for (let cut = 0; cut < cells.length; cut++) {
+      const clock = pretendClock()
+      const text = cells.slice(0, cut).join('')
+      await walkAccountScreen({
+        ...ONE, ownerApproved: true, now: clock.now, login: () => RECORDED_LOGIN, waitForMs: KEY_WAIT_MS * 3,
+        look: async () => {
+          await clock.sleep(KEY_WAIT_MS)
+          return { text, hash: 'stable' }
+        },
+        press: async () => assert.fail('key on cut ' + cut),
+      })
+    }
+  }
+})
+
+test('round 4 the confirmation must belong to the same visible conversation', async () => {
+  const different = confirmScreen().replace('two numbers', 'other results')
+  const { claude, result } = await walk({ afterCopy: different })
+  assert.deepEqual(claude.keys, ['down', 'down', 'enter'])
+  assert.equal(result.why, 'screen_changed')
+})
+
+test('round 4 a marker change while waiting for confirmation invalidates the walk', async () => {
+  const { claude, result } = await walk({ afterCopy: accountScreen({ at: 1 }) })
+  assert.deepEqual(claude.keys, ['down', 'down', 'enter'])
+  assert.equal(result.why, 'screen_changed')
 })

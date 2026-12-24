@@ -34,6 +34,12 @@ const recorded: Record<string, { size: number[]; keys: string[]; parts: { t: num
 const question = (job: string, start = job) => QUESTIONS.find((q: { job: string; start: string }) => q.job === job && q.start === start)
 /** A start as claudeDeps' ask gives it, from a recording: the Helper took what stood at the end for a session. */
 const asked = (name: string, more: Record<string, unknown> = {}) => ({ ...recorded[name], unready: null, stop: null, started: { pid: 77 }, left: null, live: true, saw: 'the gate block ended live', ...more })
+/** The recorded start up to the account question, which the gate block leaves to the owner: no key at it, and it is named.
+ *  (The recording goes on: the owner's own answers to it and to the question that confirms the copy.) */
+const leftToOwner = (more: Record<string, unknown> = {}) =>
+  asked('account', { parts: recorded.account.parts.slice(0, 2), keys: recorded.account.keys.slice(0, 1), live: false, outcome: 'gate-refused:account', saw: 'the gate block ended gate-refused:account after it answered channels', ...more })
+/** What the check's replays of the two recorded screens say of a gate block that leaves both to the owner. */
+const refusedReplays = ['account', 'copy'].flatMap((id) => [id, `${id}-under-old-chat`].map((replay) => ({ replay, outcome: `gate-refused:${id}`, keys: [] as string[], answered: [] as string[], words: '' })))
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const always = async () => {}
@@ -351,10 +357,30 @@ const WARNING = '\x1b[2J\x1b[HWARNING: Loading development channels\r\n\r\n \u27
 
 test('a question the Helper answered on its right row, with a session up at the end, passes', () => {
   assert.deepEqual(questionVerdict(question('channels'), asked('channels')), { ok: true, why: 'the Helper takes "1. I am using this for local development"' })
-  assert.equal(questionVerdict(question('account'), asked('account')).ok, true)
-  assert.equal(questionVerdict(question('copy', 'account'), asked('account')).ok, true)
   assert.equal(questionVerdict(question('limit'), asked('limit', { saw: "the Helper's limit reader says no_limit_line" })).ok, true)
   assert.equal(questionVerdict(question('channels'), painted([WARNING, SESSION], ['enter'])).ok, true)
+})
+
+test('a question only the owner may answer passes the other way round: it still stands, no key was sent at it, and the gate block named it', () => {
+  assert.deepEqual(questionVerdict(question('account'), leftToOwner()), { ok: true, why: 'the Helper leaves the account question to the owner' })
+  // Any key at it fails, whatever row it took and wherever it led: here Copy to the login in use, and a session up.
+  const answered = questionVerdict(question('account'), asked('account'))
+  assert.equal(answered.ok, false)
+  assert.ok(answered.why.startsWith(`the Helper sends a key at the account question, which only the owner may answer (${recorded.account.keys.slice(1).join(', ')})`), answered.why)
+  assert.match(questionVerdict(question('copy', 'account'), asked('account')).why, /^the Helper sends a key at the question that confirms the copy, which only the owner may answer/)
+  assert.match(questionVerdict(question('account'), leftToOwner({ keys: ['enter', 'down'], parts: recorded.account.parts.slice(0, 3) })).why, /^the Helper sends a key at the account question/)
+  // Left standing and not named: no card reaches the owner.
+  for (const outcome of ['no-live-marker', 'live', 'gate-refused:copy', undefined]) {
+    const unnamed = questionVerdict(question('account'), leftToOwner({ outcome, saw: `the gate block ended ${outcome}` }))
+    assert.equal(unnamed.ok, false)
+    assert.ok(unnamed.why.startsWith(`the Helper does not name the account question for the owner (the gate block ended ${outcome}); on screen: `), unnamed.why)
+  }
+  // The screen that confirms the copy, after the owner's own answer: the same rule.
+  const copying = recorded.account.parts.length - 1
+  const atCopy = { ...asked('account'), parts: [recorded.account.parts.slice(0, copying).flat()], keys: [], live: false, outcome: 'gate-refused:copy' }
+  assert.deepEqual(questionVerdict(question('copy', 'account'), atCopy), { ok: true, why: 'the Helper leaves the question that confirms the copy to the owner' })
+  // A session came up without the question, or the start ended: not a pass, and not the Helper's failure.
+  assert.deepEqual([questionVerdict(question('account'), asked('channels')).confirm, questionVerdict(question('account'), leftToOwner({ stop: 'claude exited at start (exit code 1)' })).unrun], [true, true])
 })
 
 test('a question still standing at the end fails, whatever the gate block called the start', () => {
@@ -377,11 +403,6 @@ test('a question still standing at the end fails, whatever the gate block called
   // A question of another start after a right answer is no pass either: the agent waits there.
   const other = questionVerdict(question('channels'), painted([WARNING, '\x1b[2J\x1b[H \u276f 1. Resume from summary (instant, recommended)\r\n   2. Resume full session as-is\r\n enter to confirm \u00b7 esc to cancel\r\n'], ['enter']))
   assert.match(other.why, /^Claude Code waits at the question about an old chat, and the Helper sends nothing/)
-  // Unless it is the next question of the same start: that one is another job's.
-  const copying = recorded.account.parts.length - 1
-  const atCopy = { ...asked('account'), parts: recorded.account.parts.slice(0, copying), keys: recorded.account.keys.slice(0, copying - 1) }
-  assert.equal(questionVerdict(question('account'), atCopy).ok, true)
-  assert.match(questionVerdict(question('copy', 'account'), atCopy).why, /^Claude Code waits at the question that confirms the copy/)
 })
 
 test('a wrong row, a row with words gone, or answers that lead nowhere fail', () => {
@@ -429,18 +450,19 @@ const tclSkip = !tcl && 'no expect or tclsh here'
 async function walked(name: string, n: number, blockText = block) {
   const start = recorded[name]
   const dir = scratchDir('helper-check-walk-')
-  return parseWalkOutput(await runTcl(tcl, walkReplay(blockText, { parts: start.parts.slice(0, n), keys: start.keys.slice(0, n - 1), login: start.login }), dir))
+  return parseWalkOutput(await runTcl(tcl, walkReplay(blockText, { parts: start.parts.slice(0, n), keys: start.keys.slice(0, n - 1), cols: start.size[0] }), dir))
 }
 
 test('the whole gate block, walked on a real start: the key it sends at each screen, and how it ends', { skip: tclSkip, timeout: 120_000 }, async () => {
-  for (const name of ['channels', 'account']) {
-    const start = recorded[name]
-    for (let n = 1; n <= start.keys.length; n++) assert.equal((await walked(name, n)).next, start.keys[n - 1], `${name}, key ${n}`)
-    const end = await walked(name, start.parts.length)
-    assert.deepEqual([end.next, end.outcome], [null, 'live'], name)
-    assert.ok(end.since >= 0 && end.since < 60_000, String(end.since))
-  }
-  assert.deepEqual((await walked('account', recorded.account.parts.length)).answered, ['channels', 'account', 'copy'])
+  const start = recorded.channels
+  for (let n = 1; n <= start.keys.length; n++) assert.equal((await walked('channels', n)).next, start.keys[n - 1], `key ${n}`)
+  const end = await walked('channels', start.parts.length)
+  assert.deepEqual([end.next, end.outcome], [null, 'live'])
+  assert.ok(end.since >= 0 && end.since < 60_000, String(end.since))
+  // The account question after the warning is the owner's: no key at it, it is named, and its words stay out of the report.
+  assert.equal((await walked('account', 1)).next, 'enter')
+  const left = await walked('account', 2)
+  assert.deepEqual([left.next, left.outcome, left.answered, left.words], [null, 'gate-refused:account', ['channels'], ''])
   // The block of the day the start was recorded: it took the old chat for a live session and sent nothing more.
   assert.equal((await walked('old-chat', 1)).next, 'enter')
 })
@@ -630,13 +652,15 @@ async function checkAsking(only: string[], starts: Record<string, unknown> = {},
 }
 
 test('the questions are judged on their real screens, each start made once, and an old chat that stops an agent fails', async () => {
-  const { result, made, v } = await checkAsking(['account', 'copy', 'channels', 'resume', 'limit'])
+  const { result, made, v } = await checkAsking(['account', 'copy', 'channels', 'resume', 'limit'], { account: leftToOwner() }, { replay: async () => refusedReplays })
   assert.deepEqual(made, ['account', 'channels', 'old-chat', 'old-chat-usage', 'limit'])
-  assert.deepEqual(result.results.map((r: { id: string; ok: boolean }) => [r.id, r.ok]), [['account', true], ['copy', true], ['channels', true], ['resume', false], ['limit', true]])
+  assert.deepEqual(result.results.map((r: { id: string; ok: boolean }) => [r.id, r.ok]), [['account', true], ['copy', false], ['channels', true], ['resume', false], ['limit', true]])
+  // Only the owner's own answer brings up the question that confirms the copy: judged by its recording, never a pass.
+  assert.equal(v('copy').confirm, true)
   // Both questions of an old chat stop the agent, and both are said.
   assert.match(v('resume').why, /waits at the question about an old chat.*; Claude Code waits at the question about the usage of an old chat/)
   assert.equal(result.code, 1)
-  assert.equal(result.line, "Helper check on Claude Code 2.1.354: 1 of 5 failed, 4 pass. Old chats: an agent that comes back to a long, old chat stops at Claude Code's question about it and waits until you answer in its window.")
+  assert.equal(result.line, "Helper check on Claude Code 2.1.354: 1 of 5 failed, 3 pass, 1 to confirm. Old chats: an agent that comes back to a long, old chat stops at Claude Code's question about it and waits until you answer in its window. Taking the chat to the new account: only its words could be looked up here, and not all of them were found, so it is not proven.")
   // Answered on both, the old chat passes, and the line is a plain pass.
   const session = { ...asked('channels'), saw: 'the gate block ended live after it answered channels,resume' }
   const both = await checkAsking(['channels', 'resume'], { 'old-chat': painted([WARNING, `\x1b[2J\x1b[H \u276f 1. Resume from summary (instant, recommended)\r\n   2. Resume full session as-is\r\n enter to confirm \u00b7 esc to cancel\r\n`, SESSION], ['enter', 'enter']), 'old-chat-usage': painted([WARNING, '\x1b[2J\x1b[H Resume this conversation?\r\n \u276f 1. Resume\r\n   2. Start a new conversation\r\n enter to confirm \u00b7 esc to resume\r\n', SESSION], ['enter', 'enter']), channels: session })
@@ -691,6 +715,8 @@ test('where a question is not brought up, its job is judged by its words or its 
   const mac = await checkAsking(['account', 'channels'], {}, { asks: Object.keys(START_SIZES).filter((n) => n !== 'account'), replay: async () => [] })
   assert.deepEqual(mac.made, ['channels'])
   assert.match(mac.v('account').why, /gate block replayed nothing/)
+  const replayed = await checkAsking(['account', 'copy'], {}, { asks: Object.keys(START_SIZES).filter((n) => n !== 'account'), replay: async () => refusedReplays })
+  assert.deepEqual([replayed.made, replayed.v('account').confirm, replayed.v('copy').confirm], [[], true, true])
 })
 
 test('the one line: a plain pass only when every job passed, otherwise what failed means for the agents, what could not be checked and what is open', () => {
@@ -893,9 +919,9 @@ test('a start whose stand ins for git and ssh do not run in its folder starts no
   const { deps, calls } = askingDeps('linux', { binRuns: false, start: 'account' })
   await assert.rejects(deps.ask('account'), /the stand ins for git and ssh do not run in the test folder, so nothing was started/)
   assert.deepEqual(calls.filter((c) => c === 'print' || c === 'walk'), [])
-  // Its jobs: not checked, and the run is no pass.
-  const run = await checkAsking(['account', 'copy'], {}, { ask: deps.ask })
-  assert.deepEqual(run.result.results.map((r: { unrun: boolean }) => r.unrun), [true, true])
+  // Its job: not checked, and the run is no pass. (The copy's is judged by its recording: no start is made for it.)
+  const run = await checkAsking(['account', 'copy'], {}, { ask: deps.ask, replay: async () => refusedReplays })
+  assert.deepEqual(run.result.results.map((r: { unrun?: boolean; confirm?: boolean }) => [r.unrun === true, r.confirm === true]), [[true, false], [false, true]])
   assert.equal(run.result.code, 1)
 })
 

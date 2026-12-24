@@ -1,12 +1,9 @@
 /**
- * The owner's word after HOAI answered Claude Code's account screen.
+ * Notices about verified copies and historical launch records.
  *
- * When the Claude login on this computer changes, a resumed agent stops on "This session belongs to
- * another account". The gate (lib/gate-block.tcl, the account rule) answers it with Copy to <the
- * login this computer uses now> and continue, then Continue, only when the screens name that login,
- * and the launch records the gates an Enter went to: `<stamp> outcome=live answered=[channels account
- * copy] ...`, in ~/.bgos-agent/<id>/launch-status, or in account-launch beside it for a hoai a person
- * started (the newer of the two is this launch).
+ * Current launchers leave account decisions to the owner. Older versions
+ * could record a copy at startup in launch-status or account-launch. The
+ * daemon still recognizes those historical lines during an upgrade.
  *
  * This daemon reads that line every few seconds, as tokens only. A chat was copied when BOTH were
  * answered, account (Copy) and copy (Continue), and the session then came up: outcome=live, or
@@ -21,9 +18,9 @@
  * names the account the way the app does, by the name the owner gave it there (savedClaudeAccount),
  * never by a login.
  *
- * An agent that was RUNNING when the login changed is answered by the watcher (lib/watcher-account.mjs),
- * which leaves account-answer.json beside those files: `outcome: "answered"` and when. The same words
- * without "When it started again" (it did not), once per answer, with a mark of its own.
+ * An agent that was running when the login changed waits for the owner's tap (lib/account-card.ts).
+ * The subsequent copy leaves account-answer.json beside those files. Its success notice has a mark
+ * of its own and says only that the agent is back with its chat.
  *
  *   posted        the words went out; the launch is marked
  *   duplicate     this launch was already told, or this daemon has spoken
@@ -39,7 +36,7 @@ import { profileDirectory, readAccountRegistry } from './helper-accounts.mjs'
 
 /** The supervised launch's status file (bin/hoai-core.mjs LAUNCH_STATUS_FILE_NAME). */
 export const LAUNCH_STATUS_FILE = 'launch-status'
-/** What a hoai a person started records instead (bin/hoai-core.mjs ACCOUNT_LAUNCH_FILE_NAME). */
+/** Historical record from an interactive launch (bin/hoai-core.mjs ACCOUNT_LAUNCH_FILE_NAME). */
 export const ACCOUNT_LAUNCH_FILE = 'account-launch'
 /** What the watcher answered for a running agent (lib/watcher-account.mjs ACCOUNT_ANSWER_FILE_NAME). */
 export const ACCOUNT_ANSWER_FILE = 'account-answer.json'
@@ -55,7 +52,7 @@ export const ACCOUNT_NOTICE_TEXT =
   'Your agent is back on the new Claude login on this computer, with its chat. When it started again, Claude Code asked which login to continue this chat on, and HOAI chose the one this computer uses now, so the chat was copied to that login.'
 /** The same for an agent that was running when the login changed: it did not start again. */
 export const RUNNING_ACCOUNT_NOTICE_TEXT =
-  'Your agent is back on the new Claude login on this computer, with its chat. Claude Code asked which login to continue this chat on, and HOAI chose the one this computer uses now, so the chat was copied to that login.'
+  'Your agent is back on the new Claude login on this computer, with its chat.'
 
 /** A saved account, by the name its owner gave it in the app; null when that could not be read. */
 export type SavedAccount = { label: string | null }
@@ -65,8 +62,8 @@ export type SavedAccount = { label: string | null }
 export function accountNoticeText(saved: SavedAccount | null, { running = false }: { running?: boolean } = {}): string {
   if (!saved) return running ? RUNNING_ACCOUNT_NOTICE_TEXT : ACCOUNT_NOTICE_TEXT
   const account = saved.label ? `the saved Claude account "${saved.label}"` : 'its saved Claude account'
-  const asked = running ? 'Claude Code asked' : 'When it started again, Claude Code asked'
-  return `Your agent is back on ${account}, with its chat. ${asked} which account to continue this chat on, and HOAI chose the one this agent runs on now, so the chat was copied to it.`
+  const back = `Your agent is back on ${account}, with its chat.`
+  return running ? back : `${back} When it started again, Claude Code asked which account to continue this chat on, and HOAI chose the one this agent runs on now, so the chat was copied to it.`
 }
 
 /** The saved account whose folder this agent runs on, or null. The app allows no @ in such a name, so it

@@ -47,6 +47,7 @@
 //                      path from $TMUX. Zero supervisor changes needed.
 //   BGOS_REMOTE_COMPACT=off  hard opt-out, wins over everything.
 
+import { composerOf, isComposerFooter, plainComposer, TITLED_RULE_RE, topsBox } from './account-screen.mjs'
 import { GOAL_CONDITION_MAX } from './goal-status.ts'
 
 /** The runtime's own cap on a /goal condition, shared with the lane's mapper
@@ -244,8 +245,77 @@ export function buildProbeArgs(t: TmuxTarget): string[] {
   return ['tmux', ...t.socketArgs, 'display-message', '-p', '-t', t.target, 'ok']
 }
 
+// The model control transaction already verifies a styled capture (including
+// its exact switch dialog). The other controls use a plain composer capture.
+type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?: boolean }
+
+export { isComposerFooter, TITLED_RULE_RE, topsBox }
+
+function tmuxCommandIndex(argv: readonly string[]) {
+  return argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
+}
+
+export function isTmuxKeyCommand(argv: readonly string[]): boolean {
+  return argv[tmuxCommandIndex(argv)] === 'send-keys'
+}
+
+/** A turn that runs redraws its spinner and its reply several times a second, above the message box. The key goes
+ *  into the box: both reads must show a known pane, with the box and its footer the same, cell for cell. */
+function sameBox(before: string, after: string): boolean {
+  const [a, b] = [composerOf(before, true), composerOf(after, true)]
+  return a !== null && b !== null && a.box === b.box
+}
+
+/** Whether the box holds exactly the line this sequence typed, wrapped onto more rows: a goal condition can be
+ *  wider than the box. Only the blanks where a row ends may differ. */
+function holdsWrapped(pane: string, typed: string): boolean {
+  const rows = (composerOf(pane, true)?.draft ?? '').split('\n').map((row) => row.trim())
+  if (rows.length < 2) return false
+  let rest = typed.trim()
+  for (const row of rows) {
+    if (!row || !rest.startsWith(row)) return false
+    rest = rest.slice(row.length).trimStart()
+  }
+  return !rest
+}
+
+/** Capture again after every delay. No automatic Enter without the literal
+ * this sequence typed, even if a new dialog has no recognizable heading. */
+export async function guardedTmux(argv: string[], run: (args: string[]) => Promise<string>, expected?: ExpectedPane): Promise<string> {
+  if (!isTmuxKeyCommand(argv)) return run(argv)
+  const command = tmuxCommandIndex(argv)
+  if (argv[command + 1] !== '-t' || !argv[command + 2]) throw new Error('missing tmux target')
+  const styled = expected && 'approvedPane' in expected
+  const capture = [...argv.slice(0, command), 'capture-pane', '-p', ...(styled ? ['-e'] : []), '-t', argv[command + 2]!]
+  const pane = await run(capture)
+  const plain = styled ? pane.replace(/\x1b\[[0-9;:]*m/g, '') : pane
+  const typed = expected && 'composer' in expected ? expected.composer : ''
+  const composer = plainComposer(plain) ?? (typed && holdsWrapped(plain, typed) ? typed : null)
+  if (expected && 'approvedPane' in expected) {
+    if (pane !== expected.approvedPane) throw new Error('model control pane changed')
+    if (composer === null) {
+      // Model controls also have a verified five-row switch dialog.
+      const { isModelSwitchDialog, isEffortSwitchDialog } = await import('./model-effort-pane.ts')
+      const dialog = plain.trim()
+      if (argv.at(-1) !== 'Enter' || dialog.split(/\r?\n/).filter(row => row.trim()).length !== 5 ||
+          !(isModelSwitchDialog(dialog) || ['low', 'medium', 'high', 'xhigh', 'max'].some(level => isEffortSwitchDialog(dialog, level)))) {
+        throw new Error('account screen or unreadable pane')
+      }
+    }
+  } else {
+    if (expected?.afterSubmit && composer === '') return ''
+    if (composer === null || composer !== (expected?.composer ?? '') || (argv.at(-1) === 'Enter' && !expected?.composer)) {
+      throw new Error('account screen or expected composer not visible')
+    }
+  }
+  const again = await run(capture)
+  if (again !== pane && (styled || !sameBox(pane, again))) throw new Error('tmux pane changed')
+  return run(argv)
+}
+
 export interface InjectionStep {
   argv: string[]
+  expected?: ExpectedPane
   /** Milliseconds to wait BEFORE running this step. */
   delayMsBefore: number
 }
@@ -257,8 +327,8 @@ export interface InjectionStep {
  *   2. Enter to run it (the CLI's slash menu has the fully-typed command as
  *      its top match, so Enter executes it)
  *   3. a second Enter after a beat: if the composer treated the text as a
- *      bracketed paste the first Enter only confirmed the paste; a second
- *      Enter on an already-submitted (empty) composer is a harmless no-op.
+ *      bracketed paste and the literal is still present. Skip it once the
+ *      composer is empty.
  */
 export function buildInjectionSteps(
   t: TmuxTarget,
@@ -284,8 +354,8 @@ function typeSteps(t: TmuxTarget, literal: string): InjectionStep[] {
   const base = ['tmux', ...t.socketArgs, 'send-keys', '-t', t.target]
   return [
     { argv: [...base, '-l', '--', literal], delayMsBefore: 0 },
-    { argv: [...base, 'Enter'], delayMsBefore: 400 },
-    { argv: [...base, 'Enter'], delayMsBefore: 400 },
+    { argv: [...base, 'Enter'], delayMsBefore: 400, expected: { composer: literal } },
+    { argv: [...base, 'Enter'], delayMsBefore: 400, expected: { composer: literal, afterSubmit: true } },
   ]
 }
 

@@ -1554,7 +1554,7 @@ test('runWatcher: the limit pass runs right after the sweep, for the agents the 
   assert.equal(passes[0].platform, 'linux')
 })
 
-test('runWatcher: the account pass runs once per heartbeat, right after the limit pass and for the same agents; never when the switch is off; one that throws is logged', async () => {
+test('runWatcher: the account pass runs once per heartbeat, right before the limit pass and for the same agents; never when the switch is off; one that throws is logged', async () => {
   const run = async (report: unknown, accountPass: (ctx: any) => Promise<unknown>) => {
     const fs = machineFs()
     manifestFor(fs)
@@ -1581,7 +1581,7 @@ test('runWatcher: the account pass runs once per heartbeat, right after the limi
     passes.push(ctx)
     return { agents: [] }
   })
-  assert.deepEqual(on.order, ['limit', 'account'])
+  assert.deepEqual(on.order, ['account', 'limit'])
   assert.deepEqual(passes[0].assistantIds, ['912'])
   for (const key of ['exec', 'execSync', 'now', 'sleep', 'log', 'keepOnline', 'pidAlive']) assert.equal(typeof passes[0][key], 'function', key)
   assert.equal(passes[0].home, HOME)

@@ -1719,3 +1719,72 @@ test('R5-S1 a read begun inside the five minute window is still collected by a l
   await runLimitPass(ctx)
   assert.equal(limitWatch(fs, r)?.limitAccount?.token, tokenOf('A'))
 })
+
+for (const platform of ['win32', 'linux']) {
+  for (const insert of ['This session', 'Copy this', 'pending']) {
+    test('round 4 ' + platform + ' limit recovery pauses for ' + insert, async () => {
+      const r = platform === 'win32' ? winRig() : linuxRig()
+      const fs = agentFs(r)
+      writeTranscript(fs, r, [limitRecord()])
+      switchAccount(fs, r, SWAP_AT)
+      const clock = fakeClock(SWAP_AT + MIN)
+      if (insert === 'pending') fs.writeFile(r.stateDir + (platform === 'win32' ? '\\' : '/') + 'account-stop.json', '{}')
+      const screen = () => insert === 'pending' ? picker() : picker().replace(/│ +│/, '│ ' + insert + ' │')
+      const helper = platform === 'win32' ? fakeHelper(screen) : fakeTmux(socketOf(r), screen)
+      const { ctx } = ctxFor(r, fs, clock, helper.exec)
+      await runLimitPass(ctx)
+      assert.deepEqual(helper.calls.filter(c => c.args.includes('press') || c.args.includes('send-keys')), [])
+    })
+  }
+}
+
+for (const platform of ['win32', 'linux']) {
+  test('rvplug533 4: ' + platform + ' an account stop of a claude that ended does not hold the limit watch back; one of a living claude does', async () => {
+    for (const alive of [false, true]) {
+      const r = platform === 'win32' ? winRig() : linuxRig()
+      const fs = agentFs(r)
+      writeTranscript(fs, r, [limitRecord()])
+      switchAccount(fs, r, SWAP_AT)
+      const clock = fakeClock(SWAP_AT + MIN)
+      const stop = r.stateDir + (platform === 'win32' ? '\\' : '/') + 'account-stop.json'
+      fs.writeFile(stop, JSON.stringify({ schemaVersion: 1, key: 'd'.repeat(32), claudePid: 6001, login: null, source: null, actionable: false, sessionId: null, sessionGeneration: null, frame: null, validFrom: 0 }))
+      const helper = platform === 'win32' ? fakeHelper(() => picker()) : fakeTmux(socketOf(r), () => picker())
+      const { ctx } = ctxFor(r, fs, clock, helper.exec)
+      const pidAlive = ctx.pidAlive
+      await runLimitPass({ ...ctx, pidAlive: (pid: number) => pid === 6001 ? alive : pidAlive(pid) })
+      assert.equal(helper.calls.filter(c => c.args.includes('press') || c.args.includes('send-keys')).length, alive ? 0 : 1, `alive: ${alive}`)
+      assert.equal(fs.exists(stop), alive)
+    }
+  })
+}
+
+test('round 4 limit recovery rechecks a pending account choice as late as the key writer', async () => {
+  for (const platform of ['linux', 'win32']) {
+    const r = platform === 'win32' ? winRig() : linuxRig()
+    const fs = agentFs(r)
+    writeTranscript(fs, r, [limitRecord()])
+    switchAccount(fs, r, SWAP_AT)
+    const clock = fakeClock(SWAP_AT + MIN)
+    const stop = r.stateDir + (platform === 'win32' ? '\\' : '/') + 'account-stop.json'
+    const helper = platform === 'win32' ? fakeHelper(() => picker()) : fakeTmux(socketOf(r), () => picker())
+    let captures = 0
+    let checked = false
+    const { ctx } = ctxFor(r, fs, clock, async (file: string, args: string[], opts: any) => {
+      if (args.includes('capture-pane') && ++captures === 2) {
+        fs.writeFile(stop, '{}')
+        checked = true
+      }
+      if (args.includes('press')) {
+        assert.equal(opts.env.HOAI_ACCOUNT_STOP_PATH, stop)
+        checked = true
+        return { code: 7, stdout: '' }
+      }
+      return helper.exec(file, args)
+    })
+    await runLimitPass(ctx)
+    assert.equal(checked, true)
+    assert.deepEqual(enters(helper.calls), [])
+  }
+  const ps = readFileSync(new URL('../bin/win32-limit-screen.ps1', import.meta.url), 'utf8')
+  assert.match(ps, /if \(\$hash -cne \$ExpectHash\)[^]*Test-Path -LiteralPath \$env:HOAI_ACCOUNT_STOP_PATH[^]*exit 7[^]*::PressEnter\(\)/)
+})

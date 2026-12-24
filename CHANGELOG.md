@@ -2,6 +2,28 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.82
+
+Steer, `/goal` and `/compact` reach an agent again while it is in a turn. HOAI did not know the line Claude Code 2.1.354 draws under the message box during a turn, or the effort marker beside it, and sent no key. A long goal that takes more than one row in the box is now sent too.
+
+After **Copy and continue**, Claude Code can put the chat's title in the top line of the message box and give the copy an id of its own. HOAI took both for a copy that failed, told you it could not confirm it, and kept automatic typing off. It now sees that the chat is back.
+
+The account question as Claude Code 2.1.354 draws it gets its card, also when it names no earlier login and says only "another account". If a stop still cannot be offered as a card, you are told once, after about five minutes, to finish in the agent's window.
+
+Automatic typing now comes back by itself after you answer the question in the agent's window, also when the Helper does not keep that agent running, and after the agent restarts.
+
+## 0.92.81
+
+The launcher now leaves the question "This session belongs to another account" to you, also after a restart and after a move to a saved account. If a running agent stops on it, the Helper offers **Copy and continue** once in your own chat, and only when it can verify the screen. Your tap shares the conversation history with the current Claude account on that computer. The login stays local. If the screen cannot be verified, the copy cannot be confirmed or your tap arrives too late to use safely, nothing more is pressed, and the Helper tells you to finish in the agent's window.
+
+Each stop gets one card and its own answer. A partial redraw pauses the card. A new conversation or a return to chat ends the old approval, and if the same agent stops again it asks again. On macOS, Linux and Windows, a checkup recognizes the account screen and leaves the agent running while you decide. Automatic typing pauses there too.
+
+Copy and continue, automatic typing and the recovery check recognize a real agent's screen at any width, with the conversation above it. Words such as "Continue" or "Do you want to proceed" in a reply, in a tool's output or in your own message no longer stop them. Another question or menu on the screen, even half drawn, still does.
+
+Start up screens: the trust, bypass and development channels screens are answered only when the whole screen, from its first row to its last, is word for word one HOAI knows, read twice before every key. One row more or a changed word gets no key, and the screen is reported to you as one nobody answered. A folder path that takes more than one row counts only when it is the folder the agent was started in, or for a repository one that folder is in. The Windows helper reads the development channels screen the same way. The question about an old chat is answered as in 0.92.77, with the chat above it.
+
+Start up logs record the result and the exit code, and no text from the session. On computers without tmux, the background service keeps the session transcript out of its log.
+
 ## 0.92.77
 
 An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.

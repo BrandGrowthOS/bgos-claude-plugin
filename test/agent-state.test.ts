@@ -842,6 +842,39 @@ test('server.ts publishes ownerWaitingSince from its pending inbounds, and keeps
   assert.match(server, /pendingInbounds\.set\(chatId, \{ messageId, ts: Date\.now\(\), firstTs: existing\?\.firstTs \?\? Date\.now\(\),/)
 })
 
+test('round 4 publish and parse a generation change even when the conversation ID stays the same', async () => {
+  const { parseAgentState } = await import('../lib/keepalive-plan.mjs')
+  for (const sessionGeneration of ['a'.repeat(32), 'b'.repeat(32)]) {
+    const input = { ...baseSnapshot(), sessionGeneration, pid: 123, lastActivityAtMs: T0, nowMs: T0 }
+    const state = parseAgentState(JSON.stringify(buildAgentState(input)), '123')
+    assert.equal(state?.sessionId, SESSION)
+    assert.equal(state?.sessionGeneration, sessionGeneration)
+  }
+})
+
+test('round 4 session hooks invalidate consent immediately even across same-ID resumes', async () => {
+  const { createAccountSessionTracker } = await import('../lib/agent-state.ts')
+  const tracker = createAccountSessionTracker()
+  const id = '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b'
+  const first = tracker.current(id)
+  assert.match(first!.sessionGeneration, /^[a-f0-9]{32}$/)
+  tracker.onHook('Stop', id)
+  assert.deepEqual(tracker.current(id), first)
+  tracker.onHook('SessionEnd', id)
+  assert.equal(tracker.current(id), null)
+  tracker.onHook('SessionStart', id)
+  const resumed = tracker.current(id)
+  assert.notDeepEqual(resumed, first)
+  tracker.onHook('SessionStart', id)
+  assert.notDeepEqual(tracker.current(id), resumed)
+  const before = tracker.current(id)
+  tracker.onHook('UserPromptSubmit', '1' + id.slice(1))
+  tracker.onHook('UserPromptSubmit', id)
+  assert.notDeepEqual(tracker.current(id), before)
+  assert.equal(tracker.current(null), null)
+  assert.notDeepEqual(createAccountSessionTracker().current(id), first)
+})
+
 test('the update deadline reads two more facts from the state: whether updates run by themselves here, and how many questions are open', async () => {
   const { parseAgentState } = await import('../lib/keepalive-plan.mjs')
   const snapshot = { ...baseSnapshot(), autoUpdateEnabled: false, openAsks: 2 } as AgentStateSnapshot

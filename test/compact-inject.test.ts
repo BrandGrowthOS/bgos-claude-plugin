@@ -251,3 +251,211 @@ test('a refused condition builds NO argv at all, so nothing half typed can be se
   // would spread nothing, never a partial key sequence.
   assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, 'line one\nline two'), null)
 })
+
+test('automatic goal clear checks the same pane before typing and before each Enter', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { accountScreen, confirmScreen, CHAT } = await import('./helpers/account-screens.ts')
+  const inject = await import('../lib/compact-inject.ts')
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const goal = server.slice(server.indexOf('async function runGoalInjection('), server.indexOf('function clearNativeGoal('))
+  assert.match(goal, /await guardedTmux\(step\.argv, /)
+  assert.doesNotMatch(goal, /execFileAsync\(step\.argv/)
+  const target: TmuxTarget = { target: '%42', socketArgs: ['-S', '/sock'], source: 'tmux-pane' }
+  for (const blockedAt of [0, 1, 2, 3]) {
+    const sent: string[] = []
+    const run = async (argv: readonly string[]) => {
+      if (argv.includes('capture-pane')) {
+        assert.deepEqual(argv, ['tmux', '-S', '/sock', 'capture-pane', '-p', '-t', '%42'])
+        return sent.length === blockedAt ? (blockedAt === 1 ? confirmScreen() : accountScreen()) : sent.length ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
+      }
+      sent.push(argv.at(-1)!)
+      return ''
+    }
+    for (const step of buildInjectionSteps(target, 'goalClear')) {
+      try {
+        await inject.guardedTmux(step.argv, run, step.expected)
+      } catch (err) {
+        assert.match(String(err), /account screen/)
+        break
+      }
+    }
+    assert.deepEqual(sent, ['/goal clear', 'Enter', 'Enter'].slice(0, blockedAt))
+  }
+})
+
+test('all other tmux controls stop on a wrapped heading, blank pane or capture failure', async () => {
+  const controls = await import('../lib/compact-inject.ts')
+  const target: TmuxTarget = { target: '=agent:', socketArgs: ['-L', 'agent'], source: 'env-session' }
+  const steps = [
+    ...controls.buildInjectionSteps(target, 'compact'),
+    ...controls.buildGoalSetInjectionSteps(target, 'ship the page')!,
+    ...controls.buildInterruptSteps(target),
+    ...controls.buildSetModelInjectionSteps(target, 'sonnet')!,
+    ...controls.buildSetEffortInjectionSteps(target, 'high')!,
+  ]
+  for (const { argv } of steps) {
+    if (!argv.includes('send-keys')) continue
+    for (const pane of ['Copy this session\nto your current account?', 'This session belongs to\nanother account', '  ', null]) {
+      const calls: string[][] = []
+      await assert.rejects(controls.guardedTmux(argv, async args => {
+        calls.push(args)
+        if (pane === null) throw new Error('capture failed')
+        return pane
+      }), /account screen|capture failed/)
+      assert.deepEqual(calls, [['tmux', '-L', 'agent', 'capture-pane', '-p', '-t', '=agent:']])
+    }
+  }
+})
+
+test('cropped confirmations and unknown dialogs stop every goal clear step, even below an old composer', async () => {
+  const { recordedLooks, CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const cropped = recordedLooks().at(-1)!.split('\n').slice(-7).join('\n')
+  assert.match(cropped, /❯ Continue\n +Go Back/)
+  assert.doesNotMatch(cropped, /Copy this session/)
+  for (const pane of [cropped, '❯ Continue', 'Choose a destination', CHAT + '\n' + cropped, CHAT + '\n❯ Unknown option\n  Cancel', CHAT + '\nNew question?']) {
+    for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+      const sent: string[][] = []
+      await assert.rejects(guardedTmux(argv, async args => {
+        if (!args.includes('capture-pane')) sent.push(args)
+        return pane
+      }, expected))
+      assert.deepEqual(sent, [])
+    }
+  }
+})
+
+test('goal clear cannot append to or submit an unrelated draft', async () => {
+  const { CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+    await assert.rejects(guardedTmux(argv, async args => {
+      assert.ok(args.includes('capture-pane'))
+      return CHAT.replace('❯ ', '❯ /another')
+    }, expected), /composer|account screen/)
+  }
+})
+
+test('an empty composer after submission skips the paste Enter', async () => {
+  const { CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const sent: string[] = []
+  for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+    await guardedTmux(argv, async args => {
+      if (args.includes('capture-pane')) return sent.length === 1 ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
+      sent.push(args.at(-1)!)
+      return ''
+    }, expected)
+  }
+  assert.deepEqual(sent, ['/goal clear', 'Enter'])
+})
+
+test('rvplug533: a goal condition wider than the box is submitted once the box holds exactly that line, wrapped; any other draft is not', async () => {
+  const { LIVE_354 } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const condition = 'every review finding is fixed with a test that fails without its change, the full suite and the typecheck are green, and the report names the commit'
+  const steps = buildGoalSetInjectionSteps(GOAL_TARGET, condition)!
+  const empty = LIVE_354['in a turn']!.pane
+  const box = (...rows: string[]) => empty.replace(/\n❯\s*\n/, `\n${rows.join('\n')}\n`)
+  const wrapped = ['❯ /goal every review finding is fixed with a test that fails without its change, the full suite and the', '  typecheck are green, and the report names the commit']
+  const drive = async (draft: string) => {
+    const sent: string[] = []
+    for (const { argv, expected } of steps) {
+      await guardedTmux(argv, async args => {
+        if (args.includes('capture-pane')) return sent.length === 1 ? draft : empty
+        sent.push(args.at(-1)!)
+        return ''
+      }, expected)
+    }
+    return sent
+  }
+  assert.deepEqual(await drive(box(...wrapped)), [`/goal ${condition}`, 'Enter'])
+  for (const draft of [
+    box(wrapped[0]!), box(wrapped[0]!, `${wrapped[1]} now`), box(wrapped[0]!.replace('/goal', '/clear'), wrapped[1]!), box(...wrapped, '  and one more row'),
+    box(wrapped[0]!.replace('every review', 'every  review'), wrapped[1]!), box(...wrapped).replace('· Cooking…', '  Do you want to proceed?'), box(wrapped[0]!, `  ❯ ${wrapped[1]!.trim()}`),
+  ]) await assert.rejects(drive(draft), /composer/, draft)
+})
+
+test('a verified model pane must still match at the last read', async () => {
+  const { CHAT, confirmScreen } = await import('./helpers/account-screens.ts')
+  const { guardedTmux, buildModelSwitchConfirmArgs } = await import('../lib/compact-inject.ts')
+  const approvedPane = CHAT.replace('❯ ', '❯ /model opus')
+  for (const pane of [CHAT, confirmScreen(), '  ❯ Continue\n  Go Back']) {
+    await assert.rejects(guardedTmux(buildModelSwitchConfirmArgs(GOAL_TARGET), async args => {
+      assert.ok(args.includes('capture-pane') && args.includes('-e'))
+      return pane
+    }, { approvedPane }), /account screen|pane changed/)
+  }
+})
+
+test('round 4 goal clear rejects every cut over a stale composer, including both partial headings', async () => {
+  const { recordedLooks, CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const steps = buildInjectionSteps(GOAL_TARGET, 'goalClear')
+  const screens = ['This session belongs to another account', 'Copy this session to owner-b-long@example.com?', ...recordedLooks()]
+  for (const frame of screens) {
+    const cells = Array.from(frame.trim())
+    for (let i = 1; i <= cells.length; i++) {
+      const extra = cells.slice(0, i).join('')
+      for (const { argv, expected } of steps) {
+        const sent: string[] = []
+        const box = expected ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
+        await assert.rejects(guardedTmux(argv, async args => {
+          if (!args.includes('capture-pane')) sent.push(args.at(-1)!)
+          return extra + '\n' + box
+        }, expected), 'cut ' + i)
+        assert.deepEqual(sent, [])
+      }
+    }
+  }
+})
+
+test('round 4 each injection and retry needs two identical complete reads, including styled panes', async () => {
+  const { CHAT } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  for (const step of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+    const box = step.expected ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
+    for (const expected of [step.expected, { approvedPane: box }]) {
+      let reads = 0
+      const sent: string[] = []
+      await assert.rejects(guardedTmux(step.argv, async args => {
+        if (args.includes('capture-pane')) return ++reads === 1 ? box : box.replace('? for shortcuts', 'paste again to expand')
+        sent.push(args.at(-1)!)
+        return ''
+      }, expected))
+      assert.equal(reads, 2)
+      assert.deepEqual(sent, [])
+    }
+  }
+})
+
+test('round 4 a seeded cut of each recorded composer, picker and gate cannot authorize typing', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const fixtures = new URL('./fixtures/', import.meta.url)
+  const frames: string[] = []
+  for (const version of ['310', '319']) {
+    const dir = new URL('claude-2.1.' + version + '-composer/', fixtures)
+    for (const name of readdirSync(dir).sort()) {
+      if (name.endsWith('.ansi')) frames.push(readFileSync(new URL(name, dir), 'utf8'))
+    }
+  }
+  const limits = JSON.parse(readFileSync(new URL('limit-screens.json', fixtures), 'utf8')).screens
+  const gates = JSON.parse(readFileSync(new URL('gate-paints.json', fixtures), 'utf8')).paints
+  for (const id of Object.keys(limits)) frames.push(limits[id].capture)
+  for (const id of Object.keys(gates)) frames.push(gates[id].screen)
+  let seed = 559
+  for (const frame of frames) {
+    const cells = Array.from(frame.trimEnd())
+    seed = (seed * 48271) % 2147483647
+    const cut = cells.slice(0, 1 + seed % (cells.length - 1)).join('')
+    for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
+      let sent = false
+      await assert.rejects(guardedTmux(argv, async args => {
+        if (!args.includes('capture-pane')) sent = true
+        return cut
+      }, expected))
+      assert.equal(sent, false)
+    }
+  }
+})

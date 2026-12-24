@@ -14,9 +14,9 @@
 #                  wait into gate-unreadable:<gate> after its wait, and gate-held:<gate>
 #                  on the third launch in a row: hoai_wait_unanswered below)
 #   hoai_answered  the gates it answered, in order (trust bypass channels, resume and
-#                  conversation: the two old chat questions, and account copy: the account
-#                  screen and its confirm screen)
-#   hoai_screen    the words of the screen it could not answer, else ""
+#                  conversation: the two old chat questions). Never the account screens:
+#                  they are the owner's
+#   hoai_screen    empty under supervision, otherwise a local diagnostic for the standalone reader
 #   hoai_dropped   bytes of terminal replies dropped from expect's own terminal
 #   hoai_ended_late set (to 1) when claude ended after the first 3 s of a live session's signed
 #                  out wait: the session was live, and claude is gone already
@@ -218,21 +218,9 @@ if {![info exists hoai_extra_settle]} { set hoai_extra_settle 0 }
 # Seconds the block waits for claude's FIRST words before it calls a silent
 # launch no-live-marker (gatefix3: a cold start after a reboot paints late).
 if {![info exists hoai_first_paint_wait]} { set hoai_first_paint_wait 60 }
-# Seconds what Copy brings may take (hoai_after_copy).
-if {![info exists hoai_copy_wait]} { set hoai_copy_wait 75 }
-# The login this computer's Claude Code uses now for this agent, which bin/hoai-core.mjs hands over
-# from the agent's own .claude.json (lib/claude-login-email.mjs), and only for an agent its service
-# started or a restart marker (the app, an update) relaunched. Empty (the launch a person typed, or
-# no login is known): no account screen that names a login is answered.
-if {![info exists hoai_login_email]} { set hoai_login_email "" }
-# 1 only when HOAI itself chose the config folder of this very start, a saved account's, and nothing it
-# knows of signs claude in otherwise (THE ACCOUNT RULE): a line of the launcher's own script, never from the environment.
-if {![info exists hoai_saved_account]} { set hoai_saved_account 0 }
 # Seconds a live start is given to say it is signed out (CLAUDE CODE 2.1.353 above). A person's own
 # hoai sets 3, the wait it always had; the supervisor sets its own (bin/hoai-core.mjs).
 if {![info exists hoai_signed_out_wait]} { set hoai_signed_out_wait 20 }
-# The account the block chose on the account screen, as that screen names it.
-set hoai_account_led ""
 set hoai_gap {(?:\x1b\[[0-9;?]*[A-Za-z]|[ \r\n])+}
 # The selection marker, U+276F, as decoded UTF-8 and as the three raw bytes a
 # launchd job with no LANG sees them.
@@ -259,7 +247,7 @@ set hoai_login_words "Select${hoai_gap}login${hoai_gap}method"
 set hoai_theme_words "Choose${hoai_gap}the${hoai_gap}text${hoai_gap}style"
 # The account screen by its recorded heading, or by the words this block refused before any paint
 # of it was recorded (still refused: they are not the recorded screen), and its confirm screen by
-# its own heading. Both go to the account rule (hoai_account_plan), which answers or refuses them.
+# its own heading. Both are left to the owner, even after an automatic restart.
 set hoai_account_words "(?:This${hoai_gap}session${hoai_gap}belongs${hoai_gap}to${hoai_gap}another${hoai_gap}account|Started${hoai_gap}as${hoai_gap}another${hoai_gap}account).*?Logged${hoai_gap}in${hoai_gap}as"
 set hoai_copy_words "Copy${hoai_gap}this${hoai_gap}session${hoai_gap}to"
 
@@ -302,17 +290,22 @@ proc hoai_unescape {raw} {
 }
 
 proc hoai_plain {raw {from end}} {
+  # The launcher needs only the presence of words. Never
+  # retain a diagnostic excerpt for its status or error log.
+  if {$from ne "check" && [info exists ::hoai_private_output]} { return "" }
   set s [hoai_unescape $raw]
   regsub -all {[^\x20-\x7e]+} $s " " s
   regsub -all { +} $s " " s
   set s [string trim $s]
+  # Even an incomplete paint or early exit must not expose account details.
+  if {$from ne "check" && [regexp {This session belongs to another account|Started as another account|Copy this session to |Logged in as |[^ ]+@[^ ]+} $s]} { return "" }
   if {$from eq "start"} { return [string range $s 0 399] }
   return [string range $s end-400 end]
 }
 
 # Did `raw` paint any WORDS? Escapes, terminal queries and blank lines are not words.
 proc hoai_has_words {raw} {
-  return [expr {[hoai_plain $raw] ne ""}]
+  return [expr {[hoai_plain $raw check] ne ""}]
 }
 
 # The start up screen `text` shows, by the same words the main loop knows, or ""
@@ -370,8 +363,9 @@ proc hoai_has_words {raw} {
 # with colons, `ESC [2 q`, a charset choice, `ESC 7` or an OSC 8 link between the
 # marker and the number, and the menu was not one.
 proc hoai_prompt_name {text} {
-  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_mark hoai_trust_words
+  global hoai_gap hoai_footer hoai_press hoai_login_words hoai_theme_words hoai_account_words hoai_copy_words hoai_mark hoai_trust_words
   if {[regexp -- $hoai_account_words $text]} { return account }
+  if {[regexp -- $hoai_copy_words $text]} { return copy }
   if {[regexp -- $hoai_login_words $text]} { return login }
   if {[regexp -- $hoai_theme_words $text]} { return theme }
   set flat [hoai_unescape $text]
@@ -507,28 +501,8 @@ proc hoai_drop_replies {} {
 #     Continue
 #   > Go Back
 #
-# THE ACCOUNT RULE (the owner's decision, replacing the earlier "never answered"): the block answers
-# them, Copy to <new login> and continue, then Continue, ONLY when
-#   * the supervisor knows the login this computer's Claude uses now for this agent
-#     (hoai_login_email, from that agent's own .claude.json; no credentials, no token), and
-#   * "Logged in as" names exactly that login, and "Copy to" and the confirm heading the same one, and
-#   * the rows are the recorded ones, in their order, with exactly one marker.
-# The row that is never pressed must start "Continue, and don't ask again for <old login>" and name no
-# other login after its arrow; its other words, and the footer's after "enter to confirm", decide
-# nothing. Anything else is refused and named (gate-refused:account). Never Exit Claude Code, never
-# Change login, never Continue, and don't ask again: Enter goes only to a marker READ on the wanted
-# row, with no arrow still on its way (hoai_answer).
-#
-# THE OTHER FORM says "your current account" where the login of the account in use now stands,
-# with no "don't ask again" row (gate-paints.json account-your-current). What brings it up is not known;
-# it was never seen at a start. There is no login to compare, so if it comes at one it is
-# answered only when HOAI itself chose the folder of this very start and nothing it knows of signs claude
-# in otherwise (hoai_saved_account): HOAI then takes the current account to be the one of that folder.
-# Not when the chat was "Started as" the very login that folder names: whose the current account is
-# cannot be told then. Every row must say so, and the footer must stand under them. The confirm screen of
-# this form was never captured: the words of the other form's are expected there, with the account of the
-# row Enter went to, the same words or the same login, and any other words are refused. On any other
-# folder this form is refused.
+# The launcher never chooses an account or confirms a copy. It reads both
+# screens to distinguish a live chat from a prompt that needs the owner.
 #
 # STARTED AS "another account" (gate-paints.json account-another-2.1.353) is what a config folder that
 # never held the old login shows: every agent moved to a saved account opens on it. Claude Code names no
@@ -588,9 +562,9 @@ proc hoai_grid_feed {g raw} {
   regsub -all -- {\u00e2\u009d\u00af} $s "\u276f" s
   regsub -all -- {\u00e2\u0086\u0092} $s "\u2192" s
   regsub -all -- {\u00e2\u0094\u0080} $s "\u2500" s
-  regsub -all -- {\u00e2\u0096\u0094} $s "\u2594" s
-  regsub -all -- {\u00e2\u0094\u0082} $s "\u2502" s
   regsub -all -- {\u00c2\u00b7} $s "\u00b7" s
+  regsub -all -- {\u00e2\u0094\u0082} $s "\u2502" s
+  regsub -all -- {\u00e2\u0096\u0094} $s "\u2594" s
   set r $grid(r)
   set c $grid(c)
   foreach tok [regexp -all -inline -- {\x1b\[[0-9:;<=>?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x01-\x1a\x1c-\x1f\x7f]|[^\x00-\x1f\x7f]+} $s] {
@@ -673,12 +647,12 @@ proc hoai_grid_feed {g raw} {
   set grid(c) $c
 }
 # The rows the grid shows, top to bottom, as words: the arrow is ->, every run of anything else but
-# printable ASCII and the marker is one space, and an empty row is no row. With `lines`, a row with a long
-# line drawn in it starts with that line's one character, then its words if it has any: U+2594 tops a
-# question of Claude Code's (the recorded account screens), U+2500 stands above and below its message box
-# (the recorded composer). With `lines` 2 every other sign stays in its row too, and only blanks are one space: a
-# question with a currency sign beside its known words must not read as those words alone, nor the end of a path that
-# takes more than one row, before which Claude Code draws a bar, as a row of the question.
+# printable ASCII and the marker is one space, and an empty row is no row. With `lines` 2 (the questions,
+# hoai_question) a row with a long line drawn in it starts with that line's one character, then its words if it
+# has any: U+2594 tops a question of Claude Code's (the recorded account screens), U+2500 stands above and below
+# its message box (the recorded composer). Every other sign stays in its row then too, and only blanks are one
+# space: a question with a currency sign beside its known words must not read as those words alone, nor the end of
+# a path that takes more than one row, before which Claude Code draws a bar, as a row of the question.
 proc hoai_grid_rows {g {lines 0}} {
   upvar #0 $g grid
   set rows {}
@@ -687,11 +661,31 @@ proc hoai_grid_rows {g {lines 0}} {
   foreach k [array names grid L*] { lappend at [string range $k 1 end] }
   foreach r [lsort -integer $at] {
     set drawn ""
-    if {$lines && [regexp {\u2594{10}|\u2500{10}} $grid(L$r) drawn]} { set drawn [string index $drawn 0] }
+    if {$lines == 2 && [regexp {\u2594{10}|\u2500{10}} $grid(L$r) drawn]} { set drawn [string index $drawn 0] }
     regsub -all $blank [string map [list "\u2192" " -> "] $grid(L$r)] " " line
     regsub -all { +} "$drawn $line" " " line
     set line [string trim $line]
     if {$line ne ""} { lappend rows $line }
+  }
+  return $rows
+}
+# The rows of `raw` as drawn, for THE KNOWN SCREENS below: every cell stays, single strokes and unknown glyphs too, and
+# only the spaces around a row are off. Where a blank row stood between two drawn rows there is one "", for any run of
+# them (ACCTSCREEN9: a path box ends at a blank row, hoai_screen_text).
+proc hoai_drawn_rows {raw} {
+  upvar #0 hoai_paint_grid grid
+  hoai_grid_reset hoai_paint_grid
+  hoai_grid_feed hoai_paint_grid $raw
+  set rows {}
+  set at {}
+  set last ""
+  foreach k [array names grid L*] { lappend at [string range $k 1 end] }
+  foreach r [lsort -integer $at] {
+    set line [string trim $grid(L$r) " "]
+    if {$line eq ""} { continue }
+    if {$last ne "" && $r > $last + 1} { lappend rows "" }
+    lappend rows $line
+    set last $r
   }
   return $rows
 }
@@ -823,7 +817,9 @@ proc hoai_confirm_read {rows} {
 # on. Then: Enter, where the first option is the one wanted; where it is the second, a Down, and Enter only once the
 # whole question reads the same with the marker on that one (hoai_answer). No digit, and no guess by paint order: with
 # any other words, or the marker on another row, nothing is sent, and the question is named (gate-unreadable:<name>).
-# No word above the heading decides anything.
+# No word above an old chat question's heading decides anything: the old chat stands there. No chat stands above a start
+# up gate, so for the channels, bypass and trust questions the whole screen counts besides, from its first row to its
+# footer: it must be one of THE KNOWN SCREENS below, word for word (hoai_gate_frame).
 #
 # WHAT IT SAYS. An old chat question may one day name a price over the same two options, and Enter would pay it. No list
 # of words that mean money is ever whole, so it goes the other way round: every row, from the line drawn over the heading
@@ -836,7 +832,7 @@ proc hoai_confirm_read {rows} {
 # Folder trust names the folder, in one row, or in more with a bar before each, and the last thing it says is that files
 # there can run code: a path may hold those words too, so they count only where they are the last rows, from the start of
 # a row on. Another question of Claude Code's has such a heading over other words. What the channels warning, the bypass
-# warning and 2.1.352's trust question say is not read: their heading and options are.
+# warning and 2.1.352's trust question say is .* here: THE KNOWN SCREENS hold every word of it.
 #
 # Each: its name; its heading, by which it is found; all it says from the row over that heading to the options, where a
 # space is a space or the end of a row (a narrow window wraps), and .* is anything; the option under the marker when it
@@ -857,7 +853,8 @@ set hoai_questions {
 # option Enter goes to>}:
 #   yes    it reads as recorded, the marker where the question opens
 #   moved  the same, the marker one option on, where that is the one Enter goes to
-#   no     its heading and a footer stand there, and something between them reads otherwise
+#   no     its heading and a footer stand there, and something between them (for a start up gate: anywhere on the
+#          screen) reads otherwise
 #   wait   its heading stands there with no footer yet: its rows may still be on their way
 # {"" "" {} ""} when none does.
 proc hoai_question {raw} {
@@ -882,11 +879,29 @@ proc hoai_question {raw} {
     if {[regexp {^[\u2500\u2594]} $row] || [string first "bypass permissions on" $row] >= 0} { return [list "" "" {} ""] }
   }
   if {![regexp {^[Ee]nter to confirm(?: |$)} [lindex $rows end]]} { return [list $name wait $rows ""] }
+  if {$name in {channels bypass trust} && ![llength [hoai_gate_frame $name $raw]]} { return [list $name no $rows ""] }
   foreach form $known {
     set state [hoai_question_state $over $rows {*}$form]
     if {$state ne "no"} { return [list $name $state $rows [lindex $form end]] }
   }
   return [list $name no $rows ""]
+}
+# The question that stands in `body`, read twice, with all that is queued by then taken in between: a screen that
+# changed meanwhile is no screen to press a key on. As hoai_question gives it, its state "changed" when the two reads
+# differ. Claude gone meanwhile is the outcome, which every caller looks at.
+proc hoai_read_twice {known bodyVar} {
+  upvar 1 $bodyVar body
+  global hoai_outcome
+  set first [$known $body]
+  expect {
+    -timeout 0
+    -re {.+} { append body $expect_out(0,string); exp_continue -continue_timer }
+    timeout {}
+    eof { set hoai_outcome "exited-during-startup" }
+  }
+  set second [$known $body]
+  if {$first ne $second} { return [list [lindex $second 0] changed [lindex $second 2] ""] }
+  return $second
 }
 # Do `rows`, all of them, read as `words`, where a space is a space or the end of a row?
 proc hoai_reads {words rows} {
@@ -947,89 +962,225 @@ proc hoai_shown {raw} {
 }
 # Is the session live, with the account screen (or a quote of it) read from `raw`, whose newest part is
 # `new`? By the live footer below its last heading; with no heading left on the screen and no other
-# gate there, by the same words as everywhere else. While Copy is out, only as hoai_copy_shown says.
+# gate there, by the same words as everywhere else.
 proc hoai_shown_live {raw new} {
-  if {[hoai_copy_out]} { return [expr {[lindex [hoai_copy_shown $raw] 0] eq "live"}] }
   lassign [hoai_shown $raw] up rows
   return [expr {$up eq "live" || ($up eq "" && ![llength $rows] && [hoai_is_live $new])}]
 }
-# Is Copy out: Enter went to it, and no key to its confirm screen yet?
-proc hoai_copy_out {} {
-  global hoai_keyed_gate hoai_answered
-  return [expr {$hoai_keyed_gate eq "account" && [lsearch -exact $hoai_answered account] >= 0}]
+# THE WIDTH (ACCTSCREEN5, B4). Claude Code draws its screens as wide as its terminal: the rule over a
+# question is one cell per column, a long path goes into a box of as many rows as it needs, and every
+# paragraph is wrapped again. Recorded on 2.1.353 at 80, 100, 120 and 200 columns
+# (test/fixtures/trust-widths-2.1.353.json), and at 80 when its terminal has no size (a launch with no
+# terminal: launchd, a pipe), which is how an unattended lane starts. `hoai_cols`, when set, is the
+# width; else the spawned terminal's own, read when asked; 80 when it has none.
+proc hoai_width {} {
+  global hoai_cols spawn_out
+  if {[info exists hoai_cols] && [string is integer -strict $hoai_cols] && $hoai_cols > 0} { return $hoai_cols }
+  if {[info exists spawn_out(slave,name)] &&
+      ![catch {exec stty size < $spawn_out(slave,name)} size] && [regexp {^[0-9]+ ([0-9]+)$} [string trim $size] -> cols] && $cols > 0} {
+    return $cols
+  }
+  return 80
 }
-# WHAT STANDS ON THE SCREEN WHILE COPY IS OUT, from `raw`, all that was painted since the account screen
-# began: {<name> <its words>}. Only rows count that did not stand there before Copy (hoai_copy_before),
-# and only those under the top line of a question when there is one: the old chat above may hold any
-# words, and Claude Code may paint it again.
-#   live     the footer row known from a live session, read as a row, not as words in one. "connecting"
-#            and "experimental" say nothing here: Claude Code may use such words while it copies.
-#   confirm  the heading of the confirm screen. Under that top line it is no row of the old chat.
-#   box      a message box, as captured: a drawn line, the marker's row, a drawn line, with nothing
-#            between them. It is a session whose footer reads otherwise.
-#   login, theme, copy   other words: the sign in screen, first run setup, anything else.
-#   ""       nothing new, or the question still stands whole: nothing says the key did anything.
-# The words of a session begin at its box or footer: "Not logged in" in its old chat is not about it.
-proc hoai_copy_shown {raw} {
-  global hoai_copy_before hoai_login_words hoai_theme_words
-  lassign [hoai_shown $raw] up rows
-  if {$up eq "account" && [llength [hoai_account_read $rows]]} { return [list "" ""] }
-  set rows [hoai_menu_rows $raw 1]
-  foreach row $hoai_copy_before { incr had($row) }
-  lassign {0 0 -1 -1 -1} top confirm foot box i
-  set own {}
+# THE KNOWN SCREENS (ACCTSCREEN8, the rule after review round 7). A start up screen is answered only when
+# the whole of it, whitespace aside, is one of the screens below word for word, and the answer is the one
+# recorded for it. Seven rounds read these screens row by row (a paragraph read whole, a path on one row or
+# in a box, "Opened from" on any rows), and every review found rows that reading let through: a row nobody
+# read under a heading, text after a blank row. Patching each case did not converge, so the reading is gone.
+# Any difference at all (a row more, a changed word, text after a blank row, the options in another order)
+# presses nothing: the gate is gate-unreadable:<gate>, which the supervised tail holds and reports, and the
+# owner's card follows from it as for any start up screen nobody answers.
+#
+# A screen is its heading, its two options in their recorded order, and its footer. The selection marker
+# stands before exactly one option and nowhere else. Only these vary within a recorded screen, each in a slot
+# of its own: the folder's path (<PATH>: a row of its own, or more than one only when they are the session's own
+# folder wrapped, hoai_path_box), a repository's (<REPO>: the same, or a folder the session's own is in), the
+# folder "Opened from" (<ONEPATH>: the rest of that row, or the session's own folder wrapped), the channel's name
+# (<CHANNEL>), the rule over the question (<RULE>: exactly as wide as the terminal, hoai_width), and the address
+# after "Learn more" and "Security guide", which Claude Code leaves out where it does not fit the row (<MORE>,
+# <GUIDE>). Rows are joined by one space and every run of spaces is one space, so a paragraph wrapped at any
+# width reads the same, and a row more never does.
+#
+# Recorded: folder trust on 2.1.352 to 2.1.355 (test/fixtures/gate-paints.json trust-*, gate-starts.json trust-*,
+# and trust-widths-2.1.353.json at 80, 100, 120 and 200 columns), the bypass warning on 2.1.354 and 2.1.355
+# (gate-starts.json bypass-*), the dev channels warning on 2.1.341 (channels-2.1.341) and, with the rule over it,
+# on 2.1.352 to 2.1.355 (gate-starts.json). The short bypass, trust and channels screens are the forms this gate
+# has answered since 2.1.278 (test/gate-block.test.ts). The old chat questions are not here: a chat stands above
+# them (hoai_questions). As a list: gate, heading, options, the option wanted. The C# twin
+# (bin/win32-accept-dev-channels.ps1) keeps the dev channels warning the same way.
+proc hoai_known_screens {} {
+  set files "Files here can run code without asking. Learn more<MORE>"
+  set quick [join [list \
+      "Quick safety check: Is this a project you created or one you trust? (Like your own code, a" \
+      "well-known open source project, or work from your team). If not, take a moment to review what's in" \
+      "this folder first. Claude Code'll be able to read, edit, and execute files here. Files here can run" \
+      "code and change settings without asking. Security guide<GUIDE>"] " "]
+  set repo "This folder is part of the repository at: <REPO>"
+  set bypass [join [list \
+      "WARNING: Claude Code running in Bypass Permissions mode In Bypass Permissions mode, Claude Code will not ask" \
+      "for your approval before running potentially dangerous commands. This mode should only be used in a sandboxed" \
+      "container/VM that has restricted internet access and can easily be restored if damaged. By proceeding, you" \
+      "accept all responsibility for actions taken while running in Bypass Permissions mode." \
+      "https://code.claude.com/docs/en/security"] " "]
+  set warning "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL>"
+  set channels "I am using this for local development"
+  return [list \
+    trust "<RULE> Trust this folder? <PATH> $files" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    trust "<RULE> Trust this repository? <REPO> $files" {{No, exit} {Yes, I trust this repository}} "Yes, I trust this repository" \
+    trust "<RULE> Trust this repository and your home folder? <REPO> Opened from <ONEPATH> $files" \
+      {{No, exit} {Yes, I trust this repository and my home folder}} "Yes, I trust this repository and my home folder" \
+    trust "<RULE> Accessing workspace: <PATH> $quick" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    trust "<RULE> Accessing workspace: <PATH> $quick $repo Saying yes trusts that whole repository, including anything added there later, and its settings can run commands." \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" \
+    trust "<RULE> Accessing workspace: <PATH> $quick $repo This repository holds your home folder. Saying yes trusts every folder in it, including anything added later, but not other repositories. This repository's settings can run commands." \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" \
+    trust "Accessing workspace: Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    trust "Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
+    bypass "<RULE> $bypass" {{No, exit} {Yes, I accept}} "Yes, I accept" \
+    bypass "WARNING: Claude Code running in Bypass Permissions mode" {{No, exit} {Yes, I accept}} "Yes, I accept" \
+    channels "<RULE> $warning" [list "1. $channels" "2. Exit"] "1. $channels" \
+    channels $warning [list "1. $channels" "2. Exit"] "1. $channels" \
+    channels "WARNING: Loading development channels is for local channel development only." [list "1. $channels" "2. Exit"] "1. $channels" \
+  ]
+}
+# `text` as a regular expression that matches only itself.
+proc hoai_literal {text} {
+  regsub -all {[][\\.*+?(){}|^$]} $text {\\&} text
+  return $text
+}
+# THE SESSION'S FOLDER (ACCTSCREEN9). Claude Code draws the folder it was started in, and it is started in the
+# folder this expect runs in: spawn gives claude expect's own working folder. hoai starts expect in the session's
+# folder (bin/hoai-core.mjs spawnExpectScript: hoai's own working folder; lib/lane-supervisor.mjs: the lane's
+# workDir), so the gate knows the folder as its own. `hoai_workdir`, when set, is the folder instead (a test's
+# stand in for a launch in a recorded folder, as hoai_cols is for its width). "" when it cannot be read (the
+# folder removed under it): then no path that wraps is this folder, and its screen is not known.
+proc hoai_session_folder {} {
+  global hoai_workdir
+  if {[info exists hoai_workdir]} { return $hoai_workdir }
+  if {[catch {pwd} folder]} { return "" }
+  return $folder
+}
+# A path box of the rows `box` (each with U+2502 and a space before it), as hoai_screen_text puts it: one sign when
+# it is one path, else its rows as drawn. One row with no space in it is a path, the slot's own (a repository's path
+# is drawn so on 2.1.352). More rows are a path too long for one row only when every row but the last fills the box
+# (two cells in from the terminal's edge, so as wide as the terminal less two: 78 at 80 columns, 98 at 100, as
+# recorded) and the rows, joined, are the session's own folder exactly (hoai_session_folder): U+0002, or "Opened
+# from" and U+0003 where those words stand before it. A folder the session's own is in is U+0004: it is a repository's
+# (recorded on 2.1.352 and 2.1.355), and only a screen that names a repository takes it. Any other box (a word or a
+# second path under the path, a path above it) is rows nobody read, and no known screen holds them.
+proc hoai_path_box {box} {
+  if {[llength $box] == 1 && [regexp {^\u2502 /[^ ]+$} [lindex $box 0]]} { return [list "\u0002"] }
+  set folder [hoai_session_folder]
+  set path ""
+  set i 0
+  foreach row $box {
+    if {[incr i] < [llength $box] && [string length $row] != [hoai_width] - 2} { return $box }
+    append path [string range $row 2 end]
+  }
+  if {$folder eq ""} { return $box }
+  if {$path eq $folder} { return [list "\u0002"] }
+  if {$path eq "Opened from $folder"} { return [list "Opened from \u0003"] }
+  if {[string index $path 0] eq "/" && [string first "$path/" $folder] == 0} { return [list "\u0004"] }
+  return $box
+}
+# How many of `rows`, from the first on, are the session's own folder on plain rows, with no bar before them (2.1.352
+# draws it so where it does not fit one row): every row but the last as wide as the box above, and all of them, joined,
+# that folder exactly. 0 when they are not.
+proc hoai_path_rows {rows} {
+  set folder [hoai_session_folder]
+  set path ""
+  set n 0
   foreach row $rows {
-    incr i
-    if {[string index $row 0] eq "\u2594"} {
-      lassign {1 0 -1 -1} top confirm foot box
-      set own {}
-      continue
+    append path $row
+    incr n
+    if {$folder eq "" || $row eq "" || [string first $path $folder] != 0} { return 0 }
+    if {$path eq $folder} { return $n }
+    if {[string length $row] != [hoai_width] - 2} { return 0 }
+  }
+  return 0
+}
+# The rows of a frame as one line: each row as drawn, joined by one space, every run of spaces one space; the
+# rule over a question (exactly as wide as the terminal) as one U+0001, and the folder's path as one U+0002 (no
+# drawn cell is either). The path is a row of its own that starts with "/" (spaces and all: a folder may be
+# called anything), or more such rows (hoai_path_rows), or its box: a row of U+2502, a space and "/" or "Opened
+# from /", and each next row of U+2502 and a space, up to the first other row, a second "Opened from /" or a blank
+# row ("" in `rows`, hoai_gate_frame),
+# read whole by hoai_path_box (ACCTSCREEN9, review rvacctscreen8 finding 1: round 8 took every such row as the
+# path going on, so a word, a second path or rows after a blank under the box, or a path above it, were never
+# read). A second path where a screen shows one is a row more, and the screen is not known.
+# The folder a home folder trust screen was "Opened from" is the rest of that one row, or its box, as U+0003.
+proc hoai_screen_text {rows} {
+  set rule [string repeat "\u2500" [hoai_width]]
+  set out {}
+  set box {}
+  # one blank row more at the end, so a box on the last row is read too
+  set all $rows
+  lappend all ""
+  set at -1
+  set skip 0
+  foreach row $all {
+    incr at
+    if {$skip} { incr skip -1; continue }
+    set opens [regexp {^\u2502 (?:Opened from )?/[^>\u276f\u2502]+$} $row]
+    if {[llength $box] && [regexp {^\u2502 [^>\u276f\u2502]+$} $row] && ![regexp {^\u2502 Opened from /} $row]} { lappend box $row; continue }
+    if {[llength $box]} { foreach part [hoai_path_box $box] { lappend out $part } }
+    set box {}
+    if {$opens} {
+      set box [list $row]
+    } elseif {[regexp {^/[^>\u276f\u2502]+$} $row]} {
+      lappend out "\u0002"
+      set skip [expr {max(0, [hoai_path_rows [lrange $all $at end]] - 1)}]
+    } elseif {[regexp {^Opened from /[^>\u276f\u2502]+$} $row]} {
+      lappend out "Opened from \u0003"
+    } elseif {$row eq $rule} {
+      lappend out "\u0001"
+    } else {
+      lappend out $row
     }
-    set new [expr {![info exists had($row)] || $had($row) < 1}]
-    if {!$new} { incr had($row) -1 }
-    if {($new || $top) && [regexp {^Copy this session to( |$)} $row]} { set confirm 1 }
-    if {!$new} { continue }
-    regsub {^\u2500 *} $row "" words
-    if {$words ne ""} { lappend own $words }
-    if {[string first "bypass permissions on" $row] == 0} { set foot $i }
-    if {[regexp {^[>\u276f]} $row] && [string index [lindex $rows [expr {$i - 1}]] 0] eq "\u2500"
-      && [string index [lindex $rows [expr {$i + 1}]] 0] eq "\u2500"} { set box $i }
   }
-  set words [join [lrange $rows [expr {$box >= 0 ? $box : $foot}] end] "\n"]
-  if {$foot >= 0} { return [list live $words] }
-  if {$confirm} { return [list confirm [join $own "\n"]] }
-  if {$box >= 0} { return [list box $words] }
-  if {![llength $own]} { return [list "" ""] }
-  foreach {name re} [list login "^$hoai_login_words:?\$" theme "^$hoai_theme_words"] {
-    set at [lsearch -regexp $own $re]
-    if {$at >= 0} { return [list $name [join [lrange $own $at end] "\n"]] }
-  }
-  return [list copy [join [lrange $own end-11 end] "\n"]]
+  regsub -all { +} [join $out " "] " " text
+  return [string trim $text]
 }
-# Does one of these screens still stand, after Copy went out, with `more` painted since? Then the last
-# key did nothing that shows: no session is up, and nothing says the chat was copied.
-proc hoai_still_asked {more} {
-  global hoai_answered hoai_account_raw hoai_pending
-  if {[lsearch -exact $hoai_answered account] < 0} { return 0 }
-  return [expr {[lsearch -exact {account copy} [lindex [hoai_shown "$hoai_account_raw$hoai_pending$more"] 0]] >= 0}]
-}
-# The plan for an account screen (gate account) or its confirm screen (gate copy), from its rows:
-# `unknown` (a confirm screen the block did not lead to), `refuse`, or `answer <option under the
-# marker> <account it names>`. `led`: the account the block chose on the account screen, "" when its
-# last key went to another screen or none. `saved`: hoai_saved_account.
-proc hoai_account_plan {gate rows login led saved} {
-  if {$gate eq "copy" && $led eq ""} { return unknown }
-  if {$gate eq "account"} { set read [hoai_account_read $rows] } else { set read [hoai_confirm_read $rows] }
-  if {![llength $read]} { return refuse }
-  lassign $read name at started
-  if {$name eq "your current account"} {
-    # the confirm screen names no login it was started as: `started` is empty there
-    if {$saved ne "1" || ($login ne "" && $started eq $login)} { return refuse }
-  } elseif {![regexp {^[!-~]+@[!-~]+$} $login] || $name ne $login} {
-    return refuse
+# The option recorded as the answer of the known screen `rows` show for `gate`, or "" when the rows are not,
+# word for word, a screen this gate knows.
+proc hoai_known_screen {gate rows} {
+  set text [hoai_screen_text $rows]
+  if {[regexp -all "\u276f" $text] != 1} { return "" }
+  set slots [list <RULE> "\u0001" <PATH> "\u0002" <REPO> "\[\u0002\u0004\]" <ONEPATH> "\u0003" <CHANNEL> {[A-Za-z0-9_.-]+} \
+    <MORE> {(?:: https://code\.claude\.com/docs/en/permissions)?} <GUIDE> {(?:: https://code\.claude\.com/docs/en/security)?}]
+  foreach {g head options want} [hoai_known_screens] {
+    if {$g ne $gate} { continue }
+    set re "^[string map $slots [hoai_literal $head]] "
+    foreach option $options { append re "(?:\u276f )?[hoai_literal $option] " }
+    append re "(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)\$"
+    if {[regexp -- $re $text]} { return $want }
   }
-  if {$gate eq "copy" && $name ne $led} { return refuse }
-  return [list answer $at $name]
+  return ""
+}
+
+# The rows of the frame `raw` shows, when it is a screen this gate knows (hoai_known_screen), else nothing. The
+# screen is read with a blank row between two rows kept as "" (a path box ends there, hoai_screen_text); the rows
+# returned have none.
+proc hoai_gate_frame {gate raw} {
+  if {[regexp {\x1b(?:\[[0-9:;<=>?]*[ -/]*)?$} $raw]} { return {} }
+  set rows [hoai_drawn_rows $raw]
+  if {[hoai_known_screen $gate $rows] eq ""} { return {} }
+  return [lsearch -all -inline -not -exact $rows ""]
+}
+# The row rule sends no key: `outcome` says why, and `rows` are what it read (words for the standalone reader only,
+# hoai_plain). An account screen that stands there by now is the owner's, whatever stood there before.
+proc hoai_no_key {outcome raw rows} {
+  global hoai_outcome hoai_screen hoai_account_raw
+  set hoai_outcome $outcome
+  set hoai_screen [hoai_plain [join $rows "\n"]]
+  lassign [hoai_shown $raw] up shown
+  if {$up ne "account" && $up ne "copy"} { return }
+  # Its heading may stand in the old chat above the question that was read: then it is a quote.
+  set read [expr {$up eq "account" ? [hoai_account_read $shown] : [hoai_confirm_read $shown]}]
+  if {![llength $read] && [lsearch -regexp $rows {^(?:This session belongs to another account$|Copy this session to )}] < 0} { return }
+  set hoai_account_raw $raw
+  set hoai_outcome "gate-refused:$up"
+  set hoai_screen ""
 }
 
 # What claude painted that no pattern took, kept for the screen words when the
@@ -1109,11 +1260,9 @@ proc hoai_saw_live {} {
   set hoai_outcome live
 }
 
-# The five seconds an account screen the plan does not answer still gets: for the rest of a frame that
-# came in pieces, or for the live footer that says it was a quote. 1 when the plan answers now, or
-# with an outcome (live, or claude gone); 0 when it stays refused.
-proc hoai_account_settle {led} {
-  global hoai_outcome hoai_answered hoai_account_raw hoai_login_email hoai_saved_account
+# Allow a split frame or a live footer below a quotation to finish painting.
+proc hoai_account_settle {} {
+  global hoai_outcome hoai_account_raw
   set until [expr {[clock seconds] + 5}]
   while {[clock seconds] < $until} {
     set new ""
@@ -1132,65 +1281,17 @@ proc hoai_account_settle {led} {
       if {$hoai_outcome ne ""} { return 1 }
       if {[hoai_shown_live $hoai_account_raw "$new$more"]} { set hoai_outcome live; return 1 }
     }
-    lassign [hoai_shown $hoai_account_raw] up rows
-    if {($up eq "account" || $up eq "copy") && [lsearch -exact $hoai_answered $up] < 0
-      && [lindex [hoai_account_plan $up $rows $hoai_login_email $led $hoai_saved_account] 0] eq "answer"} { return 1 }
   }
   return 0
 }
 
-# WHAT COPY BRINGS: 1 when its confirm screen stands (added to hoai_account_raw, for the plan), else 0,
-# with an outcome or none. Every recording goes straight to that screen. Should other words stand there
-# first, nobody else would answer it when it comes, so it is waited for, hoai_copy_wait seconds from Copy
-# on, whatever else is shown meanwhile. What stands there then is the outcome: a session, or a refusal,
-# which is held on the first launch, so the owner is told and no next launch picks Copy again. With
-# nothing new on the screen there is no outcome: the supervised wait goes on from there and names it.
-proc hoai_after_copy {} {
-  global hoai_outcome hoai_screen hoai_seen hoai_pending hoai_account_raw hoai_copy_wait
-  set new ""
-  set read ""
-  set name ""
-  set last 0
-  set until [expr {[clock seconds] + $hoai_copy_wait}]
-  set look [expr {[clock seconds] + 10}]
-  while {!$last} {
-    set got 0
-    expect {
-      -timeout 1
-      -re {.+} { set got 1; append new $expect_out(0,string) }
-      timeout {}
-      eof { set hoai_outcome "exited-during-startup"; return 0 }
-    }
-    # Looked at after a quiet second, every ten seconds while there is none, and at the end.
-    set last [expr {[clock seconds] >= $until}]
-    if {!$last && $got && [clock seconds] < $look} { continue }
-    set look [expr {[clock seconds] + 10}]
-    if {$new eq $read} { continue }
-    set read $new
-    lassign [hoai_copy_shown "$hoai_account_raw$new"] name words
-    if {$name eq "confirm"} {
-      append hoai_account_raw $new
-      return 1
-    }
-    if {$name eq "live"} { break }
-  }
-  append hoai_pending $new
-  if {$name eq "live" || $name eq "box"} {
-    append hoai_seen $words
-    set hoai_outcome live
-  } elseif {$name ne ""} {
-    set hoai_outcome "gate-refused:$name"
-    set hoai_screen [hoai_plain $words start]
-  }
-  return 0
-}
-
-# Answer the question that stands in `body`, all that was read of it: an account screen by the account rule (`lead`: what
-# was read before `body`, for its first row), every other one by the row rule (`known`: the proc that reads which one it
-# is, and with it which ones may be answered here). Every key the block ever sends is sent here: an arrow or an Enter, on
-# a screen that was READ.
+# Answer the question that stands in `body`, all that was read of it, by the row rule (`known`: the proc that reads which
+# one it is, and with it which ones may be answered here). Every key the block ever sends is sent here: a Down or an
+# Enter, on a screen that was READ twice, the same both times (hoai_read_twice). An account screen (`lead`: what was read
+# before `body`, for its first row) gets no key at all: it is named gate-refused:account or gate-refused:copy, for the
+# owner's card.
 proc hoai_answer {gate body {lead ""} {known hoai_question}} {
-  global hoai_outcome hoai_answered hoai_screen hoai_mark hoai_keyed_gate hoai_keyed_body hoai_seen hoai_login_email hoai_saved_account hoai_account_led hoai_account_raw hoai_copy_before hoai_pending
+  global hoai_outcome hoai_answered hoai_screen hoai_mark hoai_keyed_gate hoai_keyed_body hoai_seen hoai_account_raw hoai_pending
   if {$gate ne "account" && $gate ne "copy"} {
     # THE ROW RULE (above hoai_questions). A frame comes in pieces, and a quote of a question may stand above
     # the rest of it, footer and all: so nothing is judged before a quiet second, and then only what stands there.
@@ -1198,15 +1299,18 @@ proc hoai_answer {gate body {lead ""} {known hoai_question}} {
     set live [hoai_wait_quiet]
     if {$hoai_outcome ne ""} { return }
     append body [string range $hoai_seen $from end]
-    lassign [$known $body] gate state rows enter
+    set from [string length $body]
+    lassign [hoai_read_twice $known body] gate state rows enter
+    if {$hoai_outcome ne ""} { return }
     if {$gate eq ""} {
-      # A quote: a session is up under it, or a screen this rule does not know.
-      if {$live} { set hoai_outcome live } else { hoai_unnamed $body }
+      # An account screen painted over it meanwhile is the owner's. Otherwise a quote: a session is up under it, or a
+      # screen this rule does not know.
+      if {[hoai_owners $body]} { return }
+      if {$live || [hoai_is_live [string range $body $from end]]} { set hoai_outcome live } else { hoai_unnamed $body $body }
       return
     }
     if {$state ne "yes" || [lsearch -exact $hoai_answered $gate] >= 0} {
-      set hoai_outcome "[expr {$state eq "yes" ? "gate-repeated" : "gate-unreadable"}]:$gate"
-      set hoai_screen [hoai_plain [join $rows "\n"]]
+      hoai_no_key "[expr {$state eq "yes" ? "gate-repeated" : "gate-unreadable"}]:$gate" $body $rows
       return
     }
     lappend hoai_answered $gate
@@ -1218,7 +1322,9 @@ proc hoai_answer {gate body {lead ""} {known hoai_question}} {
     # read again with the marker on it, through a quiet second. Only a marker painted on the first option again, with
     # the question whole around it, takes another Down, four in all: Claude Code had set the screen up anew. A Down that
     # draws nothing is no move, and a second one would be worked off after it, a row too far. With neither in 15 s, or
-    # with anything else there, the block stops, named, with no Enter.
+    # with anything else there, the block stops, named, with no Enter. Nothing but the marker may differ from the rows
+    # the first Down went to, and each of these reads is a read twice too.
+    set first [string map [list "\u276f " ""] $hoai_keyed_body]
     set downs 0
     while {$enter eq "second" && $state ne "moved"} {
       set until 0
@@ -1230,8 +1336,7 @@ proc hoai_answer {gate body {lead ""} {known hoai_question}} {
       set state ""
       while {$state eq ""} {
         if {[clock seconds] >= $until} {
-          set hoai_outcome "gate-selection-stuck:$gate"
-          set hoai_screen [hoai_plain $hoai_keyed_body]
+          hoai_no_key "gate-selection-stuck:$gate" "$body$painted" [split $hoai_keyed_body "\n"]
           return
         }
         expect {
@@ -1243,116 +1348,69 @@ proc hoai_answer {gate body {lead ""} {known hoai_question}} {
           timeout {}
           eof { set hoai_outcome "exited-during-startup"; return }
         }
-        lassign [$known "$body$painted"] up now
+        set all "$body$painted"
+        set from [string length $all]
+        lassign [hoai_read_twice $known all] up now rows
+        if {$hoai_outcome ne ""} { return }
+        append painted [string range $all $from end]
         # The question was a quote in an old chat, and the session that shows it is up only now.
         if {$up eq "" && [hoai_is_live $painted]} { set hoai_outcome live; return }
-        if {$up eq $gate && ($now eq "moved" || ($now eq "yes" && [regexp -- $hoai_mark $painted]))} { set state $now }
+        # An account screen painted over it is the owner's: no use in waiting for the marker.
+        if {[lindex [hoai_shown $all] 0] in {account copy}} {
+          hoai_no_key "gate-unreadable:$gate" $all $rows
+          if {[string match "gate-refused:*" $hoai_outcome]} { return }
+          set hoai_outcome ""
+          set hoai_screen ""
+        }
+        if {$up eq $gate && ($now eq "moved" || ($now eq "yes" && [regexp -- $hoai_mark $painted])) &&
+            [string map [list "\u276f " ""] [join $rows "\n"]] eq $first} { set state $now }
       }
       append body $painted
     }
     send -- "\r"
     return
   }
-  if {[lsearch -exact $hoai_answered $gate] >= 0} {
-    set hoai_outcome "gate-repeated:$gate"
-    set hoai_screen [hoai_plain $body]
-    return
-  }
-  if {$gate eq "account" || $gate eq "copy"} {
-    # THE ACCOUNT RULE (above hoai_grid_reset). The whole screen is read first, through a quiet
-    # second, off all that was painted since it began, then planned; keys go only to a planned screen.
-    # ONE ARROW AT A TIME: after an arrow nothing more is sent until the marker is READ one row on,
-    # on a screen the plan still answers. An arrow Claude Code has not handled yet would otherwise
-    # be followed by a second, and the Enter after them land a row too far, on "don't ask again".
-    # A marker not read there within 15 s is a named stop, with no Enter. After Copy, the confirm
-    # screen is read here, painted over the account screen, and answered the same way.
-    if {$hoai_keyed_gate ne "account"} { set hoai_account_led ""; set hoai_account_raw "" }
-    append hoai_account_raw $hoai_pending $lead $body
-    set hoai_pending ""
-    set from [string length $hoai_seen]
-    hoai_wait_quiet
-    if {$hoai_outcome ne ""} { return }
-    set new [string range $hoai_seen $from end]
-    append hoai_account_raw $new
-    while {1} {
-      if {[hoai_shown_live $hoai_account_raw $new]} { set hoai_outcome live; return }
-      lassign [hoai_shown $hoai_account_raw] up rows
-      if {$up eq "account" || $up eq "copy"} { set gate $up }
-      if {[llength $rows]} { set body [join $rows "\n"] }
-      set plan [hoai_account_plan $gate $rows $hoai_login_email $hoai_account_led $hoai_saved_account]
-      if {[lindex $plan 0] ne "answer"} {
-        if {[hoai_account_settle $hoai_account_led]} {
-          if {$hoai_outcome ne ""} { return }
-          continue
-        }
-        set rows [lindex [hoai_shown $hoai_account_raw] 1]
-        if {[llength $rows]} { set body [join $rows "\n"] }
-        # A confirm screen the block did not lead to is no screen this rule knows.
-        set hoai_outcome [expr {[lindex $plan 0] eq "unknown" ? "gate-unrecognised" : "gate-refused:$gate"}]
-        set hoai_screen [hoai_plain $body start]
-        return
-      }
-      set want [expr {$gate eq "account" ? 2 : 0}]
-      set at [lindex $plan 1]
-      if {$gate eq "account"} { set hoai_account_led [lindex $plan 2] }
-      set hoai_keyed_gate $gate
-      set hoai_keyed_body $body
-      while {$at != $want} {
-        set next [expr {$at > $want ? $at - 1 : $at + 1}]
-        send -- [expr {$at > $want ? "\x1b\[A" : "\x1b\[B"}]
-        set until [expr {[clock seconds] + 15}]
-        while {$at != $next} {
-          if {[clock seconds] >= $until} {
-            set hoai_outcome "gate-selection-stuck:$gate"
-            set hoai_screen [hoai_plain $body]
-            return
-          }
-          expect {
-            -timeout 1
-            -re {.+} {
-              append hoai_account_raw $expect_out(0,string)
-              if {[clock seconds] < $until} { exp_continue }
-            }
-            timeout {}
-            eof { set hoai_outcome "exited-during-startup"; return }
-          }
-          lassign [hoai_shown $hoai_account_raw] up rows
-          if {$up eq "live"} { set hoai_outcome live; return }
-          if {$up ne $gate} { continue }
-          set plan [hoai_account_plan $gate $rows $hoai_login_email $hoai_account_led $hoai_saved_account]
-          if {[lindex $plan 0] eq "answer"} {
-            set at [lindex $plan 1]
-            if {$gate eq "account"} { set hoai_account_led [lindex $plan 2] }
-          }
-        }
-      }
-      send -- "\r"
-      lappend hoai_answered $gate
-      # No word that stood above this screen is the next session's ("Not logged in" in an old chat).
-      set hoai_seen ""
-      if {$gate eq "copy"} { return }
-      # Its confirm screen is planned above, as gate copy.
-      set gate copy
-      set new ""
-      set hoai_copy_before [hoai_menu_rows $hoai_account_raw 1]
-      if {![hoai_after_copy]} { return }
-    }
-  }
+  set hoai_screen ""
+  set hoai_account_raw "$hoai_pending$lead$body"
+  set hoai_pending ""
+  set from [string length $hoai_seen]
+  hoai_wait_quiet
+  if {$hoai_outcome ne ""} { return }
+  set new [string range $hoai_seen $from end]
+  append hoai_account_raw $new
+  if {[hoai_shown_live $hoai_account_raw $new]} { set hoai_outcome live; return }
+  if {[hoai_account_settle]} { return }
+  set up [lindex [hoai_shown $hoai_account_raw] 0]
+  if {$up in {account copy}} { set gate $up }
+  set hoai_outcome "gate-refused:$gate"
 }
 
 # A screen with a gate's footer, or one that asks for Enter: a question of the row rule by its rows, or else no screen
 # this block knows, which is named and gets nothing.
 proc hoai_asked {body} {
+  global hoai_pending
   upvar #0 expect_out out
-  set raw $out(buffer)
+  set raw "$hoai_pending$out(buffer)"
   lassign [hoai_question $raw] name state
-  if {$name ne "" && $state ne "wait"} { hoai_answer $name $raw } else { hoai_unnamed $body }
+  if {$name ne "" && $state ne "wait"} { hoai_answer $name $raw } else { hoai_unnamed $body $raw }
+}
+# Whether an account screen is what stands in `raw`, all that was read: then it gets the account branch of hoai_answer,
+# which sends no key and names it for the owner's card.
+proc hoai_owners {raw} {
+  global hoai_pending
+  set up [lindex [hoai_shown $raw] 0]
+  if {$up ne "account" && $up ne "copy"} { return 0 }
+  set hoai_pending ""
+  hoai_answer $up $raw
+  return 1
 }
 # A screen that no rule recognises. Before calling it a gate,
 # give a live marker five seconds to follow: a real gate never goes live by
 # itself, while a busy first frame can carry the footer words a read ahead of
 # its own live marker. Killing a healthy session is the worse mistake.
-proc hoai_unnamed {body} {
+# `raw` is all that was read: with what came in those five seconds it may be an
+# account screen that was painted in pieces, which is the owner's (hoai_owners).
+proc hoai_unnamed {body raw} {
   global hoai_outcome hoai_screen hoai_gap
   set screen [hoai_plain $body]
   expect {
@@ -1363,23 +1421,18 @@ proc hoai_unnamed {body} {
     timeout {}
     eof { set hoai_outcome "exited-during-startup"; return }
   }
+  expect {
+    -timeout 0
+    -re {.+} { append raw $expect_out(0,string) }
+    timeout {}
+    eof { set hoai_outcome "exited-during-startup"; return }
+  }
+  if {[hoai_owners $raw]} { return }
   set hoai_outcome "gate-unrecognised"
   set hoai_screen $screen
 }
 
-# A screen the block recognises and REFUSES to answer. The account screen and its confirm screen,
-# when the account rule does not hold (hoai_account_plan: the screen names another login than the
-# one this computer uses now for the agent, no login is known, it says "your current account" on a folder HOAI did not
-# choose, or its words are not the known ones): named with its words (outcome gate-refused:account or gate-refused:copy), and the
-# supervisor stops on it at once, since a relaunch on the same session shows it again. Until the
-# owner decided otherwise, the account screen was never answered at all: no paint of it
-# had been recorded, and it names logins, not owners. The rule now answers the words it knows only,
-# and only for the account this agent runs on now (THE ACCOUNT RULE). Recognised by its own words with or
-# without the footer, after the same five seconds a live marker gets to show it was a quoted
-# transcript instead (hoai_account_settle: by the screen as it shows, never by a word above its
-# heading). What stands there after Copy is named in hoai_after_copy.
-#
-# THE SAME REFUSAL for first run setup (gatefix3): "Choose the text style ..." (the
+# Refuse first run setup (gatefix3): "Choose the text style ..." (the
 # theme picker, gate theme) and "Select login method:" (gate login), recorded on
 # real 2.1.346 with a config that never finished setup. Neither has a footer, so
 # the block used to time out on them and the supervisor sat there for good. They
@@ -1409,12 +1462,6 @@ proc hoai_refuse {gate body} {
 # hoai_why. A launch that painted words but no start up screen keeps
 # no-live-marker: nothing says it is a gate, and killing a healthy session is the
 # worse mistake (a Claude Code that rewords its live footer is such a session).
-# One launch is not let go like that: Copy went out on the account screen, drew
-# nothing for as long as hoai_after_copy waits, and words come now. Its confirm
-# screen may still be on its way and nobody else would answer it, so the wait is
-# for it too, and what stands there at the end is named as hoai_after_copy names it. Words that were
-# refused there may still give way to a session in this wait, and it is kept.
-#
 # After a key (gatefix2, narrowed in gatefix3): a key went to a gate and claude
 # painted NOTHING with words after it, so it ignored the key, and that gate is
 # the last screen known to be up. It gets the wait, then it is gate-unreadable:
@@ -1447,9 +1494,7 @@ proc hoai_watch_unanswered {seconds} {
   # Words, no live footer, no start up screen and no key left on a gate: nothing
   # says a gate is there. Go on at once, as before (a lane in dontAsk mode never
   # paints the bypass footer; a reworded live footer is a live session).
-  # The account screens are read off the screen instead: rows of one repainted are words too.
-  # After Copy there is a screen still to come, so nothing is let go here.
-  if {$hoai_outcome eq "no-live-marker" && $hoai_keyed_gate ne "account" && !$blank && ![hoai_still_asked ""] && [hoai_prompt_name $hoai_pending] eq ""} { return }
+  if {$hoai_outcome eq "no-live-marker" && !$blank && [hoai_prompt_name $hoai_pending] eq ""} { return }
   set seen ""
   set until [expr {[clock seconds] + $seconds}]
   while {[clock seconds] < $until} {
@@ -1468,54 +1513,35 @@ proc hoai_watch_unanswered {seconds} {
       if {$hoai_outcome eq "exited-during-startup"} { return }
       if {[hoai_shown_live "$hoai_account_raw$hoai_pending$seen" $seen]} { set hoai_outcome live; return }
     }
-    # The account screen painted after the block's own wait (a slow resume after a reboot) gets
-    # the account rule at once, as the main loop would have given it: answered when it holds,
-    # and then the wait goes on for the live session; else named and held, as there.
-    if {$hoai_why ne "no-live-marker"} { continue }
+    # A slow resume gets exactly the same refusal as an immediate start.
     set up [lindex [hoai_shown "$hoai_account_raw$hoai_pending$seen"] 0]
-    if {($up eq "account" || $up eq "copy") && [lsearch -exact $hoai_answered $up] < 0} {
+    if {$hoai_why ne "no-live-marker"} {
+      if {$up in {account copy}} { set hoai_why "gate-refused:$up"; set hoai_screen "" }
+      continue
+    }
+    if {$up in {account copy}} {
       set hoai_outcome ""
       hoai_answer $up $seen
       if {$hoai_outcome eq "live" || $hoai_outcome eq "exited-during-startup"} { return }
-      if {$hoai_outcome ne ""} {
-        set gate unknown
-        regexp {^gate-[a-z-]+:(.+)$} $hoai_outcome -> gate
-        set hoai_why $hoai_outcome
-        set hoai_outcome "gate-unreadable:$gate"
-        return
-      }
-      set hoai_outcome "no-live-marker"
-      set seen ""
-      set keyed 1
-      set until [expr {[clock seconds] + $seconds}]
+      set hoai_why $hoai_outcome
+      set hoai_outcome "gate-unreadable:$up"
+      return
     }
   }
   set all "$hoai_pending$seen"
-  set name ""
-  if {[hoai_copy_out]} {
-    lassign [hoai_copy_shown "$hoai_account_raw$all"] name words
-    if {$name eq "live" || $name eq "box"} { set hoai_outcome live; return }
-    if {$name eq "confirm"} { set name copy }
-  }
   if {$hoai_why ne "no-live-marker"} {
     # A gate the block named: it stayed up for the wait.
     set gate unknown
     regexp {^gate-[a-z-]+:(.+)$} $hoai_why -> gate
     set hoai_outcome "gate-unreadable:$gate"
-    if {$hoai_screen eq ""} { set hoai_screen [hoai_plain $all] }
+    if {$gate ni {account copy} && $hoai_screen eq ""} { set hoai_screen [hoai_plain $all] }
     return
   }
-  if {($keyed && ![hoai_has_words $all]) || ([hoai_copy_out] ? $name eq "" : [hoai_still_asked $seen])} {
+  if {$keyed && ![hoai_has_words $all]} {
     # The key drew nothing, before or during the wait: the gate it went to is still up.
     set hoai_why "key-ignored:$hoai_keyed_gate"
     set hoai_outcome "gate-unreadable:$hoai_keyed_gate"
     set hoai_screen [hoai_plain $hoai_keyed_body]
-    return
-  }
-  if {$name ne ""} {
-    set hoai_why "gate-refused:$name"
-    set hoai_outcome "gate-unreadable:$name"
-    set hoai_screen [hoai_plain $words start]
     return
   }
   set gate [hoai_prompt_name $all]
@@ -1524,8 +1550,13 @@ proc hoai_watch_unanswered {seconds} {
   lassign [hoai_question $all] asked state
   if {$asked ne "" && $state ne "wait"} { set gate $asked }
   set hoai_outcome "gate-unreadable:$gate"
+  if {$gate in {account copy}} {
+    set hoai_screen ""
+    set hoai_why "gate-refused:$gate"
+    return
+  }
   set hoai_screen [hoai_plain $all]
-  if {[lsearch -exact {account login theme} $gate] >= 0} {
+  if {[lsearch -exact {login theme} $gate] >= 0} {
     set hoai_why "gate-refused:$gate"
     # Named from its own heading on: what claude painted before it (the banner) is not the screen.
     global hoai_${gate}_words
@@ -1551,9 +1582,7 @@ while {$hoai_outcome eq ""} {
     -re "(.*${hoai_press}.*)"                         { hoai_asked $expect_out(1,string) }
     eof {
       set hoai_outcome "exited-during-startup"
-      # What claude printed before it went (an `error: unknown option` from a CLI too old
-      # for the launch flag used to vanish with the pane, board row 84296679): the last
-      # words of its output, in the status line and in hoai.err.
+      # Standalone reader only. A supervised exit reports the exit code.
       catch { set hoai_screen [hoai_plain $expect_out(buffer)] }
     }
     timeout {
@@ -1564,9 +1593,7 @@ while {$hoai_outcome eq ""} {
       if {!$starting} { set hoai_outcome "no-live-marker" }
     }
   }
-  # Copy is out and brought nothing new (hoai_after_copy). Its confirm screen may still come, and the
-  # patterns above would judge words on their way to it: the supervised wait reads the screen instead.
-  if {$hoai_outcome eq "" && [hoai_copy_out]} { set hoai_outcome "no-live-marker" }
+
 }
 
 # A live TUI whose footer says "Not logged in" is up but cannot work. Naming that

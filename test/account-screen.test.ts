@@ -2,35 +2,50 @@
  * lib/account-screen.mjs: the pure rules for Claude Code's "This session belongs to another account"
  * screen and the screen after it, read as rows (a Windows console, a tmux pane).
  *
- * The rule, the same on every computer: move to "Copy to <login> and continue", then to "Continue",
+ * Only after a verified owner tap, move to "Copy to <login> and continue", then to "Continue",
  * one arrow at a time, and Enter only with the marker on that row; only when the login on the screen
  * is the one this computer's Claude uses now for the agent. Anything else is refused and named.
  *
  * Run: npx tsx --test test/account-screen.test.ts
  */
-import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { planAccountScreen, screenWords, sessionUp } from '../lib/account-screen.mjs'
-import { CHAT, LOGIN_B, LOGIN_C, RECORDED_LOGIN, accountOptions, accountScreen, confirmScreen, recordedLooks, windowsScreen } from './helpers/account-screens'
-import { expectBin, tclshBin } from './helpers/gate-expect'
-import { scratchDir } from './helpers/scratch-dirs'
+import { accountScreenInfo, planAccountScreen, sessionUp } from '../lib/account-screen.mjs'
+import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, RECORDED_LOGIN, accountOptions, accountScreen, confirmScreen, recordedLooks, windowsScreen } from './helpers/account-screens'
 
-const plan = (text: string, led = false, login: string | null = LOGIN_B): any => planAccountScreen(text, { login, led })
+const plan = (text: string, login: string | null = LOGIN_B): any => planAccountScreen(text, { login, ownerApproved: true })
 /** What the plan does, in one word: a key, or refuse:<gate>:<why>, or none:<why>. */
 const said = (p: any) => (p.act === 'press' ? p.key : p.act === 'refuse' ? `refuse:${p.gate}:${p.why}` : `none:${p.why}`)
+
+test('read-only diagnosis extracts the recorded logins and never attributes a hidden source to a confirmation', () => {
+  const [menu, , , copy] = recordedLooks()
+  assert.deepEqual(accountScreenInfo(menu), { from: 'owner-a@one.test', to: RECORDED_LOGIN })
+  assert.deepEqual(accountScreenInfo(copy), { from: null, to: RECORDED_LOGIN })
+  assert.equal(accountScreenInfo(`${menu}\n[hoai] restarting`), null)
+  assert.equal(accountScreenInfo(`${copy}\n${CHAT}`), null)
+})
+
+test('a compact menu or history warning is enough to report a stop, never enough to choose a row', () => {
+  const menu = `This session belongs to another account\nStarted as    ${LOGIN_A}\nLogged in as  ${LOGIN_B}\n> Exit Claude Code / Change login / Copy to ${LOGIN_B} and continue`
+  const copy = `Copy this session to ${LOGIN_B}? Continuing this conversation in a new account shares its history ... Continue / Go Back`
+  assert.deepEqual(accountScreenInfo(menu), { from: LOGIN_A, to: LOGIN_B })
+  assert.deepEqual(accountScreenInfo(copy), { from: null, to: LOGIN_B })
+  for (const pane of [menu, copy]) {
+    assert.equal(accountScreenInfo(`${pane}\n${CHAT}`), null)
+    assert.notEqual(planAccountScreen(pane, { login: LOGIN_B, ownerApproved: true }).act, 'press')
+  }
+})
 
 test('the recorded session, byte for byte: down, down, Enter on Copy, up, Enter on Continue', () => {
   const looks = recordedLooks()
   assert.equal(looks.length, 5)
   assert.match(looks[0]!, /❯ Exit Claude Code\n/)
   assert.match(looks[3]!, /Copy this session to owner-b-long@example\.com\?[^]*\n    Continue\n  ❯ Go Back\n[^]*enter to confirm · esc to cancel/)
-  assert.deepEqual(looks.map((look, i) => said(plan(look, i > 2, RECORDED_LOGIN))), ['down', 'down', 'enter', 'up', 'enter'])
-  assert.deepEqual(looks.map((look, i) => plan(look, i > 2, RECORDED_LOGIN).gate), ['account', 'account', 'account', 'copy', 'copy'])
-  for (const [i, look] of looks.entries()) assert.equal(plan(look, i > 2, LOGIN_B).act, 'refuse', `look ${i} with another login`)
+  assert.deepEqual(looks.map((look, i) => said(plan(look, RECORDED_LOGIN))), ['down', 'down', 'enter', 'up', 'enter'])
+  assert.deepEqual(looks.map((look, i) => plan(look, RECORDED_LOGIN).gate), ['account', 'account', 'account', 'copy', 'copy'])
+  for (const [i, look] of looks.entries()) assert.equal(plan(look, LOGIN_B).act, 'refuse', `look ${i} with another login`)
 })
 
 test('the screens the other tests move a marker on are the recorded rows', () => {
@@ -53,46 +68,46 @@ test('the arrow goes toward Copy from every row, and Enter is planned only with 
 })
 
 test('the screen after Copy: the arrow goes toward Continue, and Enter is planned only with the marker on it', () => {
-  assert.deepEqual([1, 0].map((at) => said(plan(confirmScreen({ at }), true))), ['up', 'enter'])
-  assert.equal(said(plan(confirmScreen({ options: ['Go back', 'Continue'], at: 0 }), true)), 'down')
-  assert.equal(said(plan(confirmScreen({ mark: '', at: 0 }), true)), 'enter', 'with no question mark after the login it is the same heading')
+  assert.deepEqual([1, 0].map((at) => said(plan(confirmScreen({ at })))), ['up', 'enter'])
+  assert.equal(said(plan(confirmScreen({ options: ['Go back', 'Continue'], at: 0 }))), 'refuse:copy:incomplete_menu')
+  assert.equal(said(plan(confirmScreen({ mark: '', at: 0 }))), 'refuse:copy:incomplete_menu')
 })
 
-test('the screen after Copy is answered only when the last Enter was on Copy: met on its own it is refused', () => {
-  assert.equal(said(plan(confirmScreen({ at: 0 }), false)), 'refuse:copy:not_led')
+test('the screen after Copy requires the owner even when Continue is selected', () => {
+  assert.equal(said(planAccountScreen(confirmScreen({ at: 0 }), { login: LOGIN_B })), 'refuse:copy:owner_required')
 })
 
 test('another login on the screen is refused: the one it is logged in as, and the one Copy names', () => {
   assert.equal(said(plan(accountScreen({ now: LOGIN_C, at: 2 }))), 'refuse:account:other_login')
   assert.equal(said(plan(accountScreen({ now: LOGIN_B, copyTo: LOGIN_C, at: 2 }))), 'refuse:account:no_copy_row')
-  assert.equal(said(plan(confirmScreen({ to: LOGIN_C, at: 0 }), true)), 'refuse:copy:other_login')
+  assert.equal(said(plan(confirmScreen({ to: LOGIN_C, at: 0 }))), 'refuse:copy:other_login')
 })
 
 test('a login that only starts like the wanted one is another login', () => {
   const short = 'owner-b@example.co'
-  assert.equal(said(plan(accountScreen({ at: 2 }), false, short)), 'refuse:account:other_login')
-  assert.equal(said(plan(confirmScreen({ at: 0 }), true, short)), 'refuse:copy:other_login')
-  assert.equal(said(plan(confirmScreen({ to: `${short}.uk`, at: 0 }), true, short)), 'refuse:copy:other_login')
+  assert.equal(said(plan(accountScreen({ at: 2 }), short)), 'refuse:account:other_login')
+  assert.equal(said(plan(confirmScreen({ at: 0 }), short)), 'refuse:copy:other_login')
+  assert.equal(said(plan(confirmScreen({ to: `${short}.uk`, at: 0 }), short)), 'refuse:copy:other_login')
 })
 
 test('no login known for this agent, or not one plain address: refused, whatever the screen says', () => {
   for (const login of [null, '', 'owner-b', 'owner b@example.com', 'owner-b@example.com\n']) {
-    assert.equal(said(plan(accountScreen({ at: 2 }), false, login)), 'refuse:account:login_unknown', JSON.stringify(login))
-    assert.equal(said(plan(confirmScreen({ at: 0 }), true, login)), 'refuse:copy:login_unknown', JSON.stringify(login))
+    assert.equal(said(plan(accountScreen({ at: 2 }), login)), 'refuse:account:login_unknown', JSON.stringify(login))
+    assert.equal(said(plan(confirmScreen({ at: 0 }), login)), 'refuse:copy:login_unknown', JSON.stringify(login))
   }
 })
 
-test('numbered rows and a row this rule has not seen change nothing: the wanted row is found by its own words', () => {
+test('numbered rows are known, an extra option disables every key', () => {
   assert.equal(said(plan(accountScreen({ numbered: true, at: 2 }))), 'enter')
   assert.equal(said(plan(accountScreen({ numbered: true, at: 0 }))), 'down')
   const extra = accountOptions()
   extra.splice(1, 0, 'Something new in a later version')
-  assert.deepEqual([0, 1, 2, 3, 4].map((at) => said(plan(accountScreen({ options: extra, at })))), ['down', 'down', 'down', 'enter', 'up'])
+  assert.deepEqual([0, 1, 2, 3, 4].map((at) => said(plan(accountScreen({ options: extra, at })))), Array(5).fill('refuse:account:incomplete_menu'))
 })
 
 test('a console with no glyph for the marker shows ">" at the start of the row, and it is read as the marker', () => {
   assert.deepEqual([0, 2].map((at) => said(plan(accountScreen({ marker: '>', at })))), ['down', 'enter'])
-  assert.equal(said(plan(confirmScreen({ marker: '>', at: 0 }), true)), 'enter')
+  assert.equal(said(plan(confirmScreen({ marker: '>', at: 0 }))), 'enter')
 })
 
 test('a Windows console: ">" is the marker, and the same ">" on the chat and the message box above the menu is not counted', () => {
@@ -100,22 +115,22 @@ test('a Windows console: ">" is the marker, and the same ">" on the chat and the
     const looks = recordedLooks().map((look) => windowsScreen(look, glyph))
     assert.doesNotMatch(looks[0]!, /❯/)
     assert.match(looks[0]!, /^> an older message\n\n> \n/)
-    assert.deepEqual(looks.map((look, i) => said(plan(look, i > 2, RECORDED_LOGIN))), ['down', 'down', 'enter', 'up', 'enter'], JSON.stringify(glyph))
+    assert.deepEqual(looks.map((look, i) => said(plan(look, RECORDED_LOGIN))), ['down', 'down', 'enter', 'up', 'enter'], JSON.stringify(glyph))
   }
   assert.equal(said(plan(windowsScreen(accountScreen({ at: -1 })))), 'refuse:account:no_marker')
   assert.equal(said(plan(`${windowsScreen(accountScreen({ at: 2 }))}\n\n> `)), 'none:quoted', 'a message box under the menu: the menu is a quote')
 })
 
-test('a frame around the screen, CRLF rows and a missing footer are the same screen', () => {
+test('a complete framed menu with CRLF is readable, a missing footer is refused', () => {
   const framed = ['╭───────╮', ...accountScreen({ at: 2 }).split('\n').map((row) => `│${row.padEnd(70)}│`), '╰───────╯'].join('\r\n')
   assert.equal(said(plan(framed)), 'enter')
-  assert.equal(said(plan(accountScreen({ at: 2, footer: null }))), 'enter')
+  assert.equal(said(plan(accountScreen({ at: 2, footer: null }))), 'refuse:account:incomplete_menu')
 })
 
 test('a marker that cannot be read is refused: none on the screen, or two', () => {
   assert.equal(said(plan(accountScreen({ at: -1 }))), 'refuse:account:no_marker')
   assert.equal(said(plan(accountScreen({ at: 2 }).replace('    Exit', '  ❯ Exit'))), 'refuse:account:two_markers')
-  assert.equal(said(plan(confirmScreen({ at: -1 }), true)), 'refuse:copy:no_marker')
+  assert.equal(said(plan(confirmScreen({ at: -1 }))), 'refuse:copy:no_marker')
   // A marker on a row above the options is not the selection.
   assert.equal(said(plan(accountScreen({ at: -1 }).replace('  Started as', '❯ Started as'))), 'refuse:account:marker_elsewhere')
 })
@@ -123,8 +138,8 @@ test('a marker that cannot be read is refused: none on the screen, or two', () =
 test('the wanted row must be there exactly once', () => {
   const twice = [...accountOptions(), accountOptions()[2]!]
   assert.equal(said(plan(accountScreen({ options: twice, at: 2 }))), 'refuse:account:two_copy_rows')
-  assert.equal(said(plan(confirmScreen({ options: ['Continue', 'Continue'], at: 0 }), true)), 'refuse:copy:two_continue_rows')
-  assert.equal(said(plan(confirmScreen({ options: ["Continue, and don't ask again", 'Go back'], at: 0 }), true)), 'refuse:copy:no_continue_row')
+  assert.equal(said(plan(confirmScreen({ options: ['Continue', 'Continue'], at: 0 }))), 'refuse:copy:two_continue_rows')
+  assert.equal(said(plan(confirmScreen({ options: ["Continue, and don't ask again", 'Go back'], at: 0 }))), 'refuse:copy:no_continue_row')
 })
 
 test('the login row must be there exactly once, under the heading', () => {
@@ -140,7 +155,7 @@ const RESTART = '[hoai] restart requested by the daemon; restarting claude to pi
 test('a dead frame is never answered: the last frame of a claude with a line of hoai under it plans no key', () => {
   assert.equal(said(plan(`${accountScreen({ at: 2 })}\n${RESTART}`)), 'refuse:account:hoai_line')
   assert.equal(said(plan(`${accountScreen({ at: 1 })}\n\n${RESTART}`)), 'refuse:account:hoai_line')
-  assert.equal(said(plan(`${confirmScreen({ at: 0 })}\n${RESTART}`, true)), 'refuse:copy:hoai_line')
+  assert.equal(said(plan(`${confirmScreen({ at: 0 })}\n${RESTART}`)), 'refuse:copy:hoai_line')
   assert.equal(said(plan(windowsScreen(`${accountScreen({ at: 2 })}\n${RESTART}`))), 'refuse:account:hoai_line')
   // a frame claude did not finish: no footer, and hoai's line under the rows
   assert.equal(said(plan(`${accountScreen({ at: 2, footer: null })}\n${RESTART}`)), 'refuse:account:hoai_line')
@@ -148,22 +163,24 @@ test('a dead frame is never answered: the last frame of a claude with a line of 
 
 test('any row under the footer is another screen, as in the gate: the menu above it may not be the one that takes the key', () => {
   assert.equal(said(plan(accountScreen({ at: 2, below: ['', '  something else'] }))), 'refuse:account:below_footer')
-  assert.equal(said(plan(confirmScreen({ at: 0, below: ['  Copying...'] }), true)), 'refuse:copy:below_footer')
+  assert.equal(said(plan(confirmScreen({ at: 0, below: ['  Copying...'] }))), 'refuse:copy:below_footer')
   // empty rows under it are no rows
   assert.equal(said(plan(accountScreen({ at: 2, below: ['', '   ', ''] }))), 'enter')
 })
 
-test('a row the Windows console did not hand over (U+FFFD alone) is a row nobody read: from the heading down it gets no key, and the words say so', () => {
+test('a row the Windows console did not hand over (U+FFFD alone) is a row nobody read: from the heading down it gets no key, and the verdict says so', () => {
   const rows = accountScreen({ at: 2 }).split('\n')
   const heading = rows.map((row) => row.includes('belongs to another account')).lastIndexOf(true)
   const withUnread = (screen: string[], at: number) => [...screen.slice(0, at), '\ufffd', ...screen.slice(at)].join('\n')
   for (let at = heading + 1; at <= rows.length; at++) assert.equal(said(plan(withUnread(rows, at))), 'refuse:account:row_unread', `before row ${at}`)
   const confirm = confirmScreen({ at: 0 }).split('\n')
-  for (let at = confirm.map((row) => row.includes('Copy this session to ')).lastIndexOf(true) + 1; at <= confirm.length; at++) assert.equal(said(plan(withUnread(confirm, at), true)), 'refuse:copy:row_unread', `after Copy, before row ${at}`)
-  assert.match(plan(withUnread(rows, heading + 1)).words, /^This session belongs to another account \[a row that could not be read\] Started as <login> /)
-  // Above the heading it is the chat's, and a sign in a row that was read is no such row (the arrow between two logins, say).
-  assert.equal(said(plan(withUnread(rows, heading))), 'enter')
-  assert.equal(said(plan(accountScreen({ at: 2 }).replaceAll('\u2192', '\ufffd'))), 'enter')
+  for (let at = confirm.map((row) => row.includes('Copy this session to ')).lastIndexOf(true) + 1; at <= confirm.length; at++) assert.equal(said(plan(withUnread(confirm, at))), 'refuse:copy:row_unread', `after Copy, before row ${at}`)
+  // The verdict names the reason and carries no word of the screen.
+  assert.deepEqual(plan(withUnread(rows, heading + 1)), { act: 'refuse', gate: 'account', why: 'row_unread' })
+  // Above the heading it is none of the menu's, but a key needs the whole pane known: no key there either.
+  assert.equal(said(plan(withUnread(rows, heading))), 'refuse:account:incomplete_menu')
+  // A sign in a row that was read is no such row (the arrow between two logins and the dot, as a console may hand them over).
+  assert.equal(said(plan(windowsScreen(accountScreen({ at: 2 }), '\ufffd'))), 'enter')
 })
 
 test('a marker in the middle of a row counts too: a second one anywhere is two markers, and no key', () => {
@@ -173,12 +190,15 @@ test('a marker in the middle of a row counts too: a second one anywhere is two m
 
 /**
  * After Continue a copy counts as done only once the session is seen to come up, as the gate does
- * (lib/gate-block.tcl hoai_copy_shown): the live footer row, or a message box (a drawn line, the
+ * after approval: the live footer row, or a message box (a drawn line, the
  * marker's row, a drawn line). A screen that only went away says nothing.
  */
 test('the session is up by its live footer row or its message box, and by nothing else', () => {
   const line = '\u2500'.repeat(40)
   assert.equal(sessionUp(CHAT), true)
+  assert.equal(sessionUp(`${CHAT}\nCopy this session to your current account?`), false)
+  assert.equal(sessionUp(`bypass permissions on\nThis session belongs to another account`), false)
+  assert.equal(sessionUp(`${accountScreen()}\n${CHAT}`), true)
   assert.equal(sessionUp(windowsScreen(CHAT)), true, 'the Windows marker in the box')
   assert.equal(sessionUp(`  \u25cf Done.\n\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)`), true)
   assert.equal(sessionUp(['', line, '\u276f a half typed message', line, '  ? for shortcuts'].join('\n')), true)
@@ -220,10 +240,10 @@ test('"so nothing was sent" is named, and no key is planned: the screen opens on
   assert.equal(said(plan(held)), 'none:nothing_sent')
 })
 
-test('an older account screen above the one that is up does not count: the last heading is read', () => {
-  assert.equal(said(plan(accountScreen({ at: 0, above: accountScreen({ at: 2, footer: null }).split('\n') }))), 'down')
-  assert.equal(said(plan(`${accountScreen({ at: 2 })}\n${confirmScreen({ at: 0 })}`, true)), 'enter')
-  assert.equal(plan(`${accountScreen({ at: 2 })}\n${confirmScreen({ at: 0 })}`, true).gate, 'copy', 'the screen after Copy painted under the first one')
+test('two overlapping menus cannot authorize a key, even when the last heading is readable', () => {
+  assert.equal(said(plan(accountScreen({ at: 0, above: accountScreen({ at: 2, footer: null }).split('\n') }))), 'refuse:account:incomplete_menu')
+  assert.equal(said(plan(`${accountScreen({ at: 2 })}\n${confirmScreen({ at: 0 })}`)), 'refuse:copy:incomplete_menu')
+  assert.equal(plan(`${accountScreen({ at: 2 })}\n${confirmScreen({ at: 0 })}`).gate, 'copy', 'the screen after Copy painted under the first one')
 })
 
 test('over every marker position on every screen, Enter is planned only on a row that reads exactly the wanted option', () => {
@@ -232,11 +252,13 @@ test('over every marker position on every screen, Enter is planned only on a row
   for (const numbered of [false, true]) {
     for (const marker of ['❯', '>']) {
       for (let at = -1; at < extra.length; at++) {
-        const account = plan(accountScreen({ options: extra, at, numbered, marker }))
+        assert.notEqual(plan(accountScreen({ options: extra, at, numbered, marker })).act, 'press')
+        const account = plan(accountScreen({ at, numbered, marker }))
         assert.equal(account.key === 'enter', at === 2, `account ${at}`)
         const options = ['Go back', "Continue, and don't ask again", 'Exit Claude Code', 'Change login', 'Continue']
-        const confirm = plan(confirmScreen({ options, at: Math.min(at, 4), numbered, marker }), true)
-        assert.equal(confirm.key === 'enter', Math.min(at, 4) === 4, `confirm ${at}`)
+        assert.notEqual(plan(confirmScreen({ options, at: Math.min(at, 4), numbered, marker })).act, 'press')
+        const confirm = plan(confirmScreen({ at, numbered, marker }))
+        assert.equal(confirm.key === 'enter', at === 0, `confirm ${at}`)
         for (const p of [account, confirm]) assert.ok(p.act !== 'press' || ['up', 'down', 'enter'].includes(p.key), 'never another key')
         enters += Number(account.key === 'enter') + Number(confirm.key === 'enter')
       }
@@ -250,95 +272,135 @@ test('"your current account" in place of a login (an agent with its own config f
   assert.equal(said3, 'refuse:account:other_login')
 })
 
-test('the words of a refused screen name no login and stay on one line', () => {
-  const words = screenWords(accountScreen({ now: LOGIN_C }))
-  assert.match(words, /^This session belongs to another account Started as <login> Logged in as <login> Exit Claude Code /)
-  assert.doesNotMatch(words, /@|\n|"/)
-  assert.equal(screenWords(CHAT), '')
-  assert.ok(screenWords(accountScreen({ options: Array.from({ length: 90 }, (_, i) => `row ${i}`) })).length <= 400)
-  assert.equal(plan(accountScreen({ now: LOGIN_C })).words, words, 'the refusal carries them')
-})
-
-/**
- * The start up gate on macOS and Linux has the same rule in Tcl (lib/gate-block.tcl, hoai_account_plan
- * {gate rows login led saved}): Windows has no expect, so this file is its reader there. Both are asked
- * about the same screens here, under expect or a plain tclsh (Git for Windows has one), and must plan the
- * same key. Where they differ, the list says so, both ways.
- */
-const CURRENT = 'your current account'
-test('the gate in Tcl and this reader agree: every screen the gate answers gets the same key here, and what only one of them answers is listed', async (t) => {
-  const bin = expectBin ?? tclshBin
-  if (!bin) return t.skip('no expect and no tclsh here')
-  const looks = recordedLooks()
-  const current = accountScreen({ now: CURRENT, options: accountOptions(CURRENT).slice(0, 3), at: 2 })
-  const cases: Array<{ name: string; text: string; led?: boolean; login?: string; saved?: boolean; chose?: string }> = [
-    ...looks.map((text, i) => ({ name: `recorded ${i}`, text, led: i > 2, login: RECORDED_LOGIN })),
-    ...looks.map((text, i) => ({ name: `recorded ${i}, another login`, text, led: i > 2 })),
-    ...[-1, 0, 1, 2, 3].map((at) => ({ name: `account, marker ${at}`, text: accountScreen({ at }) })),
-    ...[-1, 0, 1].map((at) => ({ name: `confirm, marker ${at}`, text: confirmScreen({ at }), led: true })),
-    { name: 'confirm, nobody led to it', text: confirmScreen({ at: 0 }) },
-    { name: 'logged in as another', text: accountScreen({ now: LOGIN_C, at: 2 }) },
-    { name: 'copy to another', text: accountScreen({ copyTo: LOGIN_C, at: 2 }) },
-    { name: 'confirm for another', text: confirmScreen({ to: LOGIN_C, at: 0 }), led: true },
-    { name: 'two markers', text: accountScreen({ at: 2 }).replace('    Exit', '  ❯ Exit') },
-    { name: 'no login row', text: accountScreen({ at: 2 }).replace('Logged in as', 'Using') },
-    { name: 'copy twice', text: accountScreen({ options: [...accountOptions(), accountOptions()[2]!], at: 2 }) },
-    { name: 'quoted in a chat', text: `${accountScreen({ at: 2 })}\n\n❯ ` },
-    { name: 'a footer that says cancel', text: accountScreen({ at: 2, footer: 'Enter to confirm · Esc to cancel' }) },
-    { name: 'no footer', text: accountScreen({ at: 2, footer: null }) },
-    { name: 'numbered', text: accountScreen({ at: 2, numbered: true }) },
-    { name: 'a row more', text: accountScreen({ at: 2, options: ['Exit Claude Code', 'New', ...accountOptions().slice(1)] }) },
-    { name: 'the Windows marker', text: windowsScreen(accountScreen({ at: 2 })) },
-    // main's second form: answered there for a saved account HOAI chose, never here (REPORT: no login to compare)
-    { name: 'your current account, saved', text: current, saved: true },
-    { name: 'your current account, not saved', text: current },
-    { name: 'its confirm, saved', text: confirmScreen({ to: CURRENT, at: 0 }), led: true, saved: true, chose: CURRENT },
-    // the last frame of a claude that hoai is starting again: one row more is another screen
-    { name: 'a dead frame', text: `${accountScreen({ at: 2 })}\n[hoai] restart requested by the daemon; restarting claude to pick up the update...` },
-  ]
-  const block = readFileSync(new URL('../lib/gate-block.tcl', import.meta.url), 'utf8')
-  const planAt = block.indexOf('proc hoai_account_plan')
-  const dir = scratchDir('hoai-account-parity-')
-  const tcl = [...(expectBin ? ['log_user 0'] : []), block.slice(block.indexOf('set hoai_gap '), block.indexOf('\n}\n', planAt) + 3), `set out [open {${join(dir, 'out.txt')}} w]`]
-  cases.forEach(({ text, led = false, login = LOGIN_B, saved = false, chose = login }, i) => {
-    writeFileSync(join(dir, `${i}.txt`), `\x1b[H${text.replace(/\n/g, '\r\n')}`)
-    tcl.push(`set f [open {${join(dir, `${i}.txt`)}}]`, 'fconfigure $f -encoding utf-8 -translation lf', 'lassign [hoai_shown [read $f]] gate rows', 'close $f')
-    // `led`: the account the gate chose on the account screen, "" when it led to no confirm screen
-    tcl.push(`puts $out "$gate [expr {$gate in {account copy} ? [hoai_account_plan $gate $rows {${login}} {${led ? chose : ''}} ${saved ? 1 : 0}] : {none}}]"`)
-  })
-  writeFileSync(join(dir, 'ask.tcl'), [...tcl, 'close $out'].join('\n'))
-  const ran = spawnSync(bin, expectBin ? ['-f', join(dir, 'ask.tcl')] : [join(dir, 'ask.tcl')], { encoding: 'utf8', timeout: 60_000 })
-  assert.equal(ran.status, 0, ran.stderr)
-  const gate = readFileSync(join(dir, 'out.txt'), 'utf8').split(/\r?\n/)
-  const onlyHere: string[] = []
-  const onlyThere: string[] = []
-  let same = 0
-  cases.forEach(({ name, text, led = false, login = LOGIN_B }, i) => {
-    // a Tcl list: a name with spaces comes in braces
-    const [, screen, at, account] = /^(\w*) answer (\d) \{?([^{}]+)\}?$/.exec(gate[i]!) ?? []
-    const here = plan(text, led, login)
-    if (screen === undefined) {
-      if (here.act === 'press') onlyHere.push(name)
-      return
-    }
-    if (account === CURRENT) {
-      onlyThere.push(name)
-      assert.equal(here.act, 'refuse', `${name}: this reader answers no "${CURRENT}"`)
-      return
-    }
-    assert.equal(account, login, `${name}: the gate answers for the login only`)
-    const want = screen === 'account' ? 2 : 0
-    assert.deepEqual([here.gate, here.key], [screen, Number(at) === want ? 'enter' : Number(at) < want ? 'down' : 'up'], `${name}: the gate says "${gate[i]}"`)
-    same += 1
-  })
-  assert.ok(same >= 11, `${same} screens answered by both: ${gate.join(' | ')}`)
-  // Wider on purpose: a later version's extra row, a number before a row, and the marker a Windows console shows.
-  assert.deepEqual(onlyHere, ['numbered', 'a row more', 'the Windows marker'])
-  // Stricter on purpose: the form with no login on it, saved account or not.
-  assert.deepEqual(onlyThere, ['your current account, saved', 'its confirm, saved'])
+test('a refusal carries no screen content', () => {
+  const result = plan(accountScreen({ now: LOGIN_C, below: ['private content'] }))
+  assert.deepEqual(result, { act: 'refuse', gate: 'account', why: 'below_footer' })
 })
 
 test('the rules touch nothing: no import, no clock, no file, no process', () => {
   const source = readFileSync(new URL('../lib/account-screen.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /^import |require\(|process\.|Date\.|readFile|fetch\(/m)
+})
+
+test('a matching login and a prior Enter never substitute for owner approval', () => {
+  for (const text of [accountScreen(), accountScreen({ at: 2 }), confirmScreen({ at: 0 })]) {
+    for (const led of [false, true]) {
+      const unapproved = { login: LOGIN_B, led }
+      assert.notEqual(planAccountScreen(text, unapproved).act, 'press')
+    }
+  }
+})
+
+test('wrapped and clipped account frames above or below a composer respect screen order', () => {
+  for (const frame of [
+    accountScreen().replace('to another', 'to\nanother'),
+    confirmScreen().replace('session to', 'session\nto'),
+    'This session belongs', 'Copy this session', 'Started as another',
+    recordedLooks().at(-1)!.split('\n').slice(-7).join('\n'),
+  ]) {
+    const pane = CHAT + '\n' + frame
+    assert.equal(sessionUp(pane), false)
+    assert.ok(accountScreenInfo(pane))
+    assert.notEqual(plan(pane).act, 'press')
+    assert.equal(sessionUp(frame + '\n' + CHAT), true)
+    assert.equal(accountScreenInfo(frame + '\n' + CHAT), null)
+  }
+})
+
+test('the first words or a lone marked option under an old chat keep the stop', () => {
+  for (const fragment of ['This session', 'Copy this', 'Started as', '  ❯ Continue', '> 1. Continue', ' ❯ Copy to']) {
+    const pane = CHAT + '\n' + fragment
+    assert.equal(sessionUp(pane), false, fragment)
+    assert.deepEqual(accountScreenInfo(pane), { from: null, to: null })
+    assert.notEqual(plan(pane).act, 'press')
+    assert.equal(sessionUp(fragment + '\n' + CHAT), true)
+  }
+})
+
+test('a later live footer retires a previous question even without the menu footer', () => {
+  for (const footer of [null, 'enter to confirm']) {
+    const pane = accountScreen({ at: 2, footer }) + '\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+    assert.equal(sessionUp(pane), true)
+    assert.equal(accountScreenInfo(pane), null)
+    assert.equal(plan(pane).act, 'none')
+  }
+})
+
+test('round 4 a card requires all visible rows, including every last cell of the recorded menus', async () => {
+  const { canOfferAccountCopy } = await import('../lib/account-screen.mjs')
+  for (const frame of recordedLooks()) {
+    const cells = Array.from(frame.trim())
+    assert.ok(canOfferAccountCopy(frame, RECORDED_LOGIN))
+    for (let i = 1; i < cells.length; ++i) {
+      assert.equal(canOfferAccountCopy(cells.slice(0, i).join(''), RECORDED_LOGIN), false, 'cut ' + i)
+    }
+    for (const bad of ['▔\n' + frame, 'unrecognized\n' + frame, frame + '\n▔', frame + '\n中', frame + '\n' + frame]) {
+      assert.equal(canOfferAccountCopy(bad, RECORDED_LOGIN), false)
+    }
+  }
+  for (const frame of [accountScreen(), confirmScreen()]) {
+    for (const row of frame.split('\n').filter(r => r.trim())) {
+      assert.equal(canOfferAccountCopy(frame.replace(row, 'unrecognized'), LOGIN_B), false, row)
+    }
+  }
+})
+
+test('round 4 a clipped rule or a new cell in the context disables a complete menu', () => {
+  for (const frame of recordedLooks()) {
+    assert.notEqual(plan(frame.replace('▔', ''), RECORDED_LOGIN).act, 'press')
+    assert.notEqual(plan(windowsScreen(frame).replace('older', '▔'), RECORDED_LOGIN).act, 'press')
+  }
+  assert.notEqual(plan(accountScreen().replace('▔', '')).act, 'press')
+})
+
+// -- round 6 (rvacctscreen5 K4, K7, M3, M4): the console and framed reads and the wrapped words, through the
+// pure function, so they run on every computer (test/win32-account-screen.console.test.ts runs only on Windows)
+
+/** The recorded looks with row `at` (an index into the look's rows) replaced. */
+const lookWith = (look: string, at: number, row: string) => look.split('\n').map((old, i) => (i === at ? row : old)).join('\n')
+const headingOf = (rows: string[]) => rows.findIndex((row) => /^  (?:This session belongs|Copy this session to )/.test(row))
+
+test('round 6 K4: a console read has a blank row where the menu\'s rule is drawn, right above the heading; any other row there and no key', () => {
+  for (const [n, look] of recordedLooks().entries()) {
+    const con = windowsScreen(look)
+    const rows = con.split('\n')
+    const h = headingOf(rows)
+    assert.ok(h > 0 && rows[h - 1]!.trim() === '', `look ${n}: a console draws the rule as blanks`)
+    assert.equal(plan(con, RECORDED_LOGIN).act, 'press', `look ${n}, the control`)
+    for (const row of ['  ● Done.', '> fix the build', '  ⎿  Read 3 files', '✻ Worked for 1m 12s', '  an older reply wrapped here']) {
+      assert.equal(plan(lookWith(con, h - 1, row), RECORDED_LOGIN).why, 'incomplete_menu', `look ${n}: ${row}`)
+    }
+  }
+})
+
+test('round 6 K7: a framed read is taken out of its frame only when every row between its corners is inside it', () => {
+  for (const [n, look] of recordedLooks().entries()) {
+    for (const [kind, text] of [['tmux', look], ['console', windowsScreen(look)]] as const) {
+      const inner = text.split('\n')
+      const w = Math.max(...inner.map((row) => [...row].length)) + 2
+      const framed = (open: number, left: string, right: string) => [`╭${'─'.repeat(w)}╮`,
+        ...inner.map((row, i) => (i === open ? `${left}${row.padEnd(w)}${right}` : `│${row.padEnd(w)}│`)), `╰${'─'.repeat(w)}╯`].join('\n')
+      assert.equal(plan(framed(-1, '│', '│'), RECORDED_LOGIN).act, 'press', `look ${n} ${kind}, the control`)
+      const h = headingOf(inner)
+      const marked = inner.findIndex((row) => /^  [❯>] /.test(row))
+      for (const at of [h, h + 1, marked, inner.length - 1]) {
+        for (const [left, right] of [[' ', ' '], [' ', '│'], ['│', ' '], ['|', '|']]) {
+          assert.notEqual(plan(framed(at, left!, right!), RECORDED_LOGIN).act, 'press', `look ${n} ${kind}, row ${at}: ${left}${right}`)
+        }
+      }
+    }
+  }
+})
+
+test('round 6 M3 and M4: the confirm words wrapped onto a second row are read only under their own indent, exactly', () => {
+  for (const n of [3, 4]) {
+    const look = recordedLooks()[n]!
+    const at = look.split('\n').indexOf('  account.')
+    assert.ok(at > 0, `look ${n}: the recorded paragraph wraps onto "  account."`)
+    assert.equal(plan(look, RECORDED_LOGIN).act, 'press', `look ${n}, the control`)
+    for (const row of ['   account.', '    account.', 'x account.', '│ account.', ' xaccount.', ' account.', 'account.']) {
+      assert.equal(plan(lookWith(look, at, row), RECORDED_LOGIN).why, 'incomplete_menu', `look ${n}: ${JSON.stringify(row)}`)
+      assert.equal(plan(windowsScreen(lookWith(look, at, row)), RECORDED_LOGIN).why, 'incomplete_menu', `look ${n} on a console: ${JSON.stringify(row)}`)
+    }
+  }
 })

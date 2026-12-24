@@ -33,6 +33,7 @@ import * as core from '../bin/hoai-core.mjs'
 import * as inventory from '../lib/agent-inventory.mjs'
 import { resolveCursorFilePath } from '../lib/cursor-store.ts'
 import { BEACON_HEARTBEAT_FILE } from '../lib/pairing-lock.ts'
+import { twinGate } from './helpers/gate-known-screens.ts'
 
 const { FOLDER_PIN_FILE, LAUNCH_STATUS_FILE_NAME, MAX_RELAUNCHES_PER_WINDOW, RESTART_MARKER_FILE_NAME, superviseClaude } = core
 /** New in this fix: read off the namespace so a missing export fails a test instead of the import. */
@@ -527,4 +528,149 @@ test('the proof Mark runs for 888 passes a start only on start, attached AND acc
   assert.match(src, /accepted WITHOUT attached: the 888 shape/)
   // The log is shared by every agent: only helpers of THIS agent's launcher count.
   assert.match(src, /if \(\$ConsolePid -gt 0 -and \$h\.console -ne \$ConsolePid\) \{ Say "helper pid \$hp : another launcher's/)
+})
+
+test('Windows channel warning helper vetoes a simultaneous account prompt before Enter', () => {
+  const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
+  const checks = src.slice(src.indexOf('while ((Get-Date) -lt $deadline)'))
+  // The visible rows, known whole, and the same on two looks in a row: an account screen painted over the warning between
+  // them, or a row of one beside it, is another screen.
+  assert.match(checks, /  \$text = ScreenText \$true\n  \$known = Test-KnownGate \$text\n  if \(\$known -and \$text -ceq \$seen\) \{\n    if \(-not \(PressEnter\)\)/)
+  assert.match(checks, /  \$seen = if \(\$known\) \{ \$text \} else \{ '' \}\n/)
+  assert.equal(checks.match(/PressEnter/g)?.length, 1)
+})
+
+test('the redirected noninteractive service log never echoes the child PTY', { timeout: 30_000 }, async t => {
+  const { expectBin } = await import('./helpers/gate-expect.ts')
+  if (!expectBin) return t.skip('requires Expect')
+  const { scratchDir } = await import('./helpers/scratch-dirs.ts')
+  const { spawnSync } = await import('node:child_process')
+  const { openSync, closeSync, writeFileSync } = await import('node:fs')
+  const dir = scratchDir('no-tmux-')
+  const log = join(dir, 'agent.log')
+  const fake = join(dir, 'fake.cjs')
+  const paint = JSON.parse(readFileSync(new URL('./fixtures/gate-paints.json', import.meta.url), 'utf8')).paints['account-2.1.352'].screen
+  writeFileSync(fake, "process.stdout.write(process.env.TEST_MARKER + '\\r\\n' + " + JSON.stringify(paint) + "); setInterval(() => {}, 1000)")
+  const script = core.buildGateAutoAcceptExpect({
+    claudePath: process.execPath, args: [fake],
+    supervised: { stateDir: dir, interactive: false, compact: 'off', gateWaitSeconds: 1 },
+  })
+  const sink = openSync(log, 'w')
+  try {
+    // Redirect the parent exactly as run.sh does. Let the real launcher
+    // pass its inherited descriptors and child environment to Expect.
+    const launcher = new URL('../bin/hoai-core.mjs', import.meta.url).href
+    const parent = "import { spawnExpectScript } from " + JSON.stringify(launcher) + "\n" +
+      "process.exitCode = await spawnExpectScript(process.argv[1], { childEnv: process.env })"
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', parent, script], {
+      env: { ...process.env, PATH: dirname(expectBin) + ':' + process.env.PATH, TEST_MARKER: 'fake-private-marker' },
+      stdio: ['ignore', sink, sink], timeout: 25_000,
+    })
+    assert.equal(result.status, 9)
+  } finally {
+    closeSync(sink)
+  }
+  const status = readFileSync(join(dir, LAUNCH_STATUS_FILE_NAME), 'utf8')
+  assert.match(status, /gate-held:account/)
+  const output = readFileSync(log, 'utf8')
+  assert.match(output, /gate-held:account/)
+  for (const marker of ['fake-private-marker', 'owner-a@one.test', 'owner-b-long@example.com']) {
+    assert.equal(status.includes(marker) || output.includes(marker), false, 'private PTY output reached the service')
+  }
+})
+
+test('Windows helpers handle partial account dialogs before reporting live or pressing Enter', () => {
+  const read = (name: string) => readFileSync(new URL('../bin/' + name + '.ps1', import.meta.url), 'utf8')
+  const watch = read('win32-account-screen')
+  const gate = read('win32-accept-dev-channels')
+  assert.match(watch, /AfterLastLiveRow\(\$text\)[^]*-not \[HoaiAccountConsole\]::FooterRows\(\$tail\)[^]*HOAI-SCREEN-PARTIAL[^]*HOAI-SCREEN-CLEAR LIVE/)
+  assert.match(gate, /\$KnownGates = @\(\n  '<RULE> WARNING: Loading development channels /)
+  assert.match(gate, /I am using this for local development/)
+  assert.match(gate, /enter to confirm/i)
+})
+
+test('launcher wording leaves copying to the owner and labels historical notices', () => {
+  const read = (name: string) => readFileSync(new URL('../' + name, import.meta.url), 'utf8')
+  assert.doesNotMatch(read('bin/hoai-core.mjs'), /hoai chose the one this computer uses now/)
+  assert.match(read('lib/account-notice.ts').slice(0, 600), /historical|legacy/i)
+  assert.match(read('lib/claude-login-email.mjs').slice(0, 600), /owner/i)
+})
+
+test('round 4 early exit keeps child words out of redirected output, status and hoai.err', async t => {
+  const { expectBin } = await import('./helpers/gate-expect.ts')
+  if (!expectBin) return t.skip('requires Expect')
+  const { scratchDir } = await import('./helpers/scratch-dirs.ts')
+  const { spawnSync } = await import('node:child_process')
+  const dir = scratchDir('early-')
+  const marker = 'This session belongs\nsynthetic-token-fake\nsynthetic-api-key-fake'
+  const script = core.buildGateAutoAcceptExpect({
+    claudePath: process.execPath, args: ['-e', 'console.log(' + JSON.stringify(marker) + '); process.exitCode = 2'],
+    supervised: { stateDir: dir, interactive: false, compact: 'off', gateWaitSeconds: 1 },
+  })
+  const run = spawnSync(expectBin, ['-c', script], { encoding: 'utf8', timeout: 15_000 })
+  const status = readFileSync(join(dir, LAUNCH_STATUS_FILE_NAME), 'utf8')
+  const error = readFileSync(join(dir, 'hoai.err'), 'utf8')
+  assert.match(status, /outcome=exited-during-startup.*rc=2/)
+  assert.match(error, /rc=2/)
+  assert.doesNotMatch([run.stdout, run.stderr, status, error].join('\n'), /synthetic-|This session|screen=/)
+})
+
+test('round 4 supervised Expect cannot send Enter at the ninth cell of a repaint', async t => {
+  const { expectBin } = await import('./helpers/gate-expect.ts')
+  if (!expectBin) return t.skip('requires Expect')
+  const { scratchDir } = await import('./helpers/scratch-dirs.ts')
+  const { spawnSync } = await import('node:child_process')
+  const { writeFileSync } = await import('node:fs')
+  const dir = scratchDir('gate-cut-')
+  const paints = JSON.parse(readFileSync(new URL('./fixtures/gate-paints.json', import.meta.url), 'utf8')).paints
+  const next = paints['account-2.1.352'].screen
+  const cut = next.indexOf('▔') + 9
+  const child = join(dir, 'replay.cjs')
+  const keys = join(dir, 'keys')
+  writeFileSync(child, [
+    "const fs = require('node:fs')",
+    "process.stdin.setRawMode(true)",
+    "const path = process.argv[2]",
+    "fs.writeFileSync(path, '')",
+    "process.stdin.on('data', b => fs.appendFileSync(path, b))",
+    "process.stdout.write(" + JSON.stringify(paints['channels-2.1.341'].screen) + ")",
+    "setTimeout(() => process.stdout.write(" + JSON.stringify(next.slice(0, cut)) + "), 250)",
+    "setTimeout(() => process.stdout.write(" + JSON.stringify(next.slice(cut)) + "), 3300)",
+    "setTimeout(() => process.exit(2), 4100)",
+  ].join('\n'))
+  const script = core.buildGateAutoAcceptExpect({
+    claudePath: process.execPath, args: [child, keys],
+    supervised: { stateDir: dir, interactive: false, compact: 'off', gateWaitSeconds: 6 },
+  })
+  const run = spawnSync(expectBin, ['-c', script], { encoding: 'utf8', timeout: 15_000 })
+  assert.equal(run.error, undefined)
+  assert.equal(readFileSync(keys).toString('hex'), '')
+})
+
+test('round 4 Windows accepts the complete channel warning only, never an extra pointer', () => {
+  // ACCTSCREEN8: the twin's known screens ($KnownGates), whitespace aside, as test/helpers/gate-known-screens.ts reads them
+  const gate = twinGate()
+  const heading = 'WARNING: Loading development channels\n\n'
+  const short = 'is for local channel development only.\n\n'
+  const options = '> 1. I am using this for local development\n2. Exit\nenter to confirm · esc to cancel'
+  const body = '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.\n\nPlease use --channels to run a list of approved channels.\n\nChannels: server:bgos\n\n'
+  assert.match(heading + short + options, gate)
+  const warning = heading + body + options.replace('\nenter', '\n\nenter')
+  assert.match(warning, gate)
+  for (let cut = 1; cut < warning.length; cut++) {
+    // a cut at a row's end that leaves the whole footer is the same screen, whitespace aside
+    if (/^\s*$/.test(warning.slice(cut))) continue
+    assert.doesNotMatch(warning.slice(0, cut), gate)
+  }
+  // the footer cut at "confirm" is not a known screen any more: the twin reads the whole console at once
+  assert.doesNotMatch(heading + short + options.split(' ·')[0], gate)
+  // ... and the heading alone over the options never was a screen the gate knows
+  assert.doesNotMatch(heading + options, gate)
+  for (const extra of ['> Continue\n', '▔\n', 'X\n', '❯ 1. New\n']) {
+    assert.doesNotMatch(heading + short + extra + options, gate)
+    assert.doesNotMatch(extra + heading + short + options, gate)
+    assert.doesNotMatch(heading + body + extra + options, gate)
+  }
+  assert.doesNotMatch(heading + short + options.replace('local development', 'local\ndevelop ment'), gate)
+  assert.doesNotMatch(heading + short + options.replace('> 1.', '1.').replace('\n2.', '\n> 2.'), gate, 'the selection on Exit')
 })

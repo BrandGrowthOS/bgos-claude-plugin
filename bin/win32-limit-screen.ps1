@@ -131,5 +131,10 @@ if ($Mode -eq 'read') {
 }
 # press: only the screen the watcher approved, read again just now.
 if ($hash -cne $ExpectHash) { exit 7 }
+# A choice can arrive during PowerShell startup.
+if ($env:HOAI_ACCOUNT_STOP_PATH) {
+  try { if (Test-Path -LiteralPath $env:HOAI_ACCOUNT_STOP_PATH -ErrorAction Stop) { exit 7 } }
+  catch { exit 7 }
+}
 if (-not [HoaiLimitConsole]::PressEnter()) { exit 3 }
 exit 0

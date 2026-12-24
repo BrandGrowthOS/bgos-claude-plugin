@@ -224,7 +224,7 @@ test('the words are plain, one paragraph, name no login, and say the chat came a
   }
   // an agent that was running did not start again: its words say nothing of a start
   assert.match(ACCOUNT_NOTICE_TEXT, /When it started again/)
-  assert.doesNotMatch(RUNNING_ACCOUNT_NOTICE_TEXT, /start/i)
+  assert.doesNotMatch(RUNNING_ACCOUNT_NOTICE_TEXT, /start|HOAI chose/i)
   assert.equal(accountNoticeText(null, { running: true }), RUNNING_ACCOUNT_NOTICE_TEXT)
   assert.equal(accountNoticeText(null), ACCOUNT_NOTICE_TEXT)
 })
@@ -234,8 +234,8 @@ test('a running agent on a saved account is told by that account\'s name, and al
   h.files.set(`/s/${ACCOUNT_ANSWER_FILE}`, answer('2026-01-02T05:00:00.000Z'))
   assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
   assert.deepEqual(h.posts, [accountNoticeText({ label: 'Studio' }, { running: true })])
-  assert.match(h.posts[0]!, /back on the saved Claude account "Studio", with its chat\. Claude Code asked/)
-  assert.doesNotMatch(h.posts[0]!, /start/i)
+  assert.match(h.posts[0]!, /back on the saved Claude account "Studio", with its chat\./)
+  assert.doesNotMatch(h.posts[0]!, /start|HOAI chose/i)
   // at a start the same account says it did
   assert.match(accountNoticeText({ label: 'Studio' }), /When it started again/)
 })

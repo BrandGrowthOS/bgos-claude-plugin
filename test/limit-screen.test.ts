@@ -153,10 +153,24 @@ test('a row the Windows console did not hand over (U+FFFD alone) between the lim
   const withUnread = (at: number) => [...rows.slice(0, at), '\ufffd', ...rows.slice(at)].join('\n')
   for (let at = 1; at <= footer; at++) assert.deepEqual(pick(readLimitScreen(withUnread(at))), [false, 'row_unread'], `before row ${at}`)
   assert.ok(UNSAFE_DIALOG_REASONS.includes('row_unread'), 'the owner is told')
-  // Above the limit line it is the chat's, and under the footer a status line may hold a sign that cannot be handed over.
-  for (const at of [0, footer + 1, rows.length]) assert.equal(readLimitScreen(withUnread(at)).ok, true, `before row ${at}`)
-  // A sign in a row that was read is no such row.
-  assert.equal(readLimitScreen(picker().replace('Wait here, then', 'Wait here \ufffd then')).ok, true)
+  // Above the limit line and under the footer it is no recorded picker either (round 4): no key, by another name.
+  assert.deepEqual([0, footer + 1, rows.length].map((at) => pick(readLimitScreen(withUnread(at)))), [[false, 'two_dialogs'], [false, 'below_footer'], [false, 'below_footer']])
+  // A sign in a row that was read is no such row, and its words are not the recorded ones.
+  assert.deepEqual(pick(readLimitScreen(picker().replace('Wait here, then', 'Wait here \ufffd then'))), [false, 'two_dialogs'])
+})
+
+test('recorded on 2.1.354: the menu under the command that opens it is pressed as it stands, and with any one row changed, more or gone it is not', async () => {
+  const { paintedBy, screenRows } = (await import('../scripts/helper-check-questions.mjs')) as any
+  const { size, parts } = JSON.parse(readFileSync(new URL('./fixtures/helper-check-questions.json', import.meta.url), 'utf8')).starts.limit
+  const rows: string[] = screenRows(paintedBy(parts, 0), size)
+  assert.deepEqual(pick(readLimitScreen(rows.join('\n'))), [true, 'limit_picker_on_safe_option'])
+  assert.ok(rows.includes('─'.repeat(100)) && rows.some((row) => row.includes('/rate-limit-options')), 'the layout as recorded')
+  for (let at = 0; at < rows.length; at++) {
+    if (!rows[at]!.trim()) continue
+    for (const changed of [[], ['One more row nobody read.'], [rows[at]!, 'One more row nobody read.'], ['One more row nobody read.', rows[at]!]]) {
+      assert.equal(readLimitScreen([...rows.slice(0, at), ...changed, ...rows.slice(at + 1)].join('\n')).ok, false, `row ${at}: ${changed.join(' | ') || 'gone'}`)
+    }
+  }
 })
 
 test('two limit dialogs on one screen are never pressed: the newest copy could hide the real one (pointer on "Add funds")', () => {
@@ -490,5 +504,51 @@ test('recorded: with automatic continue turned off, 2.1.352 and 2.1.353 show the
     assert.equal(far.reason, 'limit_line_far', version)
     assert.ok(UNSAFE_DIALOG_REASONS.includes(far.reason), 'the owner is told')
     assert.notEqual(decideOn(capture(`picker-far-${version}`)).act, 'press', version)
+  }
+})
+
+test('a stale limit picker cannot authorize Enter on a newer account prompt without a footer', () => {
+  const pane = [picker(), 'This session belongs to another account', 'Logged in as your current account', '❯ Exit Claude Code', 'Change login'].join('\n')
+  assert.equal(readLimitScreen(pane).ok, false)
+  assert.equal(readLimitScreen(picker() + '\nCopy this session\n  to your current account?').ok, false)
+})
+
+test('partial account prompts below a limit picker prevent automatic Enter', () => {
+  for (const fragment of ['This session belongs', 'Copy this session', 'Continue\nGo Back', 'Exit Claude Code\nChange login']) {
+    assert.equal(readLimitScreen(picker() + '\n' + fragment).ok, false, fragment)
+  }
+})
+
+test('a single unnumbered option or an unknown repaint below the picker vetoes Enter', () => {
+  for (const row of ['❯ Continue', '> Copy to', 'This session', 'Copy this', 'New question?', '  ❯ Proceed']) {
+    assert.equal(readLimitScreen(picker() + '\n' + row).ok, false, row)
+  }
+})
+
+test('round 4 no partial picker, account repaint or extra row anywhere authorizes recovery', async () => {
+  const { recordedLooks } = await import('./helpers/account-screens.ts')
+  const menu = picker()
+  for (let i = 1; i < menu.length; ++i) assert.equal(readLimitScreen(menu.slice(0, i)).ok, false, 'cut ' + i)
+  for (const frame of recordedLooks()) {
+    const cells = Array.from(frame.trim())
+    for (let i = 1; i <= cells.length; i++) {
+      const extra = cells.slice(0, i).join('')
+      assert.equal(readLimitScreen(menu.replace(/│ +│/, '│ ' + extra + ' │')).ok, false)
+    }
+  }
+  const lines = menu.split('\n')
+  for (let i = 0; i <= lines.length; i++) {
+    assert.equal(readLimitScreen([...lines.slice(0, i), '> Continue', ...lines.slice(i)].join('\n')).ok, false)
+  }
+})
+
+test('round 4 no clipped line or seeded cut of a recorded picker permits recovery', () => {
+  let seed = 559
+  for (const [name, { capture }] of Object.entries(LIMIT_SCREENS)) {
+    const cells = Array.from(capture.trimEnd())
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    const cut = 1 + seed % (cells.length - 1)
+    assert.equal(readLimitScreen(cells.slice(0, cut).join('')).ok, false, name)
+    assert.equal(readLimitScreen(capture.replace('▔', '')).ok, false, name)
   }
 })

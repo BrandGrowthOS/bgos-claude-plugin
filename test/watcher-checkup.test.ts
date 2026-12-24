@@ -12,7 +12,8 @@
  *
  * Decisions pinned (Data, from KC's ask that the watcher troubleshoot and fix any reason an agent is
  * offline): the pass auto fixes C3 to C7 (safe restarts and updates only, gated by the safe moment
- * table and the restart budget) and only REPORTS C8 and C9; the wedge window for C5 is 10 minutes of
+ * table and the restart budget) and reports C8, C9 and C10. Only a known limit picker with usage
+ * back permits an automatic Enter. The wedge window for C5 is 10 minutes of
  * owner messages unanswered with no transcript activity.
  *
  * Run: npx tsx --test test/watcher-checkup.test.ts
@@ -22,6 +23,8 @@
 // acting on the computer it runs on (board row afa70b0c, test/watcher-real-os.guard.test.ts).
 import './helpers/real-os-sentinel.ts'
 
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -35,6 +38,9 @@ import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { seatToken } from './helpers/claude-auth-status.ts'
+import { accountScreen, confirmScreen, CHAT, LOGIN_B } from './helpers/account-screens.ts'
+import { tmuxAccountCaptureArgs } from '../lib/account-keys.mjs'
+import { tmuxCaptureArgs } from '../lib/limit-keys.mjs'
 
 const HOME = '/home/person'
 const USER = 'person'
@@ -145,6 +151,7 @@ function agentState(over: Record<string, unknown> = {}) {
     activeOperations: 0,
     lastActivityAt: new Date(T0 - 20 * MIN).toISOString(),
     sessionId: SID,
+    sessionGeneration: 'a'.repeat(32),
     updatedAt: new Date(T0 - 5_000).toISOString(),
     turnSignal: 'hooks',
     ...over,
@@ -474,6 +481,45 @@ const LIMIT_SCREEN = [
 ].join('\n')
 const SOCKET = agentServiceNamesFor('912', HOME, 'linux')!.current.tmuxSocket
 
+for (const [name, pane, expected] of [
+  ['account menu', accountScreen({ marker: '>' }), /account screen/],
+  ['history confirmation', confirmScreen(), /account screen/],
+  ['legacy menu', accountScreen({ head: 'Started as another account', numbered: true }).replace(/.*Started as    owner-a.*\n/, ''), /account screen/],
+  ['normal chat', CHAT, null],
+  ['quoted menu above the chat', accountScreen({ below: [CHAT] }), null],
+  ['notice about a missed message', 'This session belongs to another account, so nothing was sent.', null],
+] as const) {
+  test(`checkup reads the agent pane without answering it: ${name}`, async () => {
+    const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState(), [`${HOME}/.claude.json`]: JSON.stringify({ oauthAccount: { emailAddress: LOGIN_B } }) })
+    const ps = [psLine(5912, 4242, `claude --resume ${SID}`), psLine(4912, 5912, `node ${ROOT}/server.ts`)].join('\n')
+    const backend = fakeBackend(checkupJob())
+    const run = rig(fs, backend, fakeClock(), ps, { alive: [4912, 5912] })
+    const exec = run.deps.exec
+    const tmux: string[][] = []
+    run.deps.exec = async (file, args) => {
+      if (file !== 'tmux') return exec(file, args)
+      tmux.push(args)
+      return { code: 0, stdout: pane, stderr: '', error: null, timedOut: false }
+    }
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend)
+    assert.deepEqual(terminal.findings.map((f: any) => [f.cause, f.target]), expected ? [['account_screen', '912']] : [])
+    // One read of the pane and its width (round 5: the menu's rule is measured against it), nothing sent.
+    assert.deepEqual(tmux, [tmuxAccountCaptureArgs(SOCKET)])
+    assert.deepEqual(tmuxAccountCaptureArgs(SOCKET), ['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`, ';', 'display-message', '-p', '-t', `=${SOCKET}:`, 'hoai-pane-width:#{pane_width}'])
+    assert.equal(fs.files.has(`${STATE_DIR}/account-stop.json`), !!expected)
+    if (expected) {
+      assert.match(terminal.findings[0].detail, expected)
+      assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['report', 'not_fixed']])
+      assert.match(terminal.findings[0].fix, /account screen/)
+    }
+    assert.doesNotMatch(JSON.stringify([terminal, run.logs]), /@|example\.com|Next step, yours/)
+    assert.equal(restartRequested(fs), false)
+    assert.deepEqual(run.kills, [])
+    assertDtoShape(backend.progress('chk-1'))
+  })
+}
+
 // Two seats of one Team organization, in the CLI's real key set (orgId and email).
 const ACCOUNT_A = seatToken('a')
 const ACCOUNT_B = seatToken('b')
@@ -528,7 +574,8 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
   assert.equal(fake.state.entered, 1, 'exactly one Enter')
   for (const args of fake.tmux) {
     const verb = args[2]
-    if (verb === 'capture-pane') assert.deepEqual(args, ['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`])
+    // the account check's read (the pane and its width) or the limit's own read; the one key
+    if (verb === 'capture-pane') assert.ok([tmuxAccountCaptureArgs(SOCKET), tmuxCaptureArgs(SOCKET)].some((read) => JSON.stringify(read) === JSON.stringify(args)), JSON.stringify(args))
     else assert.deepEqual(args, ['-L', SOCKET, 'send-keys', '-t', `=${SOCKET}:`, 'Enter'])
   }
   assert.equal(restartRequested(fs), false, 'a usage limit is never restarted')
@@ -537,7 +584,7 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
   assertDtoShape(backend.progress('chk-1'))
 })
 
-test('a usage limit with usage back but a corrupt Enter record: the checkup reads and presses nothing for the hour, and keeps the bad copy', async () => {
+test('a usage limit with usage back but a corrupt Enter record: the checkup never presses for the hour, and keeps the bad copy', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   // Usage back on the reset time (5 minutes ago): a torn watch record also loses the account seen at the
   // limit, so the reset is the proof this hold is tested on.
@@ -556,13 +603,13 @@ test('a usage limit with usage back but a corrupt Enter record: the checkup read
   assert.equal(terminal.state, 'done')
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['usage_limit', 'free_limit', 'skipped']])
   assert.equal(fake.state.entered, 0, 'no Enter on a record that cannot be read')
-  assert.deepEqual(fake.tmux, [], 'the screen is not even read')
+  assert.deepEqual(fake.tmux, [tmuxAccountCaptureArgs(SOCKET)], 'only the read-only check for consent')
   assert.equal(fs.readFile(`${watchFile}.lost`), torn, 'the bad copy is kept for a person')
   assert.equal(restartRequested(fs), false)
   assertDtoShape(backend.progress('chk-1'))
 })
 
-test('a usage limit still in force: the checkup reports it and never reads or presses the screen', async () => {
+test('a usage limit still in force: the checkup reports it without pressing the screen', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), limitEnvelope(T0 - 30 * MIN, T0 + 3 * 60 * MIN)], T0 - 30 * MIN)
   // The account did not change since the limit: the first look records B, and B is signed in now. A
@@ -577,7 +624,7 @@ test('a usage limit still in force: the checkup reports it and never reads or pr
   await runWatcher(run.deps as any)
   const terminal = terminalOf(backend)
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['usage_limit', 'report', 'not_fixed']])
-  assert.deepEqual(fake.tmux, [], 'nothing read, nothing pressed')
+  assert.deepEqual(fake.tmux, [tmuxAccountCaptureArgs(SOCKET)], 'only the read-only check for consent')
   assertDtoShape(backend.progress('chk-1'))
 })
 
@@ -2034,3 +2081,87 @@ test('deafwatch: a claude only a cwd lookup finds still gives its start time, so
   assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['daemon_down'])
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['daemon_down', 'restart_agent', 'fixed']])
 })
+
+for (const [platform, scenario, interactive] of [
+  ['win32', 'a proven Windows console', false],
+  ['win32', 'an interactive Windows console', true],
+  ['linux', 'a failed pane read', false],
+] as const) {
+  test('account checkup protects a wedged session on ' + scenario, async () => {
+    const fs = agentFs({ [PLUGIN_STATE + '/agent-state.json']: agentState() })
+    writeTranscript(fs, [assistantTurn(T0 - 20 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
+    const backend = fakeBackend(checkupJob())
+    const ps = [psLine(5912, 4242, 'claude --resume ' + SID), psLine(4912, 5912, 'node ' + ROOT + '/server.ts')].join('\n')
+    const watches: string[][] = []
+    const win = platform === 'win32'
+    if (!win) fs.writeFile(STATE_DIR + '/account-stop.json', JSON.stringify({
+      schemaVersion: 1, key: 'a'.repeat(32), login: 'login:' + 'b'.repeat(32), claudePid: 5912,
+    }))
+    const launcher = '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs"' + (interactive ? '' : ' --keep-alive')
+    const start = T0 - 60 * MIN
+    fs.writeFile(STATE_DIR + '/supervisor.json', supervisorFileBody(4242, new Date(start).toISOString()))
+    const run = rig(fs, backend, fakeClock(), ps, {
+      platform, alive: [4912, 5912], ...(win && {
+        env: { USER, SystemRoot: 'C:\\Windows' }, limitHelperDir: 'C:\\hoai\\bin', uid: null,
+        execSync: () => ({ code: 0, stdout: JSON.stringify({ ProcessId: 4242, CommandLine: launcher, StartedAtMs: start - 2000 }) }),
+        exec: winExecOf(winListing([
+          [4242, 1, start, launcher], [5912, 4242, start + 1000, 'claude.exe --resume ' + SID],
+          [4912, 5912, start + 2000, 'bun C:\\x\\server.ts'],
+        ])),
+        spawnImpl: (_file: string, args: string[]) => {
+          watches.push(args)
+          const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill: () => true })
+          const text = accountScreen({ marker: '>' })
+          const hash = createHash('sha256').update(text).digest('hex')
+          setImmediate(() => child.stdout.emit('data', Buffer.from('HOAI-CLAUDE 133790000000007001\r\nHOAI-SCREEN ' + hash + ' ' + Buffer.from(text).toString('base64') + '\r\n')))
+          return child
+        },
+      }),
+    })
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend)
+    assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['account_screen'])
+    assert.deepEqual(terminal.actions.map((a: any) => a.did), ['report'])
+    assert.equal(restartRequested(fs), false)
+    assert.deepEqual(run.kills, [])
+    if (win) {
+      assert.equal(watches.length, 1)
+      assert.ok(watches[0]!.includes('watch') && watches[0]!.includes('5912'))
+      const stop = JSON.parse(fs.readFile(STATE_DIR + '/account-stop.json')!)
+      assert.equal(stop.actionable, !interactive)
+    }
+  })
+}
+
+for (const [name, frame] of [
+  ['wrapped menu', accountScreen().replace('to another', 'to\nanother')],
+  ['wrapped confirmation', confirmScreen().replace('session to', 'session\nto')],
+  ['partial heading', 'This session belongs to'],
+  ['cropped confirmation', '❯ Continue\n  Go Back\n  enter to confirm · esc to cancel'],
+] as const) {
+  test('a stalled message under a ' + name + ' is report only', async () => {
+    const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
+    writeTranscript(fs, [assistantTurn(T0 - 20 * MIN), ownerMessage(T0 - 15 * MIN)], T0 - 15 * MIN)
+    const beacon = PLUGIN_STATE + '/channel-beacon.json'
+    fs.writeFile(beacon, '{}')
+    fs.touch(beacon, T0 - 5000)
+    const ps = [psLine(3000, 4242, 'node ' + ROOT + '/bin/hoai-core.mjs'), psLine(5912, 3000, 'claude --resume ' + SID), psLine(4912, 5912, 'node ' + ROOT + '/server.ts')].join('\n')
+    const backend = fakeBackend(checkupJob())
+    const clock = fakeClock()
+    daemonAnswersProbe(fs, clock)
+    const run = rig(fs, backend, clock, ps, { alive: [3000, 5912, 4912] })
+    const exec = run.deps.exec
+    run.deps.exec = async (file, args) => {
+      if (file !== 'tmux') return exec(file, args)
+      assert.ok(args.includes('capture-pane'))
+      return { code: 0, stdout: CHAT + '\n' + frame, stderr: '', error: null, timedOut: false }
+    }
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend)
+    assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['account_screen'])
+    assert.deepEqual(terminal.actions.map((a: any) => a.did), ['report'])
+    assert.equal(restartRequested(fs), false)
+    assert.deepEqual(run.kills, [])
+    assert.doesNotMatch(JSON.stringify([terminal, run.logs]), /@|Next step, yours/)
+  })
+}

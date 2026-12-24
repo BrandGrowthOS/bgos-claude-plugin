@@ -14,11 +14,10 @@
 # How: hoai-core spawns this helper right after spawning claude, hidden, with
 # the pid of the console they share. The helper attaches to that console,
 # polls the visible screen buffer, and injects a single Enter key event ONLY
-# once the gate itself is on screen, read whole (QuestionShown): its heading,
-# the marker on "1. I am using this for local development", "2. Exit" under it
-# and the footer last, twice in a row half a second apart. Until 0.92.75 the
-# heading's words were enough, wherever they stood: in an old chat, say, above
-# another question. It never presses blindly: the
+# once the visible screen is that gate, word for word from its first row to its
+# last (THE KNOWN SCREENS below), the same twice in a row half a second apart.
+# Until 0.92.75 the heading's words were enough, wherever they stood: in an old
+# chat, say, above another question. It never presses blindly: the
 # bypass-permissions warning (default "No, exit") is suppressed by the
 # settings file and this helper does not touch it. If the gate never shows
 # (a newer CLI stopped prompting, or words it otherwise), it exits quietly
@@ -145,7 +144,35 @@ $attachedNoted = Note "attached"
 $GENERIC_RW = [uint32]3221225472; $SHARE_RW = [uint32]3; $OPEN_EXISTING = [uint32]3
 $in = [HoaiConsole]::CreateFileW('CONIN$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
 
-# The screen, from 40 lines above the cursor down to the last visible one, each
+# THE KNOWN SCREENS: the twin of hoai_known_screens in lib/gate-block.tcl (ACCTSCREEN8). Enter is pressed only
+# when the whole visible console, whitespace aside (rows joined by one space, every run of spaces one space), is
+# one of the dev channels warnings below word for word, with the selection on option 1, the one wanted. Only
+# the channel's name varies (<CHANNEL>), and the selection marker may be drawn as ">" by the console's font.
+# <RULE> is the line over the question on 2.1.352 and newer: a row with that line in every one of its cells.
+# Anything else at all (a row more, a changed word, text after a blank row, a row nobody read (U+FFFD), the
+# selection on Exit) presses nothing: the helper times out (exit 4) and hoai reports the start as for any screen
+# nobody answered.
+# test/gate-block.test.ts (round 8 twin parity) runs this section in PowerShell beside the gate's own list.
+$KnownGates = @(
+  '<RULE> WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL> <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
+  'WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL> <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
+  'WARNING: Loading development channels is for local channel development only. <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
+)
+# Spaces only are trimmed, as the gate trims its rows (ACCTSCREEN9, review rvacctscreen8 finding 5): a no-break
+# space is drawn text, and a row that holds one is not the known screen's row.
+function Test-KnownGate([string]$screen) {
+  $text = ((($screen -split '\r?\n') | ForEach-Object { if ($_ -cmatch '^\u2500+$') { [string][char]1 } else { $_.Trim(' ') } }) -join ' ') -replace ' +', ' '
+  $text = $text.Trim(' ')
+  foreach ($known in $KnownGates) {
+    $pattern = '^' + [regex]::Escape($known).Replace('<RULE>', '\u0001').Replace('<CHANNEL>', '[A-Za-z0-9_.-]+').Replace('<MARK>', '(?:\u276f|>)').Replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)') + '$'
+    if ($text -cmatch $pattern) { return $true }
+  }
+  return $false
+}
+# END OF THE KNOWN SCREENS
+
+# The screen, from 40 lines above the cursor down to the last visible one ($visible:
+# the visible rows and no others, for the gate, whose screen counts whole), each
 # line ended by a line feed; "" when it, or one row of it, cannot be read. Claude
 # Code leaves the cursor on the row its marker is on, so a question's other option
 # and its footer stand BELOW the cursor (on every screen recorded in test/fixtures):
@@ -153,14 +180,14 @@ $in = [HoaiConsole]::CreateFileW('CONIN$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zer
 # CONOUT$ is opened again on EVERY read: the TUI
 # switches to an alternate screen buffer after start, and a handle opened before
 # that switch keeps reading the old buffer, where the gate never appears.
-function ScreenText {
+function ScreenText([bool]$visible = $false) {
   $out = [HoaiConsole]::CreateFileW('CONOUT$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)
   try {
     $info = New-Object HoaiConsole+CSBI
     if (-not [HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) { return '' }
-    $w = [int]$info.Size.X
-    $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)
-    $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)
+    $w = if ($visible) { [int]$info.Win.R + 1 } else { [int]$info.Size.X }
+    $top = if ($visible) { [int]$info.Win.T } else { [Math]::Max(0, [int]$info.Cursor.Y - 40) }
+    $bottom = if ($visible) { [int]$info.Win.B } else { [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B) }
     $text = New-Object System.Text.StringBuilder
     for ($y = $top; $y -le $bottom; $y++) {
       $row = [HoaiConsole]::Row($out, $y, $w)
@@ -291,14 +318,13 @@ function AnswerOldChat {
 }
 
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-$looks = 0
+$seen = ''
 while ((Get-Date) -lt $deadline) {
-  # The gate, whole, on two looks in a row half a second apart: a screen still
-  # being drawn may end in a quote of it. It names no price, so a row nobody read
-  # is passed over here as every sign but plain letters is.
-  $rows = @(ScreenRows (ScreenText))
-  if ((QuestionShown $rows) -ceq 'channels') { $looks++ } else { $looks = 0 }
-  if ($looks -ge 2) {
+  # The gate, the whole visible screen word for word, the same on two looks in a
+  # row half a second apart: a screen still being drawn may end in a quote of it.
+  $text = ScreenText $true
+  $known = Test-KnownGate $text
+  if ($known -and $text -ceq $seen) {
     if (-not (PressEnter)) { [void](Note ("inject failed err=" + [System.Runtime.InteropServices.Marshal]::GetLastWin32Error())); exit 3 }
     # Success only with both lines on record: the log is what proves the gate
     # was answered on this console. A press the log cannot show is exit 6,
@@ -307,6 +333,7 @@ while ((Get-Date) -lt $deadline) {
     [void](Note ("unproven: the Enter was written but the log does not show it (attach line recorded: " + $attachedNoted + ")"))
     exit 6
   }
+  $seen = if ($known) { $text } else { '' }
   Start-Sleep -Milliseconds 500
 }
 # The gate's words with other rows under them: a Claude Code that words it otherwise.

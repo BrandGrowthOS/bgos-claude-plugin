@@ -53,6 +53,7 @@
  * the transcript and the spool itself.
  */
 
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
@@ -91,6 +92,7 @@ export interface AgentState {
   /** When the first owner message the daemon still owes a reply to reached it (helperwedge finding 3). */
   ownerWaitingSince: string | null
   sessionId: string | null
+  sessionGeneration?: string
   updatedAt: string
   /**
    * Whether this daemon would update by itself now (the owner's switch and BGOS_AUTO_UPDATE). The watcher's
@@ -121,8 +123,27 @@ export interface AgentStateSnapshot {
   /** oldestOwnerWaitMs over the pending inbounds: null when no owner message is owed. */
   ownerWaitingSinceMs?: number | null
   sessionId: string | null | undefined
+  sessionGeneration?: string
   autoUpdateEnabled?: boolean
   openAsks?: number
+}
+
+/** A conversation can resume under the same process and ID. Remember a
+ * generation only until an observed end, start, ID change or lost binding. */
+export function createAccountSessionTracker() {
+  let active: { sessionId: string; sessionGeneration: string } | null = null
+  let ended = false
+  return {
+    onHook(name: string, id: string) {
+      ended = name === 'SessionEnd'
+      if (ended || name === 'SessionStart' || (id && id !== active?.sessionId)) active = null
+    },
+    current(sessionId: string | null | undefined) {
+      if (ended || !sessionId || !isSessionIdLike(sessionId)) active = null
+      else if (active?.sessionId !== sessionId) active = { sessionId, sessionGeneration: randomBytes(16).toString('hex') }
+      return active
+    },
+  }
 }
 
 function count(value: unknown): number {
@@ -178,6 +199,8 @@ export function buildAgentState(
     lastActivityAt: isoOrNull(input.lastActivityAtMs),
     ownerWaitingSince: isoOrNull(input.ownerWaitingSinceMs),
     sessionId: session && isSessionIdLike(session) ? session : null,
+    ...(session && isSessionIdLike(session) && input.sessionGeneration && /^[a-f0-9]{32}$/.test(input.sessionGeneration)
+      ? { sessionGeneration: input.sessionGeneration } : {}),
     updatedAt: isoOrNull(input.nowMs) ?? new Date(0).toISOString(),
     // The update deadline's facts, only when the daemon gives them: a caller that does not is read as unknown.
     ...(typeof input.autoUpdateEnabled === 'boolean' ? { autoUpdateEnabled: input.autoUpdateEnabled } : {}),

@@ -1,6 +1,6 @@
 /**
  * lib/agent-checkup.mjs: the PURE classifier and planner of the check up pass
- * (PLAN-doctor.md section 4.2, packet P2). One table per cause C3 to C9, then
+ * (PLAN-doctor.md section 4.2, packet P2). One table per cause C3 to C10, then
  * the two invariants that must never break:
  *
  *   never a restart or a start for C8 (signed out) or C9 (usage limit); only the C3 connector restart (P3)
@@ -398,6 +398,31 @@ test('C8 plan: report only, the owner types /login', () => {
   assert.deepEqual(steps(pass.actions), ['report:planned'])
   assert.equal(pass.actions[0].ownerAction?.kind, 'login')
   assert.match(pass.actions[0].ownerAction?.text, /\/login/)
+})
+
+test('C10: the live account prompt explains silence and outranks an old limit, even when usage is back', () => {
+  const pass = checkupPass(obs({
+    accountScreen: { from: 'first@example.test', to: 'second@example.test' },
+    messagesDeliveredAtMs: NOW - 15 * MIN,
+    transcriptError: { kind: 'rate_limit' },
+    limitFree: { usageBack: true, how: 'login_changed', keyPath: { ok: true } },
+  }))
+  assert.deepEqual(causes(pass.findings), ['C10'])
+  assert.equal(pass.findings[0].code, 'account_screen')
+  assert.equal(pass.findings[0].fixable, false)
+  assert.match(pass.findings[0].evidence, /account screen/)
+  assert.deepEqual(steps(pass.actions), ['report:planned'])
+  assert.equal(pass.actions[0].ownerAction?.kind, 'account_screen')
+  assert.match(pass.actions[0].ownerAction?.text ?? '', /agent window/)
+})
+
+test('C10: neither a dead connector nor a pending upgrade restarts through consent', () => {
+  const accountScreen = { from: null, to: 'second@example.test' }
+  const pass = checkupPass(obs({ accountScreen, daemonAlive: false, installedVersion: '1.0.0' }))
+  assert.deepEqual(causes(pass.findings), ['C3', 'C6', 'C10'])
+  assert.equal(pass.actions.find(a => a.action === 'restart')?.reason, 'blocked_by_account_screen')
+  assert.equal(plannedRestart(pass.actions), false)
+  assert.ok(!causes(diagnoseAgent(obs({ accountScreen, claudeAlive: false }))).includes('C10'))
 })
 
 test('C9: rate_limit in the transcript is usage_limit, with the reset time', () => {
@@ -958,4 +983,16 @@ test('review F1 scenario B: hooks that never reach the daemon, a long subagent a
   )
   assert.deepEqual(causes(pass.findings), ['C5'])
   assert.equal(plannedRestart(pass.actions), false)
+})
+
+test('C10 never discloses login names in evidence or instructions', () => {
+  const pass = checkupPass(obs({ accountScreen: { from: 'first@example.test', to: 'second@example.test' } }))
+  assert.doesNotMatch(JSON.stringify([pass.findings, pass.actions]), /first@|second@|example\.test/)
+})
+
+test('C10 gives manual window instructions when Claude hides the destination', () => {
+  const pass = checkupPass(obs({ accountScreen: { from: null, to: null } }))
+  const fix = pass.actions[0].ownerAction?.text ?? ''
+  assert.match(fix, /window/i)
+  assert.doesNotMatch(fix, /tap/i)
 })

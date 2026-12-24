@@ -23,6 +23,7 @@ import assert from 'node:assert/strict'
 
 import * as checkModule from '../scripts/helper-check.mjs'
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
+import { twinGate } from './helpers/gate-known-screens'
 import { hostileFrames } from './helpers/hostile-frames'
 import { oldChatFrames, saysMore, type Start } from './helpers/old-chat-frames'
 
@@ -148,12 +149,17 @@ function questionShown(rows: string[]): string {
   return ''
 }
 
-/** The helper's loop on the gate, step for step, on a console that shows `look(ms)`: when it pressed Enter, or null. */
+/** The helper's loop on the gate, step for step, on a console whose visible rows are `look(ms)`: when it pressed Enter, or
+ *  null. The gate is a screen known word for word (Test-KnownGate, read off the helper: helpers/gate-known-screens.ts, and
+ *  test/gate-block.test.ts runs it in PowerShell where there is one), the same on two looks in a row. */
+const KNOWN_GATE = twinGate()
 function answerGate(look: (ms: number) => string[]): number | null {
-  let looks = 0
+  let seen = ''
   for (let ms = 0; ms < GATE_SECONDS * 1000; ms += 500) {
-    looks = questionShown(consoleRows(look(ms))) === 'channels' ? looks + 1 : 0
-    if (looks >= 2) return ms
+    const text = look(ms).join('\n')
+    const known = KNOWN_GATE.test(text)
+    if (known && text === seen) return ms
+    seen = known ? text : ''
   }
   return null
 }
@@ -214,7 +220,7 @@ const NOT_HERE = /the way back from another screen nobody saw/
 /** The console's lines once a whole start is painted, as the helper reads them. */
 const screenOf = (start: Start) => screenText(paintedBy(start.parts), start.size)
 /** The console rows a start shows once part `n` is painted, or a part painted only up to its piece `upTo`, as the old chat
- *  watch reads them, every sign kept. The loop on the gate reads them with fewer signs (answerGate). */
+ *  watch reads them, every sign kept. The loop on the gate reads the visible rows as they are (answerGate). */
 function shown(walk: Walk, n: number, upTo?: number): string[] {
   const parts = upTo === undefined ? walk.parts : [...walk.parts.slice(0, n), walk.parts[n]!.slice(0, upTo)]
   return consoleRows(screenText(paintedBy(parts, n), walk.size), SIGNS_RE)
@@ -271,14 +277,14 @@ test('the helper reads to the bottom of the window: Claude Code leaves the curso
   assert.equal(
     body('ScreenText'),
     [
-      'function ScreenText {',
+      'function ScreenText([bool]$visible = $false) {',
       "  $out = [HoaiConsole]::CreateFileW('CONOUT$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zero, $OPEN_EXISTING, 0, [IntPtr]::Zero)",
       '  try {',
       '    $info = New-Object HoaiConsole+CSBI',
       "    if (-not [HoaiConsole]::GetConsoleScreenBufferInfo($out, [ref]$info)) { return '' }",
-      '    $w = [int]$info.Size.X',
-      '    $top = [Math]::Max(0, [int]$info.Cursor.Y - 40)',
-      '    $bottom = [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B)',
+      '    $w = if ($visible) { [int]$info.Win.R + 1 } else { [int]$info.Size.X }',
+      '    $top = if ($visible) { [int]$info.Win.T } else { [Math]::Max(0, [int]$info.Cursor.Y - 40) }',
+      '    $bottom = if ($visible) { [int]$info.Win.B } else { [Math]::Max([int]$info.Cursor.Y, [int]$info.Win.B) }',
       '    $text = New-Object System.Text.StringBuilder',
       '    for ($y = $top; $y -le $bottom; $y++) {',
       '      $row = [HoaiConsole]::Row($out, $y, $w)',
@@ -368,8 +374,11 @@ test('a row Windows does not hand over is a row nobody read, never an empty one:
         assert.equal(run.log[0], at > footer ? 'old chat: none answered in 60 s' : OTHER_WORDS)
         priced += 1
       }
-      // The gate names no price. Its loop passes over such a row as over any sign it does not know, and still answers.
-      if (walk.afterWarning) assert.equal(answerGate(() => handedOver(windows, [price, ...gate], columns) ?? []), 500, `${name}, ${windows}: the gate`)
+      // The gate is answered as it stands, and with such a row anywhere on its screen it is not the known one.
+      if (walk.afterWarning) {
+        assert.equal(answerGate(() => handedOver(windows, gate, columns) ?? []), 500, `${name}, ${windows}: the gate`)
+        for (let at = 0; at <= gate.length; at++) assert.equal(answerGate(() => handedOver(windows, [...gate.slice(0, at), price, ...gate.slice(at)], columns) ?? []), null, `${name}, ${windows}: the gate, before row ${at}`)
+      }
     }
   }
   assert.ok(priced > 600, `${priced} screens with a price on such a row`)
@@ -383,7 +392,7 @@ test('a look at which one row could not be read is no look: nothing is answered 
     const priced = [...question.slice(0, at), 'This will be billed as extra usage, about $4.', ...question.slice(at)]
     assert.deepEqual(answerOldChat(() => read(priced, at)), { enters: [], log: ['old chat: none answered in 60 s'], ms: 60_000 }, `row ${at}`)
   }
-  assert.equal(answerGate(() => read(['a row of an old chat', ...gate], 0).rows ?? []), null)
+  assert.equal(answerGate(() => read(gate, 0).rows ?? []), null)
   const looks = (...screens: Look[]) => answerOldChat((ms) => screens[Math.min(ms / 500, screens.length) - 1]!)
   assert.deepEqual(looks(read(question), read(question, 0), read(question), read(question)).enters, [2000], 'two looks in a row, both read')
   assert.deepEqual(looks(read(gate), read(gate, 0), read(gate), read(question), read(question)), { enters: [2500], log: ['old chat answered: conversation'], ms: 2500 })
@@ -405,7 +414,7 @@ test('the gate gets its Enter on the second look at it whole; the same words any
   const words = none.filter((frame) => screenOf(frame.start).join('\n').includes('Loading development channels'))
   assert.ok(words.length >= 8, `${words.length} screens with the gate's words`)
   for (const frame of none) assert.equal(answerGate(() => screenOf(frame.start)), null, frame.name)
-  assert.match(code, /\$deadline = \(Get-Date\)\.AddSeconds\(\$TimeoutSeconds\)\n\$looks = 0\nwhile \(\(Get-Date\) -lt \$deadline\) \{\n  \$rows = @\(ScreenRows \(ScreenText\)\)\n  if \(\(QuestionShown \$rows\) -ceq 'channels'\) \{ \$looks\+\+ \} else \{ \$looks = 0 \}\n  if \(\$looks -ge 2\) \{\n    if \(-not \(PressEnter\)\) \{[^\n]*exit 3 \}\n    if \(\$attachedNoted -and \(Note "accepted"\)\) \{ AnswerOldChat; exit 0 \}\n[^\n]*\n    exit 6\n  \}\n  Start-Sleep -Milliseconds 500\n\}\n/)
+  assert.match(code, /\$deadline = \(Get-Date\)\.AddSeconds\(\$TimeoutSeconds\)\n\$seen = ''\nwhile \(\(Get-Date\) -lt \$deadline\) \{\n  \$text = ScreenText \$true\n  \$known = Test-KnownGate \$text\n  if \(\$known -and \$text -ceq \$seen\) \{\n    if \(-not \(PressEnter\)\) \{[^\n]*exit 3 \}\n    if \(\$attachedNoted -and \(Note "accepted"\)\) \{ AnswerOldChat; exit 0 \}\n[^\n]*\n    exit 6\n  \}\n  \$seen = if \(\$known\) \{ \$text \} else \{ '' \}\n  Start-Sleep -Milliseconds 500\n\}\n/)
 })
 
 test('nothing but the whole question: not a question painted half, not the session after it, not the account or limit screens', () => {
