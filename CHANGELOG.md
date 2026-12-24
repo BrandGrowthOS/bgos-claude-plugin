@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.77
+## 0.92.87
 
 Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it. If an older launcher is running, restart hoai and send `/new` again. Without the hoai launcher, even in tmux, the agent keeps the current session open and explains how to reset it locally.
 
@@ -19,6 +19,20 @@ On Mac and Linux, hoai no longer hangs now and then when Claude Code ends by its
 What the agent's connection dealt with itself is remembered across a restart. A `/status` or `/login` that ran does not run again, and a sign-in code that was used or withheld is neither shown to the agent nor answered a second time. A question is no longer taken as answered because the connection wrote something of its own after it, such as the reply to `/new` or `/status`. The question comes back to the agent.
 
 Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
+
+## 0.92.77
+
+An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
+
+The chat goes on whatever share of your 5-hour limit it will use, even all of it. If extra usage is switched on in your Claude account, work past that limit is billed, as always. But if the question says anything HOAI does not know, a price for example, HOAI presses nothing. The agent's log says so in plain words, and you choose. On Windows, a line HOAI cannot read counts as something it does not know, in the usage limit and account questions too.
+
+The same words in the agent's old chat no longer count as the question. Before, HOAI could take them for it and press Enter on whatever stood below, even a question that asks for a permission. Now the question itself must be on the screen.
+
+HOAI also no longer presses Enter after an arrow key when it cannot see on the screen where the arrow went. That is how it accepts the folder trust and bypass questions at a start. Such a start now stops at the question and says so, instead of confirming a choice nobody saw.
+
+Those questions, and the development channels warning, are now read whole too. HOAI used to look for one word, "safety" or "Bypass", anywhere on the screen. A folder with that word in its name, or an old chat that said it, could make HOAI say Yes to a different question: files from outside the folder, a command it should not ask about again, even paid usage credits. Now HOAI presses a key only when the whole question on the screen is one it knows. It leaves every other question to you.
+
+The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper. The Claude Code it starts also no longer fetches its plugin shop from the internet.
 
 ## 0.92.76
 

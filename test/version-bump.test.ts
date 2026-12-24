@@ -42,8 +42,8 @@ test('every place the repo keeps the version really does agree, not just the gat
   const manifest = versions['.claude-plugin/plugin.json']
   assert.ok(pkg && manifest)
   assert.ok(parseSemver(pkg), `${pkg} is not a version the daemons can act on`)
-  // The owner reset release must clear the versions reserved by #511 and #508.
-  for (const basePkg of ['0.92.70', '0.92.71']) {
+  // The owner reset release must clear the versions reserved by #511 and #508, and 0.92.77, which main released with #520.
+  for (const basePkg of ['0.92.70', '0.92.71', '0.92.77']) {
     assert.equal(decideVersionBump({
       headPkg: pkg, headManifest: manifest, basePkg, changedPaths: ['server.ts'],
     }).verdict, 'ok')

@@ -7,7 +7,7 @@
  *
  * What only this file proves: the arrows and the Enter arrive in a real console as ESC [ B, ESC [ A and
  * CR, once each; the rows read back pass the rules; a late repaint gets no second arrow; a screen that
- * changed, another login and a bad argument get nothing; a claude that has ended, or a start that is not
+ * changed, a row nobody could read, another login and a bad argument get nothing; a claude that has ended, or a start that is not
  * its pid's, gets nothing either, asked right before the key; and the watch ends by itself.
  *
  * Run: npx tsx --test test/win32-account-screen.console.test.ts
@@ -20,6 +20,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { consoleAccountScreen, walkAccountScreen, win32AccountHelperArgs } from '../lib/account-keys.mjs'
+import { ACCOUNT_HEAD } from '../lib/account-screen.mjs'
 import { CHAT, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, windowsScreen } from './helpers/account-screens'
 import { scratchDir } from './helpers/scratch-dirs'
 
@@ -58,11 +59,11 @@ setTimeout(() => process.exit(3), 170_000)
 const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-function startFakeClaude(opts: { start?: 'account' | 'confirm' | 'chat'; lateMs?: number; marker?: '>' | '❯'; chat?: string } = {}) {
+function startFakeClaude(opts: { start?: 'account' | 'confirm' | 'chat'; lateMs?: number; marker?: '>' | '❯'; chat?: string; under?: string } = {}) {
   const dir = scratchDir('hoai-account-console-')
   const [script, spec, keys, picks] = ['fake-claude.mjs', 'spec.json', 'keys.txt', 'picks.txt'].map((f) => join(dir, f)) as [string, string, string, string]
   writeFileSync(script, FAKE_CLAUDE)
-  const drawn = (text: string) => (opts.marker === '❯' ? text : windowsScreen(text))
+  const drawn = (text: string) => (opts.marker === '❯' ? text : windowsScreen(text)).replace(ACCOUNT_HEAD, opts.under ? `${ACCOUNT_HEAD}\n${opts.under}` : ACCOUNT_HEAD)
   const screens = { account: [0, 1, 2, 3].map((at) => drawn(accountScreen({ at }))), confirm: [0, 1].map((at) => drawn(confirmScreen({ at }))), chat: [opts.chat ?? CHAT] }
   writeFileSync(spec, JSON.stringify({ start: opts.start ?? 'account', at: { account: 0, confirm: 1 }, lateMs: opts.lateMs ?? 0, screens }))
   const argList = [script, spec, keys, picks].map((a) => psQuote(`"${a}"`)).join(',')
@@ -133,6 +134,19 @@ test('another login on the screen, or none known: not one key reaches the consol
       const result = await answer(claude.pid, login)
       assert.deepEqual([result.outcome, result.gate, result.why], ['refused', 'account', why])
     }
+    await sleep(1_500)
+    assert.deepEqual(claude.keys(), [])
+  } finally {
+    claude.stop()
+  }
+})
+
+test('a row under the heading that nobody could read: not one key reaches the console', { skip, timeout: 240_000 }, async () => {
+  // A sign of two UTF-16 units, alone on its row: many versions of Windows hand over nothing for it, newer ones U+FFFD.
+  const claude = startFakeClaude({ under: '\u{1f6c8}' })
+  try {
+    const result = await answer(claude.pid, LOGIN_B)
+    assert.deepEqual([result.outcome, result.gate, result.why], ['refused', 'account', 'row_unread'], result.words)
     await sleep(1_500)
     assert.deepEqual(claude.keys(), [])
   } finally {
