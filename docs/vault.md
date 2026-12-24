@@ -279,20 +279,21 @@ written as JSON, where a quote or a line break takes two bytes), 16 MiB answer,
 
 ### Which service a key is for
 
-The desktop app decides this from what the agent cannot change: the key's Vault
-name, its env name, and a shape of the key that only one service uses. The
-services are Gemini, OpenAI, Anthropic, OpenRouter, xAI, Groq, Mistral,
-DeepSeek, Perplexity and ElevenLabs. Every sign must agree:
+The desktop app decides this from what the agent cannot change: the key's value,
+its Vault name and its env name. The services are Gemini, OpenAI, Anthropic,
+OpenRouter, xAI, Groq, Mistral, DeepSeek, Perplexity and ElevenLabs. A key is
+sent to one of them only when its value has that service's own shape:
 
-- A name that fits two services is refused (`VAULT_KEY_SERVICE_UNCLEAR`).
-- So is a name or env name with the word azure, bedrock, vertex, proxy,
-  litellm, gateway or aws in it, because that key belongs behind another door.
-- So is a key whose shape contradicts its name.
-- A key with no sign of a service is refused as unknown
-  (`VAULT_KEY_SERVICE_UNKNOWN`).
+- A shape only one service uses is enough by itself: Anthropic, OpenRouter,
+  xAI, Groq and Perplexity keys.
+- A shape several services share also needs the key's Vault name or env name to
+  name that one service: OpenAI, DeepSeek, Mistral, ElevenLabs and Google keys.
+- A name alone never sends a key.
 
-Naming the key after exactly one service, for example Gemini or OpenAI, settles
-the first and the last.
+Everything else is refused and the key is not sent: a name that fits two
+services, a name or env name of another provider, a gateway or a proxy (for
+example Azure, Bedrock, Vertex, Together or LiteLLM), and a shape that does not
+fit the named service.
 
 ### Refusals
 
@@ -309,7 +310,7 @@ the first and the last.
 | `VAULT_KEY_DESKTOP_OLD`, `VAULT_KEY_DESKTOP_REFUSED` | The desktop app needs an update, or a restart |
 | `VAULT_KEY_APP_NOT_READY` | The desktop app is not signed in or did not answer |
 | `VAULT_KEY_NOT_ALLOWED` | HOAI could not confirm this agent may use this key |
-| `VAULT_KEY_SERVICE_UNKNOWN` | Nothing says which service the key is for. It was not sent |
+| `VAULT_KEY_SERVICE_UNKNOWN` | HOAI does not know which service the key is for. It was not sent |
 | `VAULT_KEY_SERVICE_UNCLEAR` | HOAI could not tell for sure which service the key is for. It was not sent |
 | `VAULT_KEY_WRONG_HOST` | The key belongs to another service than the address |
 | `VAULT_KEY_BAD_REQUEST`, `VAULT_KEY_DIGEST_MISMATCH` | The desktop app could not match the request to what was signed. Nothing was sent |

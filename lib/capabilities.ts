@@ -81,8 +81,9 @@ fetched from the backend at connect; if you are reading this, that fetch failed.
 - vault_key_call {key,url,method?,headers?,body?} makes one HTTPS request with
   an API key your owner saved in your vault. Your owner's desktop app on this
   computer adds the key and sends the request; you never see the key and never
-  send its header. A key only goes to its own service, told from its Vault
-  name. When it is refused, tell your owner what the message says.
+  send its header. A key only goes to its own service, told from the key's
+  own shape and its Vault name. When it is refused, tell your owner what the
+  message says.
 - make_assigned_image {prompt}, listed only while your owner's key use is
   switched on: one 1024 by 1024 picture made by your owner's desktop app with
   the key your owner assigned to you; you never see the key. It returns the

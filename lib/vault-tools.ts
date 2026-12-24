@@ -96,7 +96,7 @@ const descriptions: Record<VaultToolName, string> = {
   vault_fill_prepare:
     'Prepare a one-use fill of a saved login into the HOAI desktop browser. Builds and signs the fill intent on this host and returns {ticket, sessionId, tabId, origin, request:{intent, signature}}; pass them unchanged to hoai_vault_fill. Refused until the owner has pinned this host. ',
   vault_key_call:
-    "Make one HTTPS request with an API key your owner saved in your vault, for example a Gemini or OpenAI key. Your owner's HOAI desktop app on this computer adds the key and sends the request; you never see the key. A key only goes to its own service, told from its Vault name. Returns {ok, status, contentType, body} (bodyBase64 instead of body when the answer is not text), or {ok, status, contentType, path, bytes} when the body is large (text over 32 KiB, anything else over 8 KiB) and was saved to a file in your folder, kept 7 days. A refusal returns {ok: false, code, message}: tell your owner what the message says. ",
+    "Make one HTTPS request with an API key your owner saved in your vault, for example a Gemini or OpenAI key. Your owner's HOAI desktop app on this computer adds the key and sends the request; you never see the key. A key only goes to its own service, told from the key's own shape and its Vault name. Returns {ok, status, contentType, body} (bodyBase64 instead of body when the answer is not text), or {ok, status, contentType, path, bytes} when the body is large (text over 32 KiB, anything else over 8 KiB) and was saved to a file in your folder, kept 7 days. A refusal returns {ok: false, code, message}: tell your owner what the message says. ",
 }
 
 export const VAULT_TOOL_DECLS = (Object.keys(schemas) as VaultToolName[]).map((name) => ({
