@@ -1492,6 +1492,23 @@ test('a fire put into a running turn is over only once a later prompt ran to its
   assert.equal(runOf(vera, wake), 'over', 'cards run in order, so it was in one of the turns before')
 })
 
+test('two fires wait in line, the first one ends and the agent dies: the second is not over, so it comes back', (t) => {
+  for (const frameOf of [wakeFrame, n8nReminderFrame]) {
+    const vera = fleetHost(t).agent('vera', '909', 5001)
+    const [first, second] = [frameOf(vera.chatId), frameOf(vera.chatId)]
+    const prompt = vera.card(first)
+    vera.card(second)
+    vera.hook('UserPromptSubmit', { prompt })
+    vera.pump()
+    vera.privateCall()
+    stop(vera)
+    assert.equal(runOf(vera, first), 'over', frameOf.name)
+    assert.notEqual(runOf(vera, second), 'over', `${frameOf.name}: it was in line behind the turn that stopped, and never ran`)
+    vera.restart()
+    assert.notEqual(runOf(vera, second), 'over', `${frameOf.name}: a restart hands it back`)
+  }
+})
+
 test('a fire whose own prompt comes after all is open again until that turn stops', (t) => {
   const vera = fleetHost(t).agent('vera', '909', 5001)
   const wake = wakeFrame(vera.chatId)

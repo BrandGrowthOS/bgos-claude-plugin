@@ -18236,7 +18236,12 @@ function tellStoppedJobs(): void {
     log(`update deadline: the restart stopped ${record.jobs.length} background job${record.jobs.length === 1 ? '' : 's'}; telling the agent which`)
     void channelNotify(() => ({ content, meta: { event_type: 'jobs_stopped', ts: new Date().toISOString() } }))
       .then(spend)
-      .catch((err) => log(`update deadline: the stopped jobs notice was not delivered: ${err}`))
+      .catch((err) => {
+        log(`update deadline: the stopped jobs notice was not delivered: ${err}`)
+        // The record is still there. Tried again by this daemon, or the agent hears of it only at the next start.
+        stoppedJobsTold = false
+        setTimeout(tellStoppedJobs, 30_000).unref()
+      })
   } catch (err) {
     log(`update deadline: the stopped jobs record was not read: ${String(err).slice(0, 120)}`)
   }
