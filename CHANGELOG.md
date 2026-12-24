@@ -14,6 +14,8 @@ An agent restarted during a usage limit also gets its card to carry on, which wa
 
 When you switch the Claude login after an agent hit its usage limit, the Helper now knows the limit was on the old login, also when it had not looked at the login in between. It answers the limit screen with the safe choice within a few minutes, where it used to wait for the reset, which can be days away. If it was the login you had just switched to that hit the limit, your next switch frees the agent too.
 
+When the Claude login on a computer changes, you now get one message about it, and no longer one from every agent. It names the agents that are back by then. Its agents agree among themselves which one writes to you. If that one cannot reach you, another does it about a minute later. The next login change gives you a new message, and so does each other computer. An agent you put on a saved Claude account in the app still tells you about itself.
+
 ## 0.92.76
 
 After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
