@@ -235,7 +235,7 @@ import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
 import { createPrivateTurnTracker, emailSendBasis, ownerOnlyTurn, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
-import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
+import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine, scheduledFireOf } from './lib/private-turn.mjs'
 import { createOwnerWakes, isOwnerOnlyTurn, scheduledWakeTaskId } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
@@ -3165,6 +3165,8 @@ type ChannelMessage = {
   fromHuman: boolean
   agentOrigin?: AgentOriginLike | null
   refused?: boolean
+  /** The delivery's key in the handled record (privateFireKey), for a scheduled fire whose run is over. */
+  fireKey?: string | null
 }
 
 let providerPeerIds: ReadonlySet<string> | null = null
@@ -3177,6 +3179,8 @@ let providerPeerIds: ReadonlySet<string> | null = null
  * is spelled here and nowhere else (test/schedule-grant-run.test.ts fails a card sent any other way).
  * `quiet` names what the card is to the quiet turn hold (lib/quiet-turn.mjs, 2026-11-11): a card the server stamped for the
  * owner, one that holds nobody's words, or a Stop. A card that names nothing waits while the owner's trusted turn runs.
+ * A scheduled fire whose run is over is not sent again, whichever lane brings it (feedback 6d1dfdb9): a card is a full
+ * prompt. Asked when the card is built, because it can wait minutes in the holds while its run ends.
  */
 function channelNotify(
   makeCard: () => ChannelCardParams | null,
@@ -3195,6 +3199,14 @@ function channelNotify(
   const otherAction = action?.userId && action.userId !== USER_ID
   let refusal: Promise<void> | undefined
   const build = () => {
+    if (message?.fireKey && privateFires.runs()(message.fireKey) === 'over') {
+      message.refused = true
+      // Dealt with here, so the delivery proof does not wait for it.
+      deliveryProof.noteSettled(message.messageId)
+      if (pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
+      log(`Scheduled fire not sent again: message ${message.messageId} in chat ${message.chatId} already ran`)
+      return null
+    }
     // Check the running brain and the current peer list after every hold.
     if (!hasProviderBridge(process.env)) return makeCard()
     const otherSender = stampedSender ?? (isOtherProviderPeer(sourceAssistantId, providerPeerIds) ? 'peer' : null)
@@ -12872,7 +12884,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
   // writes the agent's private turn marker (lib/floor-state.mjs findOwnAttachedKey, the third review of c69224fe), and
   // none once that session ended, so the first prompt of the session a /clear starts writes its own (the fourth).
   if (floorEntrySession(liveSessionId, hookEndedSessionId) !== floorEntrySessionWritten) markFloorAttachedIfHolder()
-  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt })
+  if (event.name === 'SessionEnd') privateTurns.end({ at: lineAt, startedAt: line?.startedAt, sessionEnded: true })
   // The session that ran a granted scheduled run is gone: the run is over, and what waited is delivered.
   if (event.name === 'SessionEnd') scheduleGrantRuns.end('session ended')
   if (event.name === 'SessionEnd') quietTurns.recheck()
@@ -13926,7 +13938,13 @@ async function pollChat(chatId: string): Promise<void> {
       // history on every boot. This is the one poll where the fetch is FULL
       // (forceFull on isBootPoll), which is why the older rows are in hand at
       // all.
+      //
+      // A scheduled fire that already ran is not among them (feedback 6d1dfdb9):
+      // each one handed back is a full prompt with every hook, and one agent sat
+      // hours behind a run of them. One line here says how many were left out.
       if (isBootPoll) {
+        const runs = privateFires.runs()
+        const firesLeftOut: number[] = []
         const recoveredIds = new Set(
           selectRestartRecoveryIds({
             rows: pollForwardableRows.map((m) => ({
@@ -13935,12 +13953,20 @@ async function pollChat(chatId: string): Promise<void> {
               pendingEmptySystem: isPendingEmptySystem(m),
               sentDateMs: sentDateToMs(m.message.sentDate),
               emailHanded: isExternalEmailSenderType(pollSenderTypeOf(m)) && handedEmails.has(chatId, m.message.id),
+              fire: scheduledFireOf({ senderType: pollSenderTypeOf(m), eventMeta: m.message.eventMeta, messageId: m.message.id }, runs),
             })),
             lastSeen,
             maxForward: MAX_RESTART_RECOVERY_FORWARD,
             nowMs: Date.now(),
+            onFireLeftOut: (id) => firesLeftOut.unshift(id),
           }),
         )
+        if (firesLeftOut.length) {
+          log(
+            `Restart recovery: ${firesLeftOut.length} scheduled fire(s) of chat ${chatId} not sent again: ` +
+              `they already ran, or a newer run of the same task stands for them (ids ${firesLeftOut.join(', ')})`,
+          )
+        }
         if (recoveredIds.size) {
           const already = new Set(newUserMessages.map((m) => m.message.id))
           const recovered = pollForwardableRows.filter(
@@ -14425,6 +14451,7 @@ async function pollChat(chatId: string): Promise<void> {
 
       const pollMessage: ChannelMessage = {
         chatId, messageId: msg.message.id, payload: msg.message, fromHuman: pollFromHuman && pollSenderType === 'user', agentOrigin: pollAgentOrigin,
+        fireKey: privateFireKey({ senderType: pollSenderType, eventMeta: msg.message.eventMeta, messageId: msg.message.id }),
       }
       // An email is never a person's meeting turn, whatever chat it sits in.
       const meetingId = pollIsEmail ? undefined : meetingIdByChatId.get(chatId)
@@ -19088,7 +19115,10 @@ async function forwardStreamInbound(
     }
     log(`Stream replay message in chat ${chatId}: "${content.slice(0, 100)}${content.length > 100 ? '...' : ''}"`)
     try {
-      const streamMessage: ChannelMessage = { chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman, agentOrigin: view.agentOrigin }
+      const streamMessage: ChannelMessage = {
+        chatId, messageId: view.messageId, payload: view.raw, fromHuman: streamFromHuman, agentOrigin: view.agentOrigin,
+        fireKey: privateFireKey({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, messageId: view.messageId }),
+      }
       const streamActor = privateActor({ senderType: isSystem ? 'system' : view.senderKind, senderUserId: privateSenderUserId(view.raw), agentOrigin: view.agentOrigin, eventMeta: view.eventMetaRaw })
       const streamGrant = scheduleGrantOf({ senderType: isSystem ? 'system' : view.senderKind, eventMeta: view.eventMetaRaw, actingUserId: streamActor, chatId })
       const humanHandoff = trackMessageOperation(() =>
@@ -20750,7 +20780,10 @@ function connectWebsocket(): void {
         fromHuman: wsFromHuman,
         via: 'ws',
       })) return
-      const wsMessage: ChannelMessage = { chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user', agentOrigin: wsAgentOrigin }
+      const wsMessage: ChannelMessage = {
+        chatId, messageId, payload, fromHuman: wsFromHuman && wsSenderType === 'user', agentOrigin: wsAgentOrigin,
+        fireKey: privateFireKey({ senderType: wsSenderType, eventMeta: payload?.eventMeta ?? payload?.event_meta, messageId }),
+      }
       const wsSenderUserId = wsRoomAgent ? roomAgentUserId(wsRoomAgent) : senderUserIdOf(payload)
       // An email has no human sender, nor has another agent's message, and the
       // owner fallback must not stand in.
