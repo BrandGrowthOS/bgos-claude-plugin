@@ -374,10 +374,24 @@ daemon's word for a switch right before the limit, whose record can still name t
 
 A request names the person, not the organization. So the login in use must have been signed in before the stop
 (`profileFetchedAt` earlier than it: no sign in since), no other organization of that person may be known to the watcher
-since it started, and another login read before the limit must be known by its id. Else it stays "not known". What is left:
-a switch in the Accounts page moves the agent to a saved login, whose time can be days old, and a restarted watcher has
-forgotten the other organization. Both need a second refusal or a stop with no read, and cost one Enter on the safe choice
-or one restart when the owner goes back to the limited login.
+since it started, and another login read before the limit must be known by its id. Else it stays "not known".
+
+**One person, two organizations** (25 Dec 2026). Both rules can still write down the wrong organization of the right person.
+The agent daemon's record of the stop (lib/limit-wake-record.mjs) has the organization too, so while that person is signed
+in it decides (`organizationAtStop`): the login in use is at its limit although another one was written down (no key), or
+is free although it was written down (usage is back). The second lets a key out, so it needs all of this:
+- the watcher read no login in the time before the limit, for example because it had just started;
+- the switch and the refused request came together (`refusedAroundSignIn`: sent before the account file dates that login, or
+  less than a second after). Sent later, it ran on the login in use, and a record of another login is from before the switch,
+  since the daemon looks every 30 s;
+- the session ran on that person, and on nobody else, from a minute before the stop.
+
+What stays: all of that, and in between the owner visited another person's login for a moment while the agent did nothing.
+Then there is one Enter on the safe choice for nothing, maybe a restart, and after that only the reset counts.
+A record that is missing, or older than the stop, decides nothing. Then the cost of a wrong organization is one Enter on the
+safe choice and up to three restarts for nothing when the owner goes back to the limited login, after which only the reset
+counts, or an agent that waits for the reset on a free login. A guard on the organizations the watcher has seen was not
+taken: everybody with two of them would wait for the reset on a night like 23 Dec.
 
 A stop kept with a failed restart (`limitRestart.stop`) can meet its next refusal before its login was read. The reads
 around that refusal may name a login the old session does not speak for, so they do not count for it. The same rule does,

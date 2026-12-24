@@ -16,7 +16,7 @@
  * switch counts.
  *
  * Everything is a fake: the disk, the clock, tmux, the Windows helper and the status read. The daemon's own record
- * (lib/limit-wake-record.mjs) is left out but for one test: it is another proof, and these tests are about this one.
+ * (lib/limit-wake-record.mjs) is left out but where a test writes it (`daemonSays`): it is another proof.
  *
  * Run: npx tsx --test test/watcher-limit-switch-after.test.ts
  */
@@ -27,7 +27,7 @@ import assert from 'node:assert/strict'
 
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
-import { accountTokenFrom, createStatusReader, loginAfterLimit, peekAccount } from '../lib/claude-account-id.mjs'
+import { accountTokenFrom, createStatusReader, limitOnLoginNow, loginAfterLimit, noteAccountFile, peekAccount, refusedAroundSignIn } from '../lib/claude-account-id.mjs'
 import { accountAtLimitFrom } from '../lib/limit-screen.mjs'
 import { loginTokenOf } from '../lib/limit-wake-record.mjs'
 import { LIMIT_WATCH_FILE_NAME, runLimitPass } from '../lib/watcher-limit.mjs'
@@ -57,6 +57,7 @@ const UUID: Record<Name, string> = { A: 'a1111111-1111-4111-8111-111111111111', 
 const emailOf = (name: Name) => `${name[0]!.toLowerCase()}@seats.example.test`
 const orgOf = (name: Name) => (name === 'A2' ? '99999999-7f42-4b9a-9c1e-0a7e3b2f6d10' : FIXTURE_ORG)
 const tokenOf = (name: Name) => seatToken(name[0]!, orgOf(name))
+const byIdOf = (name: Name) => accountTokenFrom(JSON.stringify({ loggedIn: true, accountUuid: UUID[name] }))!
 /** What Claude Code writes on a request: the account it runs on, hashed with the session's id. */
 const stampOf = (name: Name, sessionId = SID) => createHash('sha256').update(`${sessionId}:${UUID[name]}`).digest('hex')
 
@@ -73,6 +74,29 @@ const turnLine = (atMs: number) => JSON.stringify({ type: 'assistant', timestamp
 const accountFile = (name: Name, profileFetchedAt: unknown) =>
   JSON.stringify({ numStartups: 7, oauthAccount: { accountUuid: UUID[name], emailAddress: emailOf(name), organizationUuid: orgOf(name), ...(profileFetchedAt === undefined ? {} : { profileFetchedAt }) } })
 
+/** Every run of eight characters of what names an account: its id, email, organization, stamp and one way names, so a bare
+ *  hash or the piece of a file that an error quotes counts too. */
+const PIECE = 8
+const accountPieces = new Set<string>()
+for (const name of ['A', 'A2', 'B', 'C'] as const) {
+  const hashes = [tokenOf(name), byIdOf(name), loginTokenOf(accountFile(name, 1))!].map((token) => token.split(':')[1]!)
+  for (const secret of [UUID[name], emailOf(name), orgOf(name), stampOf(name), ...hashes]) for (let i = 0; i + PIECE <= secret.length; i++) accountPieces.add(secret.slice(i, i + PIECE))
+}
+/** The watch record may hold a one way token in two places, where it says whose limit it was. Nowhere else, and no other file. */
+function withoutItsTokens(text: string) {
+  const record = JSON.parse(text)
+  for (const agent of Object.values(record.agents ?? {}) as any[]) {
+    for (const [holder, key] of [[agent.limitAccount, 'token'], [agent.limitRestart?.stop, 'account']] as const) {
+      if (typeof holder?.[key] === 'string') assert.match(holder[key], /^(seat|account):[0-9a-f]{32}$/)
+      if (holder) delete holder[key]
+    }
+  }
+  return JSON.stringify(record)
+}
+function noAccountIn(where: string, text: string) {
+  for (let i = 0; i + PIECE <= text.length; i++) if (accountPieces.has(text.slice(i, i + PIECE))) assert.fail(`${where} names an account: ${text.slice(Math.max(0, i - 40), i + 40)}`)
+}
+
 const PICKER = limitScreen('week-picker-far')
 const IDLE = limitScreen('week-resumed')
 /** The same screen with its pointer on another choice. */
@@ -84,9 +108,10 @@ type Platform = 'win32' | 'linux' | 'darwin'
  * first read since the limit, then the ones a test asks for. `logins`: which account a status read finds, by time.
  * `calmFile` and `file`: `.claude.json` before the limit and since (null: none). `request`: the line of the refused
  * request (null: Claude Code wrote none). `configDir`: an agent with a Claude folder of its own.
+ * `byId`: a status read gives the account's own id, not its organization and email.
  * `restart`: the Helper may restart the agent, and it comes back; 'fails': no restart goes out, the old session stays.
  */
-function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFile?: string | null; file?: string | null; request?: string | null; screen?: string; configDir?: string; restart?: boolean | 'fails'; onEnter?: (nowMs: number) => string | null } = {}) {
+function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFile?: string | null; file?: string | null; request?: string | null; screen?: string; configDir?: string; restart?: boolean | 'fails'; byId?: boolean; onEnter?: (nowMs: number) => string | null } = {}) {
   const platform = o.platform ?? 'win32'
   const win = platform === 'win32'
   const sep = win ? '\\' : '/'
@@ -151,7 +176,7 @@ function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFil
   // The Helper's own reader and read log, over a fake `claude auth status`.
   const logins: Array<[number, Name]> = [...(o.logins ?? [[SIGNED_IN_AT, 'B'] as [number, Name]])]
   const loginNow = () => logins.filter(([from]) => from <= nowMs).at(-1)?.[1] ?? 'A'
-  const reader = createStatusReader({ now: () => nowMs, read: async () => ({ read: true, signedIn: true, account: tokenOf(loginNow()) }) })
+  const reader = createStatusReader({ now: () => nowMs, read: async () => ({ read: true, signedIn: true, account: o.byId ? byIdOf(loginNow()) : tokenOf(loginNow()) }) })
   const logs: string[] = []
   const restarts: number[] = []
   const ctx: any = {
@@ -177,14 +202,24 @@ function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFil
   }
   if (!win) assert.ok(agentServiceNamesFor('912', home, platform)!.current.tmuxSocket)
   const watchPath = state('watcher', LIMIT_WATCH_FILE_NAME)
+  // The files Claude Code and the agent's daemon write are theirs to fill. Every other one is the Helper's.
+  const wakePath = state('912', 'limit-wake', 'limit-wake.json')
+  const ownFiles = new Set([transcript, wakePath])
+  const filesSeen = new Map<string, string>()
+  let logsSeen = 0
   const pass = async (ms: number) => {
     nowMs = ms
     const out = (await runLimitPass(ctx)).agents[0] as any
     for (let i = 0; i < 3; i++) await new Promise((done) => setImmediate(done)) // a read this look started answers before the next one
     assert.deepEqual(secretTouched, [], 'the credential file was touched')
-    const written = `${logs.join('\n')}\n${fs.readFile(watchPath) ?? ''}`
-    for (const name of ['A', 'A2', 'B', 'C'] as const) for (const secret of [UUID[name], emailOf(name), orgOf(name), stampOf(name)]) assert.ok(!written.includes(secret), 'an account was written down')
-    assert.doesNotMatch(logs.join('\n'), /seat:|account:/, 'an account token was logged')
+    noAccountIn('the log', logs.slice(logsSeen).join('\n'))
+    logsSeen = logs.length
+    noAccountIn('the answer of a look', JSON.stringify(out))
+    for (const [file, text] of fs.files) {
+      if (ownFiles.has(file) || /[\\/]\.claude\.json$/.test(file) || filesSeen.get(file) === text) continue
+      filesSeen.set(file, text)
+      noAccountIn(file, file === watchPath ? withoutItsTokens(text) : text)
+    }
     return out
   }
   const signInAt = (name: Name, atMs: number) => {
@@ -204,7 +239,7 @@ function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFil
     assert.equal((await pass(FIRST_READ_AT)).outcome, 'limited', 'no read since the limit has answered yet')
   }
   return {
-    fs, ctx, logs, append, accountPath, restarts,
+    fs, ctx, logs, append, accountPath, transcriptPath: transcript, wakePath, restarts,
     entered: () => entered,
     record: () => JSON.parse(fs.readFile(watchPath) ?? '{"agents":{}}').agents['912'] ?? null,
     look: async (ms = LOOK_AT) => {
@@ -216,6 +251,11 @@ function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFil
     /** The owner signs in to this account now: the status read and the account file both say so from here on. */
     signIn: (name: Name) => signInAt(name, nowMs),
     signInAt,
+    /** The agent's daemon writes down now that the stop began on this login (lib/limit-wake.ts). */
+    daemonSays: (name: Name) => {
+      fs.writeFile(wakePath, JSON.stringify({ login: loginTokenOf(accountFile(name, 1)), woke: null }))
+      fs.touch(wakePath, nowMs)
+    },
   }
 }
 
@@ -260,7 +300,7 @@ test('a switch 5 s BEFORE the limit presses nothing, whichever account the refus
   await held('request on the new account', { logins: [[before, 'B']], file: accountFile('B', before), request: requestLine(REQUEST_AT, 'B') })
 })
 
-test('a switch before the limit whose profile was fetched again after it presses nothing: the limit was on the new account', async () => {
+test('a switch before the limit whose profile was fetched again after it: nothing is pressed when the refused request names the new account', async () => {
   await held('fetched again', { logins: [[LIMIT_AT - 5 * SEC, 'B']], file: accountFile('B', LIMIT_AT + 20 * SEC), request: requestLine(REQUEST_AT, 'B') })
 })
 
@@ -624,6 +664,339 @@ test('the account file is caught half written when the refused request is matche
   v.fs.writeFile(v.accountPath, calm)
   await looks(v, 2 * MIN)
   assert.equal(v.record().limitAccount.token, tokenOf('A'))
+})
+
+// -- one failed read, and the bugs checker B planted that no test saw -----------------------------------------------
+
+/** Some reads of this file fail from now on, as the real ones do: they give null. `fails` is asked at every read of it. */
+function failReads(w: ReturnType<typeof night>, path: string, fails: (atMs: number) => boolean) {
+  const { readFile, readTail } = w.fs
+  const seen = { failed: 0 }
+  const failsNow = (p: string) => p === path && fails(w.now()) && ++seen.failed > 0
+  w.fs.readFile = ((p: string) => (failsNow(p) ? null : readFile(p))) as typeof readFile
+  w.fs.readTail = ((p: string, n: number) => (failsNow(p) ? null : readTail(p, n))) as typeof readTail
+  return seen
+}
+
+test('one failed read of the account file or the transcript, whichever read of that look it is: the next look has the answer', async () => {
+  for (const which of ['accountPath', 'transcriptPath'] as const) {
+    for (const nth of [1, 2]) {
+      const w = night()
+      let reads = 0
+      const seen = failReads(w, w[which], (atMs) => atMs === LOOK_AT && ++reads === nth)
+      await w.look()
+      assert.equal(seen.failed, 1, `${which}: that look reads it ${nth} times`)
+      await w.look(LOOK_AT + 75 * SEC)
+      assert.equal(w.record().limitAccount.token, tokenOf('A'), `${which}, read ${nth}`)
+      // A look that did not see the limit asked for no login either: the key takes one look more.
+      await w.look(LOOK_AT + 150 * SEC)
+      assert.equal(w.entered(), 1, `${which}, read ${nth}`)
+    }
+  }
+})
+
+test('the account file or the transcript is held for some minutes, and only the refused request can say whose limit it is: asked until it can', async () => {
+  for (const which of ['accountPath', 'transcriptPath'] as const) {
+    const w = night({ logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR) })
+    noReadBefore(w)
+    let look = 0
+    const seen = failReads(w, w[which], (atMs) => {
+      const firstOfLook = atMs !== look
+      look = atMs
+      // Each look finds the limit in the transcript, with its first read of it: only the reads for the proof fail.
+      return atMs >= LOOK_AT && atMs < LOOK_AT + 3 * MIN && (which === 'accountPath' || !firstOfLook)
+    })
+    await w.look()
+    await w.look(LOOK_AT + 75 * SEC)
+    assert.ok(seen.failed >= 2, which)
+    assert.equal(w.record()?.limitAccount, undefined, `${which}: nothing is written down as not known`)
+    await w.look(LOOK_AT + 3 * MIN)
+    assert.equal(w.record().limitAccount.token, tokenOf('A'), which)
+    w.signIn('B')
+    await looks(w, 15 * MIN)
+    assert.equal(w.entered(), 1, which)
+  }
+})
+
+test('a transcript that stays unreadable for the proof: no key, and after seven minutes nobody asks any more', async () => {
+  const w = night()
+  let look = 0
+  const seen = failReads(w, w.transcriptPath, (atMs) => {
+    const firstOfLook = atMs !== look
+    look = atMs
+    return atMs >= LOOK_AT && atMs < LOOK_AT + 20 * MIN && !firstOfLook
+  })
+  await looks(w, 10 * MIN)
+  const asked = seen.failed
+  assert.ok(asked >= 3)
+  assert.equal((await looks(w, 30 * MIN)).outcome, 'limited')
+  assert.deepEqual([seen.failed, w.entered(), w.record()?.limitAccount], [asked, 0, undefined])
+})
+
+test('a transcript that was read and holds no such request is an answer: not known, written down at that look', async () => {
+  for (const request of [null, requestLine(LIMIT_AT + SEC, 'A')]) {
+    const w = night({ request })
+    await w.look()
+    assert.deepEqual(w.record().limitAccount, { limitAt: iso(LIMIT_AT), token: null })
+    assert.match(w.logs.join('\n'), /not known \(the refused request was not found\)/)
+  }
+})
+
+test('the refused request was sent 10 s before its limit at most: an earlier one is another request', async () => {
+  const early = night({ request: requestLine(LIMIT_AT - 10 * SEC, 'A') })
+  assert.equal((await early.look()).outcome, 'freed', 'at the bound')
+  await held('a millisecond earlier', { request: requestLine(LIMIT_AT - 10 * SEC - 1, 'A') })
+  const calm = accountFile('A', LIMIT_AT - 3 * HOUR)
+  for (const [ms, named] of [[10 * SEC, true], [10 * SEC + 1, false]] as const) {
+    const transcript = `${requestLine(LIMIT_AT - ms, 'A')}\n${limitLine(LIMIT_AT)}`
+    assert.equal(limitOnLoginNow({ accountFile: calm, transcript, limitAtMs: LIMIT_AT, stopAtMs: LIMIT_AT, account: tokenOf('A'), before: null, ids: null }), named)
+  }
+})
+
+test('the account file named the next login already when the status read still gave the one before: that id is not taken for its own', async () => {
+  // The read says A, the file says C, and C hits the limit. Taking C's id for A's would prove the limit to be A's.
+  const w = night({ calmFile: accountFile('C', BEFORE_READ_AT - SEC), request: requestLine(REQUEST_AT, 'C'), screen: pointerOn('3. Upgrade') })
+  await w.look()
+  assert.equal(w.record().limitAccount.token, null)
+  assert.match(w.logs.join('\n'), /not known \(the login from before was never seen in the account file\)/)
+  w.signIn('C')
+  w.show(PICKER)
+  assert.equal((await looks(w, 20 * MIN)).outcome, 'limited')
+  assert.equal(w.entered(), 0, 'C is at its limit')
+})
+
+test('a status read that gives the account by its own id is matched with the refused request too', async () => {
+  const w = night({ byId: true })
+  assert.equal((await w.look()).outcome, 'freed')
+  assert.equal(w.record().limitAccount.token, byIdOf('A'))
+})
+
+test('the Helper first saw this login at a limit, and the agent is refused once more: that look learned whose it is, so the switch after it counts', async () => {
+  const w = night({ logins: [], calmFile: null, file: accountFile('A', LIMIT_AT - 3 * HOUR) })
+  await looks(w, 6 * MIN)
+  assert.equal(w.record().limitAccount.token, tokenOf('A'))
+  refused(w, 'A')
+  const again = w.now() + 20 * SEC
+  w.signInAt('B', again + 15 * SEC)
+  await looks(w, 10 * MIN)
+  assert.deepEqual(w.record().limitAccount, { limitAt: iso(again), token: tokenOf('A') })
+  assert.equal(w.entered(), 1)
+})
+
+test('a kept stop whose account is known keeps it, also when the refused requests would name the login in use now', async () => {
+  const w = night({ screen: pointerOn('3. Upgrade'), restart: 'fails' })
+  await looks(w, 5 * MIN)
+  const stop = { at: iso(LIMIT_AT), account: tokenOf('A') }
+  assert.deepEqual([w.restarts.length, w.record().limitRestart.stop], [1, stop])
+  // The Helper started again and knows no id. The other organization of that person comes back with the old time in
+  // its account file, as a tool that puts a saved login back leaves it, and the agent is refused once more.
+  w.ctx.readAccount.ids.clear()
+  w.signInAt('A2', LIMIT_AT - HOUR)
+  await looks(w, 5 * MIN)
+  refused(w, 'A')
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 5 * MIN)
+  assert.equal(w.record().limitAccount.token, tokenOf('A2'), 'the reads around that refusal')
+  assert.deepEqual(w.record().limitRestart.stop, stop)
+  // Back to the limited one: no key on a screen that is safe now.
+  w.signIn('A')
+  w.show(PICKER)
+  await w.look(w.now() + 3 * MIN) // starts a read of the login now, and the last one is too old to answer for it
+  await looks(w, 2 * HOUR)
+  assert.equal(w.entered(), 0)
+})
+
+// -- one person, two organizations: the request names the person, the agent's daemon the organization ----------------
+
+test('the limit was on the second organization, unseen, and the first one was written down: back on the second one no key goes out, and the next switch frees the agent', async () => {
+  // While it is back there, one of the files that say so cannot be read: no reason to let the key out either.
+  for (const held of [null, 'transcriptPath', 'wakePath', 'half written'] as const) {
+    const w = night({ logins: [[LIMIT_AT - 5 * SEC, 'A2'], [SIGNED_IN_AT, 'B']], screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await w.look()
+    w.daemonSays('A2')
+    assert.deepEqual([w.record().limitAccount.token, w.restarts.length], [tokenOf('A'), 1], 'nothing on this computer named the second one before')
+    w.signIn('A2')
+    w.show(PICKER)
+    let look = 0
+    let onA2 = true
+    if (held === 'half written') w.fs.writeFile(w.wakePath, w.fs.readFile(w.wakePath)!.slice(0, 20))
+    else if (held) {
+      failReads(w, w[held], (atMs) => {
+        const firstOfLook = atMs !== look
+        look = atMs
+        return onA2 && (held === 'wakePath' || !firstOfLook) // the limit itself is found with the first read of a look
+      })
+    }
+    await w.look(w.now() + 3 * MIN) // starts a read of the login now, and the last one is too old to answer for it
+    assert.equal((await looks(w, HOUR)).outcome, 'limited')
+    assert.deepEqual([w.entered(), w.restarts.length], [0, 1], `it is at its limit (${held})`)
+    onA2 = false
+    w.signIn('B')
+    await looks(w, 15 * MIN)
+    assert.equal(w.entered(), 1, 'the switch to a free login still counts')
+  }
+})
+
+test('a daemon record that names the login in use now holds nothing back when the refused request names another person, or when it is an old one', async () => {
+  // Written late, after the switch: the first login the daemon saw at this stop was the new one already.
+  const late = night({ screen: pointerOn('3. Upgrade') })
+  late.append(requestLine(LIMIT_AT - 4 * MIN, 'A'))
+  await late.look()
+  late.daemonSays('B')
+  late.show(PICKER)
+  await looks(late, 5 * MIN)
+  assert.equal(late.entered(), 1, 'the night, with a late record')
+  // The same, and back on the limited login before a key could go out.
+  const back = night({ screen: pointerOn('3. Upgrade') })
+  back.append(requestLine(LIMIT_AT - 4 * MIN, 'A'))
+  await back.look()
+  back.daemonSays('B')
+  back.signIn('A')
+  await back.look(back.now() + 3 * MIN) // starts a read of the login now; until it answers the daemon's word counts, as before
+  back.show(PICKER)
+  assert.equal((await looks(back, HOUR)).outcome, 'limited')
+  assert.equal(back.entered(), 0, 'A is at its limit')
+  // Left from an earlier stop, on the other organization, which has usage now.
+  const old = night({ screen: pointerOn('3. Upgrade') })
+  old.daemonSays('A2')
+  await old.look()
+  assert.equal(old.record().limitAccount.token, tokenOf('A'))
+  old.signIn('A2')
+  old.show(PICKER)
+  await looks(old, 15 * MIN)
+  assert.equal(old.entered(), 1, 'a record from before this stop')
+  // From just before a switch that came right before the limit: A is free, and the owner goes back to it.
+  const before = LIMIT_AT - 5 * SEC
+  const free = night({ logins: [[before, 'B']], file: accountFile('B', before), request: requestLine(REQUEST_AT, 'B') })
+  await free.look()
+  free.daemonSays('A')
+  await looks(free, 5 * MIN)
+  assert.equal(free.entered(), 0, 'B is at its limit')
+  free.signIn('A')
+  await looks(free, 15 * MIN)
+  assert.equal(free.entered(), 1, 'back on a free login')
+})
+
+test('somebody with two organizations, both seen by the Helper, is freed on a night like 23 Dec as anybody is', async () => {
+  const w = night()
+  noteAccountFile(w.ctx.readAccount.ids, accountFile('A2', 1))
+  assert.equal((await w.look()).outcome, 'freed')
+  assert.equal(w.entered(), 1)
+})
+
+test('the Helper started again around the limit and wrote down the second organization, which is free: the daemon, who saw the first one, is believed', async () => {
+  const start = async (next: Name, asked: Name, earlier: Name[], before = LIMIT_AT - 1500) => {
+    const w = night({ logins: [[before, next]], calmFile: null, file: accountFile(next, before), request: requestLine(REQUEST_AT, asked) })
+    noReadBefore(w)
+    earlier.forEach((name, i) => w.append(requestLine(LIMIT_AT - (2 - i) * MIN + 30 * SEC, name)))
+    await w.look()
+    assert.deepEqual([w.record().limitAccount.token, w.entered()], [tokenOf(next), 0])
+    return w
+  }
+  const w = await start('A2', 'A', ['A'])
+  w.daemonSays('A')
+  await looks(w, 5 * MIN)
+  assert.equal(w.entered(), 1, 'A is at its limit and A2 is not')
+  // Not believed: it names the one in use; it may name another person, from right before the switch.
+  const cases: Array<[string, Name, Name, Name[], Name, number?]> = [
+    ['the record names the login in use', 'A2', 'A', ['A'], 'A2'],
+    ['the session ran on another person until the switch', 'B', 'B', ['A'], 'A'],
+    ['the session ran on another person in between', 'B', 'B', ['B', 'A'], 'A'],
+    ['another person was signed in in between, while the agent did nothing', 'B', 'B', ['B'], 'A', LIMIT_AT - 10 * SEC],
+    ['no earlier request says who that was', 'A2', 'A', [], 'A'],
+  ]
+  for (const [name, next, asked, earlier, says, signedInAt] of cases) {
+    const v = await start(next, asked, earlier, signedInAt)
+    v.daemonSays(says)
+    assert.equal((await looks(v, 20 * MIN)).outcome, 'limited', name)
+    assert.equal(v.entered(), 0, name)
+    if (says === 'A' && next === 'A2') {
+      v.signIn('A')
+      await v.look(v.now() + 3 * MIN)
+      assert.equal((await looks(v, 20 * MIN)).outcome, 'limited', name)
+      assert.equal(v.entered(), 0, `${name}: back on the limited one, as the daemon says`)
+    }
+    v.signIn('C')
+    await looks(v, 15 * MIN)
+    assert.equal(v.entered(), 1, `${name}: the next switch frees it`)
+  }
+  // Sent ten seconds after the sign in, the refused request ran on the second one, and the daemon's record is from before
+  // the switch: back on the first one, which is free, the agent works again.
+  const free = await start('A2', 'A', ['A'], LIMIT_AT - 10 * SEC)
+  free.daemonSays('A')
+  await looks(free, 5 * MIN)
+  assert.equal(free.entered(), 0, 'A2 is at its limit')
+  free.signIn('A')
+  await looks(free, 15 * MIN)
+  assert.equal(free.entered(), 1, 'A is free')
+  // The Helper kept running and had read A, another person's: nothing is left to ask the daemon.
+  const before = LIMIT_AT - 1500
+  const seen = night({ logins: [[before, 'B']], file: accountFile('B', before), request: requestLine(REQUEST_AT, 'B') })
+  seen.append(requestLine(LIMIT_AT - 2 * MIN, 'B'))
+  await seen.look()
+  seen.daemonSays('A')
+  assert.equal((await looks(seen, 20 * MIN)).outcome, 'limited')
+  assert.equal(seen.entered(), 0, 'B is at its limit')
+})
+
+test('a request sent a second after the sign in, or later, ran on that login: an earlier one may still have run on the login before', () => {
+  const asked = (signedInAt: unknown) => refusedAroundSignIn({ accountFile: accountFile('A', signedInAt), transcript: `${requestLine(REQUEST_AT, 'A')}\n${limitLine(LIMIT_AT)}`, stopAtMs: LIMIT_AT })
+  assert.deepEqual([REQUEST_AT - HOUR, REQUEST_AT - SEC, REQUEST_AT - SEC + 1, REQUEST_AT + 1, undefined].map(asked), [false, false, true, true, true])
+})
+
+test("the daemon's record can never be read: an agent of somebody with one organization is freed as before", async () => {
+  const w = night()
+  w.daemonSays('A')
+  failReads(w, w.wakePath, () => true)
+  await looks(w, 10 * MIN)
+  assert.equal(w.entered(), 1)
+})
+
+test('a stop refused a second time, with a daemon record from right before the switch: it names another person, so no key goes out', async () => {
+  // Refused right at the sign in by a Helper that just started, so the daemon is asked; and 19 seconds after it.
+  for (const signedInMs of [18.5 * SEC, 0]) {
+    const w = await workingAfterAFailedRestart()
+    if (signedInMs) noReadBefore(w)
+    w.signInAt('A', w.now() + signedInMs)
+    refused(w, 'A')
+    await looks(w, 3 * MIN)
+    const { stop } = w.record().limitRestart
+    assert.deepEqual([stop.account, w.record().limitLoginByRequest], [tokenOf('A'), signedInMs ? { at: stop.at, login: 'in_use' } : undefined])
+    w.daemonSays('B') // the daemon's last look before the stop was before the switch
+    await looks(w, 2 * MIN)
+    assert.equal(w.entered(), 0)
+    // Refused again. The first look at it starts a read of the login, and until that answers the daemon's word counts, as
+    // before: nothing can be pressed at that one.
+    refused(w, 'A')
+    w.show(pointerOn('3. Upgrade'))
+    await w.look(w.now() + 75 * SEC)
+    w.show(PICKER)
+    await freedByC(w)
+  }
+})
+
+// -- near misses in the two records, which checker A's planted bugs got through ---------------------------------------
+
+test('a stamp that is only the beginning of the right one, or one for a request with no session, names nobody', async () => {
+  for (const account of ['', stampOf('A').slice(0, 16)]) await held(`the stamp "${account}"`, { request: requestLine(REQUEST_AT, null, { account }) })
+  const nobody = createHash('sha256').update(`undefined:${UUID.A}`).digest('hex')
+  const request = JSON.stringify({ type: 'api-request', timestamp: iso(REQUEST_AT), account: nobody })
+  await held('no session id', { request })
+})
+
+test('the login in use is the limited one only when its sign in has a time, and one before the stop', async () => {
+  const transcript = `${requestLine(REQUEST_AT, 'A')}\n${limitLine(LIMIT_AT)}`
+  const at = (fetchedAt: unknown) => limitOnLoginNow({ accountFile: accountFile('A', fetchedAt), transcript, limitAtMs: LIMIT_AT, stopAtMs: LIMIT_AT, account: tokenOf('A'), before: null, ids: null })
+  assert.equal(at(LIMIT_AT - 1), true)
+  for (const time of [LIMIT_AT, LIMIT_AT + 1, undefined, null, iso(LIMIT_AT - HOUR)]) assert.equal(at(time), false, String(time))
+})
+
+test('an account file broken where the id stands: what the parser quotes of it goes nowhere', async () => {
+  const broken = accountFile('A', LIMIT_AT - 3 * HOUR).replace('"accountUuid":"', '"accountUuid":')
+  assert.throws(() => JSON.parse(broken), /a1111111/, 'the error itself quotes the id')
+  const w = night({ calmFile: broken, file: broken })
+  await looks(w, 10 * MIN) // each look checks the log, the files and the answer
+  assert.equal(w.entered(), 0)
 })
 
 // -- the pure rules -----------------------------------------------------------------------------------------------
