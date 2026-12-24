@@ -131,11 +131,12 @@ import {
   preseedClaudeTrust,
   readConnectFailure,
   retireCloneHooks,
+  sessionActivityMs,
 } from '../lib/claude-preseed.mjs'
 import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
 import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount, win32ShimClaude } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
-import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting, sessionActivityMs } from '../lib/deaf-relaunch.mjs'
+import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
 import { parseInstalledPluginRecord, parsePairingLock } from '../lib/keepalive-plan.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {

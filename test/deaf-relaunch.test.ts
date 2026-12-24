@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { fileMtimeMs, sessionTranscriptPath } from '../bin/hoai-core.mjs'
-import * as deaf from '../lib/deaf-relaunch.mjs'
+import { sessionActivityMs } from '../lib/claude-preseed.mjs'
 import { CONNECT_LIMIT_MS, DEAF_RETRY_WAITS_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, MAX_FREE_RELAUNCHES, QUIET_MS, UNGUARDED_TRIES, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 
@@ -140,8 +140,7 @@ const OTHER = '61ce5d13-e31b-4de3-8272-ad02e3390bf9'
 /** `<config>/sessions/<pid>.json` as Claude Code 2.1.353 and 2.1.355 write it; `/clear` and `/resume` rewrite sessionId in place. */
 const sessionBody = (over: Record<string, unknown> = {}) => JSON.stringify({ pid: 88534, sessionId: PIN, cwd: '/Users/owner/agents/1', startedAt: T0 + 485, procStart: '4635115', version: '2.1.355', peerProtocol: 1, kind: 'interactive', entrypoint: 'cli', name: 'x', ...over })
 const activity = (files: Record<string, string>, mtimes: Record<string, number>, over: Record<string, unknown> = {}) => {
-  assert.equal(typeof (deaf as any).sessionActivityMs, 'function', 'nothing follows a session past its pin')
-  return (deaf as any).sessionActivityMs({
+  return sessionActivityMs({
     cwd: '/Users/owner/agents/1', pinnedId: PIN, startedAt: T0, sessionsDir: '/c/sessions', transcriptsDir: '/c/t', transcriptPath: (id: string) => `/c/t/${id}.jsonl`,
     listDir: (dir: string) => [...Object.keys(files), ...Object.keys(mtimes)].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)),
     readFile: (p: string) => files[p] ?? null,
@@ -180,6 +179,25 @@ test('a Claude Code that does not say which session it runs: the newest transcri
   assert.doesNotThrow(() => activity({}, {}, { listDir: () => { throw new Error('EPERM') } }), 'a folder that cannot be read')
 })
 
+test('whoever knows which claudes are the agent\'s asks for those by number: no other claude of the folder counts, whenever it started', () => {
+  const mtimes = { [`/c/t/${CLEARED}.jsonl`]: T0 + 9 * MIN, [`/c/t/${OTHER}.jsonl`]: T0 + 20 * MIN }
+  const own = { '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED, startedAt: T0 + 5 * MIN }) }
+  const theirs = (over = {}) => ({ '/c/sessions/70001.json': sessionBody({ pid: 70_001, sessionId: OTHER, startedAt: T0 + MIN, ...over }) })
+  assert.deepEqual(activity({ ...theirs(), ...own }, mtimes, { pids: [88_534] }), [T0 + 9 * MIN], 'one that started before it')
+  assert.deepEqual(activity({ ...theirs(), ...own }, mtimes, { pids: [88_534, 70_001] }), [T0 + 20 * MIN, T0 + 9 * MIN], 'all of the agent\'s')
+  assert.deepEqual(activity({ ...theirs({ cwd: '/Users/owner/elsewhere' }), ...own }, mtimes, { pids: [70_001, 88_534] }), [T0 + 9 * MIN], 'one that works in another folder is nobody in this chat')
+  assert.deepEqual(activity(own, mtimes, { pids: [88_534], listDir: () => { throw new Error('EPERM') } }), [T0 + 9 * MIN], 'the folder is not even listed for it')
+})
+
+test('asked by number, with nothing that names a chat for it: the newest transcript of the folder counts', () => {
+  const mtimes = { [`/c/t/${PIN}.jsonl`]: T0 + MIN, [`/c/t/${CLEARED}.jsonl`]: T0 + 9 * MIN }
+  const newest = (files: Record<string, string>, pids: number[]) => Math.max(...activity(files, mtimes, { pids }))
+  assert.equal(newest({}, [88_534]), T0 + 9 * MIN, 'an older Claude Code writes no file')
+  assert.equal(newest({ '/c/sessions/70001.json': sessionBody({ sessionId: PIN }) }, [88_534]), T0 + 9 * MIN, 'somebody else\'s says nothing about it')
+  assert.equal(newest({ '/c/sessions/88534.json': sessionBody({ sessionId: PIN, startedAt: T0 - 1 }) }, [88_534]), T0 + 9 * MIN, 'a file left by an earlier claude that had the same number')
+  assert.equal(newest({}, []), T0 + 9 * MIN)
+})
+
 test('the same on the real disk, with the launcher\'s own paths', () => {
   const home = mkdtempSync(join(tmpdir(), 'hoai-sessions-'))
   try {
@@ -194,12 +212,12 @@ test('the same on the real disk, with the launcher\'s own paths', () => {
       utimesSync(at(id), new Date(T0 + minutes * MIN), new Date(T0 + minutes * MIN))
     }
     const look = () =>
-      (deaf as any).sessionActivityMs({
+      sessionActivityMs({
         cwd, pinnedId: PIN, startedAt: T0, sessionsDir, transcriptsDir, transcriptPath: at, mtimeMs: fileMtimeMs,
         listDir: (p: string) => readdirSync(p),
         readFile: (p: string) => readFileSync(p, 'utf8'),
       })
-    assert.equal(Math.max(...look()), T0 + 20 * MIN, 'nothing names it: the newest of the folder')
+    assert.equal(Math.max(...look().map(Number)), T0 + 20 * MIN, 'nothing names it: the newest of the folder')
     writeFileSync(join(sessionsDir, '88534.json'), sessionBody({ cwd, sessionId: CLEARED }))
     assert.deepEqual(look(), [T0 + MIN, T0 + 9 * MIN])
   } finally {

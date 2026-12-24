@@ -472,12 +472,16 @@ restart made before the computer started, or for a claude that never got to try
 the plugin; after its three it tries once an hour. When the entry cannot be
 taken out nothing is restarted into it: it is waited out, a restart asked for
 meanwhile waits too (on Windows the daemon's own takeover of an unanswered
-restart waits with it), and Restart and Fix say so. After its third relaunch hoai
-does not end a session written to during the last 30 minutes (somebody may be
-typing in its tmux session or a terminal it runs in): it waits until it has been
-quiet that long. It follows the session through `/clear` and `/resume` by Claude
-Code's own `sessions/<pid>.json`, and by the folder's newest transcript where a
-Claude Code writes none. It also stops while plugin files the channel needs are
+restart waits with it), and Restart and Fix say so. The first tries come even
+while somebody is typing in the session (its tmux session, or a terminal it runs
+in): hoai's first three counted relaunches, and the watcher's first three restarts,
+its sweep's and those of a check up nobody pressed counted together. After those
+neither ends by itself a session for being deaf that was written to during the last
+30 minutes: they wait until it has been quiet that long (the watcher 10 minutes,
+where the agent's daemon still reports its turns). A Fix the owner presses is not
+held by the watcher's three and does not use them up. Both follow the session through `/clear` and `/resume` by Claude Code's own
+`sessions/<pid>.json`, and by the folder's newest transcript where a Claude Code
+writes none. hoai also stops while plugin files the channel needs are
 missing from the installed plugin (launch-status `held=plugin-files-missing`),
 until they are back, in the same folder or a newer version's; `next` is then its
 next look, and the watcher adds no restarts of its own (`plugin_files_missing`).

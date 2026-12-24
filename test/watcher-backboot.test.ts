@@ -28,7 +28,7 @@ import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { runWatcher } from '../lib/watcher-core.mjs'
-import { KEEPALIVE_ENDPOINT, keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
+import { KEEPALIVE_ENDPOINT, claudeChatActivity, keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { LAUNCH_ENV, launchStatusLine, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
@@ -55,8 +55,8 @@ function lstart(ms: number) {
 }
 const psLine = (pid: number, ppid: number, cmd: string, at: number) => ` ${pid} ${ppid} 501 ${lstart(at)} ${cmd}`
 
-/** `answerAt`: when its plugin answers or Claude Code gives up on it; null until it is reached. */
-type Claude = { pid: number; startedAt: number; dialAt: number; answerAt: number | null; hears: boolean | null }
+/** `answerAt`: when its plugin answers or Claude Code gives up on it; null until it is reached. `session`: the chat it is in now. */
+type Claude = { pid: number; startedAt: number; dialAt: number; answerAt: number | null; hears: boolean | null; session: string }
 const NEVER = Number.POSITIVE_INFINITY
 const CONNECT_LIMIT = 2 * MIN
 
@@ -66,8 +66,13 @@ const CONNECT_LIMIT = 2 * MIN
  * service that is not its parent: the Helper then asks it by marker). `plugin`: how long the plugin takes to answer, by the time it is started.
  * `real`: that launcher is the REAL one (`launch`), on the same files and the same clock.
  * `limit`: how long Claude Code waits for the plugin (MCP_TIMEOUT).
+ * `installed`: an installed service beside a launcher that is not its child; without one the Helper never gets as far as a restart.
+ * `names`: does Claude Code say in `sessions/<pid>.json` which chat each claude is in. An older one does not, and what
+ * lies there under that number then is from a claude long gone.
+ * `helperConfig`: a Claude folder of the Helper's own, which is not the agent's.
+ * `folders`: `lsof` answers, so a claude with no live daemon can be told by its folder, and an update judged by its start.
  */
-function computer({ ids = ['912'], authority = 'service' as 'service' | 'launcher', plugin = (() => SEC) as (at: number) => number, now = T0, real = false, reach = (() => 5 * SEC) as (at: number) => number, limit = CONNECT_LIMIT } = {}) {
+function computer({ ids = ['912'], authority = 'service' as 'service' | 'launcher', plugin = (() => SEC) as (at: number) => number, now = T0, real = false, reach = (() => 5 * SEC) as (at: number) => number, limit = CONNECT_LIMIT, installed = false, names = true, helperConfig = null as string | null, folders = false } = {}) {
   const launcherPid = (id: string) => (real ? process.pid : Number(`4${id}`))
   const files: Record<string, string> = {
     [`${CONFIG}/plugins/installed_plugins.json`]: JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.92.73', installPath: ROOT, lastUpdated: '2026-11-20T06:00:00.000Z' }] } }),
@@ -75,6 +80,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     ...Object.fromEntries(CHANNEL_CORE_FILES.map((rel) => [`${ROOT}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n'])),
     [`${HOME}/.bgos-agent/watcher/credentials.json`]: JSON.stringify({ pairingId: 77, token: 'bgp_' + 'x'.repeat(32), backendUrl: 'https://api.example.test', machineId: MACHINE_ID }),
   }
+  if (helperConfig) files[`${helperConfig}/plugins/installed_plugins.json`] = files[`${CONFIG}/plugins/installed_plugins.json`]!
   const dirs: string[] = []
   for (const id of ids) {
     const cwd = `${HOME}/agents/${id}`
@@ -84,7 +90,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     files[`${state}/launch.json`] = JSON.stringify(buildLaunchRecipe({ assistantId: id, cwd, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null }))
     files[`${state}/session-id`] = `${pinOf(id)}\n`
     files[`${cwd}/.bgos-agent-id`] = `${id}\n`
-    if (authority === 'service' || real) {
+    if (installed || authority === 'service' || real) {
       files[`${HOME}/Library/LaunchAgents/ai.bgos.agent.${id}.plist`] = '<plist/>'
       files[`${state}/supervisor-generation`] = '2\n'
     }
@@ -113,7 +119,29 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
   /** Restarts asked of a service that cannot be started. */
   const refused: number[] = []
   let pid = 60_000
-  const start = (id: string, at = clock.now, hears: boolean | null = null) => claudes.set(id, { pid: ++pid, startedAt: at, dialAt: at + reach(at), answerAt: null, hears })
+  const nameSession = (id: string) => {
+    const c = claudes.get(id)
+    if (!c) return
+    const says = names ? { sessionId: c.session, startedAt: c.startedAt + 485 } : { sessionId: pinOf(id), startedAt: c.startedAt - 24 * HOUR }
+    fs.writeFile(`${CONFIG}/sessions/${c.pid}.json`, JSON.stringify({ pid: c.pid, cwd: `${HOME}/agents/${id}`, version: '2.1.355', kind: 'interactive', ...says }))
+  }
+  const start = (id: string, at = clock.now, hears: boolean | null = null) => {
+    claudes.set(id, { pid: ++pid, startedAt: at, dialAt: at + reach(at), answerAt: null, hears, session: pinOf(id) })
+    nameSession(id)
+  }
+  const transcriptOf = (session: string, id = '912') => transcriptPathFor({ configDir: CONFIG, cwd: `${HOME}/agents/${id}`, sessionId: session })
+  /** Somebody writes in the chat its claude is in now. */
+  const type = (id = '912') => {
+    const path = transcriptOf(claudes.get(id)!.session, id)
+    fs.writeFile(path, '{}\n')
+    fs.touch(path, clock.now)
+  }
+  let cleared = 0
+  /** They type `/clear`: the same claude goes on in a new chat, and only a live channel would move the agent's pin to it. */
+  const clear = (id = '912') => {
+    claudes.get(id)!.session = `c1ea0000-0000-4000-8000-${String(++cleared).padStart(12, '0')}`
+    nameSession(id)
+  }
   const beaconPath = (id: string) => `${HOME}/.bgos-plugin-state/${id}/channel-beacon.json`
   /** What the claudes and their channels did up to now. */
   const live = () => {
@@ -169,13 +197,13 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
   const pass = async (ms: number) => (real ? tick(ms) : advance(ms))
   /** Every claude the real launcher started, with when it was ended. */
   const launches: Array<{ startedAt: number; endedAt: number | null; claude: Claude }> = []
-  /** Starts the real launcher for an agent; the answer ends it. */
-  const launch = (id = '912') => {
+  /** Starts the real launcher for an agent; the answer ends it. `attended`: a person typed `hoai` in a terminal of their own. */
+  const launch = (id = '912', { attended = false } = {}) => {
     const stop = new AbortController()
     const cwd = `${HOME}/agents/${id}`
     const done = superviseClaude(['--dangerously-load-development-channels', 'plugin:hoai@hoai'], {
-      platform: 'darwin', env: { ...LAUNCH_ENV, MCP_TIMEOUT: String(limit), PATH: '/usr/bin', ...(authority === 'service' ? { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id } : {}) }, keepAlive: authority === 'launcher', home: HOME, cwd, scriptDir: `${ROOT}/bin`,
-      hasExpect: true, stdinIsTTY: false, signal: stop.signal,
+      platform: 'darwin', env: { ...LAUNCH_ENV, MCP_TIMEOUT: String(limit), PATH: '/usr/bin', ...(authority === 'service' ? { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id } : {}) }, keepAlive: authority === 'launcher' && !attended, home: HOME, cwd, scriptDir: `${ROOT}/bin`,
+      hasExpect: true, stdinIsTTY: attended, signal: stop.signal,
       readFile: fs.readFile, exists: fs.exists, listDir: fs.listDir, connectCacheFs: fs,
       writeFile: (p: string, t: string) => { fs.writeFile(p, t); fs.touch(p, clock.now); return true },
       mtimeMs: (p: string) => fs.stat(p)?.mtimeMs ?? null,
@@ -232,6 +260,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
   const exec = async (file: string, args: readonly string[]) => {
     const ok = (stdout = '') => ({ code: 0, stdout, stderr: '', error: null, timedOut: false })
     if (file === 'ps' && !(held.blind && restarts.length > 0)) return ok(`${ps()}\n`)
+    if (file === 'lsof' && folders) return ok([...claudes].filter(([, c]) => args[4]!.split(',').includes(String(c.pid))).map(([id, c]) => `p${c.pid}\nfcwd\nn${HOME}/agents/${id}\n`).join(''))
     if (file === 'launchctl' && args[0] === 'print') return ok(launchdPrint(args[1]!))
     if (file === 'launchctl' && args[0] === 'kickstart') {
       const id = args[2]!.split('.').at(-1)!
@@ -253,7 +282,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
   const alive = (n: number) => (service.current !== null && n === launcherPid(ids[0]!)) || [...claudes].some(([id, c]) => n === c.pid || (c.hears === true && n === c.pid + 1) || (authority === 'launcher' && n === launcherPid(id)))
   const logs: string[] = []
   const common = {
-    home: HOME, env: { PATH: '/usr/bin' }, platform: 'darwin', fs, exec, execSync: () => ({ code: 1, stdout: '' }), spawnDetached: () => ({ pid: 1 }), kill: () => {},
+    home: HOME, env: { PATH: '/usr/bin', ...(helperConfig ? { CLAUDE_CONFIG_DIR: helperConfig } : {}) }, platform: 'darwin', fs, exec, execSync: () => ({ code: 1, stdout: '' }), spawnDetached: () => ({ pid: 1 }), kill: () => {},
     now: () => clock.now, sleep: pass, pidAlive: alive, nodePath: '/usr/local/bin/node', uid: 501, hasTmux: true, hasScript: true, hasCommand: () => false,
     bootedAtMs: () => power.bootedAt,
   }
@@ -317,7 +346,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
   const hears = (id = '912') => claudes.get(id)?.hears === true
   /** The computer is switched off and on: nothing of it runs any more. */
   const boot = (at = clock.now) => { power.bootedAt = at; claudes.clear() }
-  return { fs, clock, held, listed, boot, cached, claudes, restarts, refused, launches, launch, tick, start, advance, sweep, sweeps, record, setRecord, fix, aloneFix, ownerRestart, hears, logs }
+  return { fs, clock, held, listed, boot, cached, claudes, restarts, refused, launches, launch, tick, start, advance, sweep, sweeps, record, setRecord, fix, aloneFix, ownerRestart, hears, logs, type, clear, transcriptOf }
 }
 
 // -- the rule -------------------------------------------------------------------------------------
@@ -513,12 +542,16 @@ test('three restarts used up: a deaf session somebody is still typing in is left
 })
 
 test('three restarts used up: somebody who starts typing while the sweep is already deciding is not cut off either', async () => {
-  /** A quiet deaf session, typed in from the given look at its transcript on; how many looks came before its restart. */
-  const run = async (typingFrom: number) => {
+  /**
+   * A quiet deaf session, typed in from the given look at its transcript on, or (`afterFirstAt`) from right after the
+   * first look of the sweep at that time; how many looks came before its restart.
+   */
+  const run = async (typingFrom: number, cleared: boolean, afterFirstAt: number | null = null) => {
     const pc = computer({ plugin: () => NEVER })
     pc.start('912', T0 - 2 * HOUR, false)
+    if (cleared) pc.clear()
     pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: 'channel-deaf', attempts: 3, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
-    const transcript = transcriptPathFor({ configDir: CONFIG, cwd: `${HOME}/agents/912`, sessionId: pinOf('912') })
+    const transcript = pc.transcriptOf(pc.claudes.get('912')!.session)
     pc.fs.writeFile(transcript, '{}\n')
     pc.fs.touch(transcript, T0 - 2 * HOUR)
     const stat = pc.fs.stat
@@ -528,23 +561,229 @@ test('three restarts used up: somebody who starts typing while the sweep is alre
       if (p === transcript) {
         if (++looks >= typingFrom) pc.fs.touch(transcript, pc.clock.now)
         if (pc.restarts.length === 0) before = looks
+        if (pc.clock.now === afterFirstAt) typingFrom = 0
       }
-      return stat(p)
+      const seen = stat(p)
+      if (p === transcript && pc.clock.now === afterFirstAt) pc.fs.touch(transcript, pc.clock.now)
+      return seen
     }
     await pc.sweeps(20 * MIN)
     return { pc, before, quiet: () => { pc.fs.stat = stat } }
   }
-  const nobody = await run(Number.POSITIVE_INFINITY)
-  assert.equal(nobody.pc.restarts.length, 1, 'nobody types: restarted')
-  assert.ok(nobody.before >= 2, 'the sweep looks at the session again right before it restarts')
-  // At the last look before the restart, and at the one before it.
-  for (const from of [nobody.before, nobody.before - 1]) {
-    const { pc, quiet } = await run(from)
-    assert.equal(pc.restarts.length, 0, `typing since look ${from} of ${nobody.before}: ${pc.record().reason}`)
-    quiet()
-    await pc.sweeps(35 * MIN)
-    assert.equal(pc.restarts.length, 1, 'once it has been quiet')
+  for (const cleared of [false, true]) {
+    const nobody = await run(Number.POSITIVE_INFINITY, cleared)
+    assert.equal(nobody.pc.restarts.length, 1, 'nobody types: restarted')
+    assert.ok(nobody.before >= 2, `the sweep looks at the session again right before it restarts (${cleared ? 'after /clear' : 'in the pinned chat'}: ${nobody.before} looks)`)
+    // At the last look before the restart, at the one before it, and between the first look of that sweep and its next.
+    for (const [from, after] of [[nobody.before, null], [nobody.before - 1, null], [Number.POSITIVE_INFINITY, nobody.pc.restarts[0]!.at]] as const) {
+      const { pc, quiet } = await run(from, cleared, after)
+      assert.equal(pc.restarts.length, 0, `typing since look ${after === null ? from : 'one of the last sweep'} of ${nobody.before}${cleared ? ' after /clear' : ''}: ${pc.record().reason}`)
+      quiet()
+      await pc.sweeps(35 * MIN)
+      assert.equal(pc.restarts.length, 1, 'once it has been quiet')
+    }
   }
+})
+
+/** Live launchers that name no next try of their own, so the Helper goes on past its three. */
+const NAME_NO_TRY = [
+  ['hoai a person runs in a terminal of their own', { real: true }, { attended: true }],
+  ['a launcher from before this update, which it outlives', { real: false }, null],
+] as const
+for (const [who, how, launched] of NAME_NO_TRY) for (const [names, what] of [[true, ''], [false, ', on a Claude Code that does not say which chat a claude is in']] as const) test(`${who}: after /clear somebody types in a new chat, and past its three the Helper leaves that alone too${what}`, async () => {
+  const pc = computer({ authority: 'launcher', installed: true, names, plugin: () => NEVER, ...how })
+  const stop = launched ? pc.launch('912', launched) : null
+  if (!stop) pc.start('912')
+  const ended = () => pc.record().attempts ?? 0
+  const at: number[] = []
+  let quietFrom = 0
+  for (let minute = 0; minute < 6 * 60; minute++) {
+    // Each new claude is back in the pinned chat; they clear it again before they type.
+    if (pc.claudes.get('912')?.session === pinOf('912')) pc.clear()
+    if (pc.claudes.has('912')) pc.type()
+    quietFrom = pc.clock.now
+    const before = ended()
+    await pc.sweeps(MIN)
+    if (ended() > before) at.push(Math.round((pc.clock.now - T0) / MIN))
+  }
+  assert.equal(at.length, 3, `ended under the person at minute ${at.join(', ')}`)
+  assert.ok(at[2]! < 90, `the first three come whatever the session does: ${at.join(', ')}`)
+  assert.match(String(pc.record().reason), /recent_activity/)
+  while (ended() === 3 && pc.clock.now < quietFrom + 45 * MIN) await pc.sweeps(MIN)
+  assert.equal(ended(), 4, 'nobody types any more: started again')
+  assert.ok(pc.clock.now - quietFrom >= 30 * MIN, 'once it has been quiet for 30 minutes')
+  await stop?.()
+})
+
+for (const how of ['the sweep', 'Fix'] as const) test(`three restarts used up: somebody in ANOTHER claude of the same folder all day does not keep a deaf agent deaf: ${how}`, async () => {
+  const pc = computer({ plugin: () => NEVER })
+  const theirs = '0e7e0000-0000-4000-8000-000000000001'
+  pc.start('912', T0 - 2 * HOUR, false)
+  pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: how === 'Fix' ? 'checkup' : 'channel-deaf', attempts: 3, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
+  pc.fs.writeFile(`${CONFIG}/sessions/70001.json`, JSON.stringify({ pid: 70_001, sessionId: theirs, cwd: `${HOME}/agents/912`, startedAt: T0 - HOUR, kind: 'interactive' }))
+  for (let minute = 0; minute < 20; minute++) {
+    pc.fs.writeFile(pc.transcriptOf(theirs), '{}\n')
+    pc.fs.touch(pc.transcriptOf(theirs), pc.clock.now)
+    if (how === 'the sweep') await pc.sweeps(MIN)
+  }
+  if (how === 'Fix') await pc.fix()
+  assert.equal(pc.restarts.length, 1, String(pc.record().reason))
+})
+
+test('the chat a claude of the agent is in now, as the Helper reads it: on Windows and Mac paths, with a start time that is a little off, and never by a date far ahead', () => {
+  const [pinned, open, old] = [pinOf('912'), 'c1ea0000-0000-4000-8000-000000000001', '01d00000-0000-4000-8000-000000000001']
+  for (const [configDir, cwd, sep] of [['/Users/person/.claude', '/Users/person/agents/912', '/'], ['C:\\agents\\claude-config', 'C:\\agents\\912', '\\']] as const) {
+    const at = (sessionId: string) => transcriptPathFor({ configDir, cwd, sessionId })
+    const names = (startedAt: number) => JSON.stringify({ pid: 7001, sessionId: open, cwd, startedAt })
+    const ask = (files: Record<string, string>, times: Array<[string, number]>, over = {}) => {
+      const fs = memoryFs({ ...files, ...Object.fromEntries(times.map(([id]) => [at(id), '{}\n'])) })
+      for (const [id, ms] of times) fs.touch(at(id), ms)
+      return claudeChatActivity({ cwd, configDir, pids: [7001], startedAtMs: T0, fs, now: T0 + HOUR, ...over }).filter((ms) => ms !== null)
+    }
+    const file = `${configDir}${sep}sessions${sep}7001.json`
+    const times: Array<[string, number]> = [[pinned, T0 + MIN], [open, T0 + 9 * MIN], [old, T0 + 20 * MIN]]
+    assert.deepEqual(ask({ [file]: names(T0 + 485) }, times), [T0 + 9 * MIN])
+    assert.deepEqual(ask({ [file]: names(T0 - 2 * SEC) }, times), [T0 + 9 * MIN], 'the process list rounds a start')
+    assert.deepEqual(ask({ [file]: names(T0 + 485) }, times, { startedAtMs: null }), [T0 + 9 * MIN], 'a start nobody could read')
+    assert.equal(Math.max(...ask({ [file]: names(T0 - HOUR) }, times)), T0 + 20 * MIN, 'left by an earlier claude: the newest of the folder')
+    assert.equal(Math.max(...ask({}, [...times.slice(0, 2), [old, T0 + HOUR + 6 * MIN]])), T0 + 9 * MIN, 'an old chat dated far ahead holds nothing')
+    assert.equal(Math.max(...ask({}, [...times.slice(0, 2), [old, T0 + HOUR + 4 * MIN]])), T0 + HOUR + 4 * MIN, 'a little ahead is a clock that is a little off')
+    assert.deepEqual(ask({}, times, { cwd: null }), [], 'no folder, nothing to look at')
+  }
+})
+
+test('Fix past the three restarts goes by the chat somebody is in after /clear too', async () => {
+  for (const names of [true, false]) {
+    const pc = computer({ names, plugin: () => SEC })
+    pc.start('912', T0 - 2 * HOUR, false)
+    pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: 'checkup', attempts: 3, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
+    pc.clear()
+    pc.type()
+    pc.advance(MIN)
+    const end = await pc.fix()
+    assert.equal(pc.restarts.length, 0, JSON.stringify(end))
+    assert.match(end.actions[0].detail, /recent_activity: it was active in the last minutes/)
+    pc.advance(30 * MIN)
+    await pc.fix()
+    assert.equal(pc.restarts.length, 1, 'once it is quiet')
+    assert.equal(pc.hears(), true)
+  }
+})
+
+test('the chat somebody is in after /clear is looked for in THIS agent\'s Claude folder, not in the Helper\'s own', async () => {
+  for (const how of ['the sweep', 'Fix'] as const) {
+    const pc = computer({ helperConfig: `${HOME}/helper-claude`, plugin: () => NEVER })
+    pc.start('912', T0 - 2 * HOUR, false)
+    pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: how === 'Fix' ? 'checkup' : 'channel-deaf', attempts: 3, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
+    pc.clear()
+    for (let minute = 0; minute < 20; minute++) {
+      pc.type()
+      await pc.sweeps(how === 'the sweep' ? MIN : 0)
+    }
+    if (how === 'Fix') await pc.fix()
+    assert.equal(pc.restarts.length, 0, `${how}: ${pc.record().reason}`)
+  }
+})
+
+/** A deaf agent whose launcher names no try, after the Helper's own three; `typed`: minutes with somebody in the chat they cleared to. */
+const pastTheThree = async ({ folders = false } = {}) => {
+  const pc = computer({ authority: 'launcher', installed: true, plugin: () => NEVER, folders })
+  pc.start('912')
+  const typed = async (minutes: number) => {
+    for (let minute = 0; minute < minutes; minute++) {
+      if (pc.claudes.get('912')!.session === pinOf('912')) pc.clear()
+      pc.type()
+      await pc.sweeps(MIN)
+    }
+  }
+  await typed(3 * 60)
+  assert.equal(pc.restarts.length, 3)
+  return { pc, typed }
+}
+
+for (const alone of [true, 'step'] as const) test(`the Helper's three are three, whichever way it restarts: a check up it starts alone (${alone}) ends no session somebody types in, and the owner's own Fix starts no new three`, async () => {
+  const { pc, typed } = await pastTheThree()
+  const held = await pc.aloneFix(alone)
+  assert.equal(pc.restarts.length, 3, JSON.stringify(held))
+  assert.match(held.actions[0].detail, /recent_activity: it was active in the last minutes/)
+  await typed(2 * 60)
+  assert.equal(pc.restarts.length, 3)
+  await pc.fix()
+  assert.equal(pc.restarts.length, 4, 'somebody pressed: the sweep\'s three do not hold that')
+  assert.equal(pc.record().deafRestarts, 3, 'and it uses up none of them')
+  await typed(3 * 60)
+  assert.equal(pc.restarts.length, 4, `the sweep began a new three: ${pc.record().reason}`)
+})
+
+for (const [press, ended] of [['aloneFix', 3], ['fix', 4]] as const) test(`a deaf agent somebody types in, restarted by ${press === 'fix' ? 'the owner\'s Fix, which uses up none of the Helper\'s three' : 'a check up the Helper started alone, which is one of its three'}`, async () => {
+  const pc = computer({ authority: 'launcher', installed: true, plugin: () => NEVER })
+  pc.start('912')
+  pc.advance(8 * MIN)
+  await (press === 'fix' ? pc.fix() : pc.aloneFix(true))
+  assert.equal(pc.restarts.length, 1)
+  for (let minute = 0; minute < 5 * 60; minute++) {
+    if (pc.claudes.get('912')!.session === pinOf('912')) pc.clear()
+    pc.type()
+    await pc.sweeps(MIN)
+  }
+  assert.equal(pc.restarts.length, ended, String(pc.record().reason))
+})
+
+test('past the three a check up the Helper starts alone keeps the hour between two tries as well, when nobody types', async () => {
+  const { pc } = await pastTheThree()
+  await pc.sweeps(31 * MIN)
+  assert.equal(pc.restarts.length, 4, 'quiet for 30 minutes')
+  pc.advance(40 * MIN)
+  await pc.aloneFix(true)
+  assert.equal(pc.restarts.length, 4, 'not after 40 minutes')
+  pc.advance(25 * MIN)
+  await pc.aloneFix(true)
+  assert.equal(pc.restarts.length, 5)
+})
+
+for (const by of ['this Helper', 'the Helper before this update'] as const) test(`an update that lands on a deaf agent past the three restarts it once, and starts no new three: they were counted by ${by}`, async () => {
+  const { pc, typed } = await pastTheThree({ folders: true })
+  if (by !== 'this Helper') {
+    const { deafRestarts, ...older } = pc.record()
+    assert.equal(deafRestarts, 3)
+    pc.setRecord(older)
+  }
+  pc.fs.writeFile(`${CONFIG}/plugins/installed_plugins.json`, JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.92.74', installPath: ROOT, lastUpdated: new Date(pc.clock.now).toISOString() }] } }))
+  await typed(4 * 60)
+  assert.equal(pc.restarts.length, 4, String(pc.record().reason))
+})
+
+test('the count of a deaf agent\'s restarts ends once it has heard for half an hour, whoever made them, and not before', async () => {
+  const run = async (heardFor: number) => {
+    const pc = computer({ plugin: () => NEVER })
+    pc.start('912', T0 - 2 * HOUR, true)
+    pc.setRecord({ state: 'restarted', reason: 'checkup:service', since: 'x', target: 'checkup', attempts: 1, deafRestarts: 3, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
+    await pc.sweeps(heardFor)
+    const { target, attempts, deafRestarts } = pc.record()
+    pc.claudes.get('912')!.hears = false
+    for (let minute = 0; minute < 40; minute++) {
+      if (pc.claudes.get('912')!.session === pinOf('912')) pc.clear()
+      pc.type()
+      await pc.sweeps(MIN)
+    }
+    return { restarts: pc.restarts.length, record: { target, attempts, deafRestarts } }
+  }
+  assert.deepEqual(await run(10 * MIN), { restarts: 0, record: { target: 'checkup', attempts: 1, deafRestarts: 3 } }, 'a channel that comes up for a moment gives nothing back')
+  const settled = await run(35 * MIN)
+  assert.deepEqual(settled.record, { target: 'checkup', attempts: 1, deafRestarts: undefined }, 'the check up\'s own count is not this one\'s to end')
+  assert.ok(settled.restarts > 0, 'deaf again later: its first tries wait for nobody')
+})
+
+test('only restarts for a dead channel count as those: not a start of an agent that was not running, and a failure of another kind is not held by them', async () => {
+  const stopped = computer({ plugin: () => SEC })
+  await stopped.aloneFix(true)
+  assert.equal(stopped.restarts.length, 1)
+  assert.deepEqual([stopped.record().target, stopped.record().deafRestarts], ['checkup', undefined])
+  const pc = computer({ plugin: () => NEVER })
+  pc.setRecord({ state: 'failed', reason: 'x', since: 'x', target: 'checkup', attempts: 1, deafRestarts: 1, lastRestartAt: new Date(T0 - 2 * HOUR).toISOString() })
+  pc.start('912', T0)
+  await pc.sweeps(MIN)
+  assert.equal(pc.record().state, 'supervised', 'its claude runs and is still starting')
 })
 
 test('a remembered failure that cannot be taken away: no restart into it, no try spent, and the row says why; the restart comes when it ends', async () => {

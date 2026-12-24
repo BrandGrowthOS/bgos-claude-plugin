@@ -741,6 +741,20 @@ test('Fix on a deaf agent whose three restarts are used up waits for a quiet ses
   assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: 2, activityMs: [NOW - 1 * MIN] })).actions), true, 'before the three: nobody hears it')
 })
 
+test('the chat a claude is in now counts for a dead connector only: past the three it holds the restart as the pinned one does, and an update never waits for it', () => {
+  const go = { allowed: true, state: 'waiting_idle', reason: null }
+  const deaf = { daemonAlive: false, claudeStartedAtMs: NOW - 6 * MIN, deafBudget: go, lastRestartAtMs: NOW - 120 * MIN, activityMs: [NOW - 60 * MIN] }
+  const typing = checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 60 * MIN, NOW - 1 * MIN] })).actions
+  assert.deepEqual(steps(typing), ['restart:skipped'])
+  assert.equal(typing[0].reason, 'recent_activity')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 60 * MIN] })).actions), true, 'once it is quiet')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: 2, chatActivityMs: [NOW - 1 * MIN] })).actions), true, 'before the three: nobody hears it')
+  const shared = checkupPass(obs({ ...deaf, attempts: 0, deafRestarts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 1 * MIN] })).actions
+  assert.deepEqual([steps(shared), shared[0].reason], [['restart:skipped'], 'recent_activity'], 'the sweep made the three')
+  const behind = { runningVersion: '0.73.0', installedVersion: '0.74.0', activityMs: [NOW - 60 * MIN] }
+  assert.equal(plannedRestart(checkupPass(obs({ ...behind, chatActivityMs: [NOW - 1 * MIN] })).actions), true, 'its connector is up: the daemon says what it is doing')
+})
+
 test('a restart exactly at the rate limit edge is allowed', () => {
   const pass = checkupPass(obs({ daemonAlive: false, lastRestartAtMs: NOW - RESTART_MIN_INTERVAL_MS }))
   assert.equal(plannedRestart(pass.actions), true)
