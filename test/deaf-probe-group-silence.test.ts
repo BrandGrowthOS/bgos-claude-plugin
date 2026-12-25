@@ -277,14 +277,11 @@ function daemon(laneSource: string, laneName: string, extra: Record<string, unkn
     planPolicyMemo: inboundChannel.createPlanPolicyMemo(),
     STEER_INTERRUPTED_META: {},
     consumedAsLoginCode: () => false,
-    alreadyHandledCompact: () => false,
-    alreadyHandledStatus: () => false,
-    alreadyHandledLogin: () => false,
     planSteerFor: () => null,
     deliverInbound: (_steer: unknown, deliver: (interrupted: boolean) => Promise<void>) => deliver(false),
     trackMessageOperation: (op: () => unknown) => op(),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: {
       notification: async (n: { params: { content: string; meta: Record<string, string> } }) => {
         cards.push({ content: n.params.content, meta: n.params.meta })

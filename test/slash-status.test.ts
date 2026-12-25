@@ -131,10 +131,12 @@ test('the websocket path stamps the clock at its own accept point too', () => {
 })
 
 test('/status is answered by the daemon at both delivery rails, and deduped across them', () => {
-  // Poll and WebSocket both deliver the same message. Without the shared id set a user gets two
-  // identical status bubbles, which is the failure the compact path already solved this way.
-  const handled = serverSource.match(/alreadyHandledStatus\(/g) ?? []
-  assert.equal(handled.length, 4, 'the definition plus one call on each of the THREE delivery rails')
+  // Poll and WebSocket both deliver the same message. Without one shared record a user gets two
+  // identical status bubbles, and a third after a restart. The record is the settled store, written
+  // by the handler itself before it answers, so no rail can forget it.
+  const start = serverSource.indexOf('async function handleStatusCommand(')
+  assert.match(serverSource.slice(start, serverSource.indexOf('\n}\n', start)), /\.\.\.commandLedger\(chatId, payload\),/)
+  assert.equal(serverSource.match(/handleStatusCommand\(chatId, /g)?.length, 3, 'one call on each of the THREE delivery rails')
   // Every rail hands the handler the sender-bearing payload (test/daemon-command-sender.test.ts
   // pins each rail's exact shape); a bare handleStatusCommand(chatId) would be an ungated rail.
   assert.match(serverSource, /handleStatusCommand\(chatId, (msg\.message|payload \?\? \{\}|view\.raw)\)/)
@@ -162,7 +164,6 @@ test('the stream rail ANSWERS /status, because it can be the only rail that sees
   assert.notEqual(statusAt, -1, 'the stream rail must route status at all')
   const branch = body.slice(statusAt, statusAt + 2200)
   assert.match(branch, /handleStatusCommand\(chatId, view\.raw\)/, 'and must actually answer it')
-  assert.match(branch, /alreadyHandledStatus/, 'guarded by the same shared id set as the other rails')
 
   // The contrast that makes the reasoning legible: /compact on this same rail must NOT act.
   const compactAt = body.indexOf("slashRoute.kind === 'compact'")

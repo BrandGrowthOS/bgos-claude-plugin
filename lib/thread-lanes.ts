@@ -958,7 +958,7 @@ export class ThreadLaneManager {
     }
     let child: StreamJsonChild
     try {
-      child = this.deps.spawn(claude, args, { cwd: lane.state.cwd })
+      child = this.deps.spawn(claude, args, { cwd: lane.state.cwd, ownerFork: true })
     } catch (err) {
       this.dropCopiedMain(lane)
       throw new ThreadLaneError('spawn_failed', couldNotOpen(`Claude Code could not be started for it (${errorName(err)}). Send your reply again to retry.`))

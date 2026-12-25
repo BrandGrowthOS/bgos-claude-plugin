@@ -30,6 +30,7 @@
 
 import type { StreamUpdate } from './update-stream.ts'
 import { isBrowserDownloadCard } from './poll-core.ts'
+import { isSlashCommandPayload } from './slash-catalog.ts'
 export { HumanMessageEdits, humanEditTime } from './message-edits.ts'
 import {
   buildButtonClickedMeta,
@@ -122,6 +123,13 @@ export interface StreamMessageView {
 
 function str(value: unknown): string | undefined {
   return typeof value === 'string' && value ? value : undefined
+}
+
+// Keep channel metadata string-only, including for a socket-shaped timestamp.
+function sentDateOf(value: unknown): string | undefined {
+  if (typeof value !== 'number') return str(value)
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined
 }
 
 function senderKindOf(value: unknown): StreamMessageView['senderKind'] {
@@ -299,7 +307,7 @@ export function viewStreamMessage(
     messageType: String(source.messageType ?? source.message_type ?? ''),
     ...(isBrowserDownloadCard(source.approvalMeta ?? source.approval_meta) ? { browserDownloadCard: true } : {}),
     senderUserId,
-    sentDate: str(source.sentDate ?? source.sent_date),
+    sentDate: sentDateOf(source.sentDate ?? source.sent_date),
     eventMetaRaw:
       ((source.eventMeta ?? source.event_meta) as StreamMessageView['eventMetaRaw']) ??
       null,
@@ -352,6 +360,9 @@ function roomAgentSettling(
 }
 
 function isEmptyBody(view: StreamMessageView): boolean {
+  // A structured command can carry its entire body in commandName. The
+  // normal slash router still decides who can run it.
+  if (isSlashCommandPayload(view.raw) && str(view.raw.commandName ?? view.raw.command_name)?.trim()) return false
   return view.text.trim().length === 0 && view.files.length === 0
 }
 

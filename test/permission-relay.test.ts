@@ -1236,9 +1236,11 @@ test('the boot sweep is wired into boot, on its own validator, and only strips b
   )
   // And a card another daemon on the same pairing raised after this process
   // started is not an orphan either, which heldRequestIds cannot know.
+  // The fresh session of a /new boots beside the old one, so for it the bound
+  // is when it took the channel over: the old one's cards are orphans too.
   assert.ok(
-    sweep.includes('createdBefore: DAEMON_START_MS - SWEEP_CLOCK_SKEW_MARGIN_MS'),
-    'the sweep must be bounded by this process own boot, a clock skew margin behind it',
+    sweep.includes('createdBefore: (tookOverAtMs ?? DAEMON_START_MS) - SWEEP_CLOCK_SKEW_MARGIN_MS'),
+    'the sweep must be bounded by this process own boot or takeover, a clock skew margin behind it',
   )
   assert.ok(
     sweep.includes('createdAt: sentDateToMs(m.message.sentDate)'),

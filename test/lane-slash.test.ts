@@ -67,7 +67,7 @@ test('/new, /model x and /effort x are the daemon\'s; /model and /effort alone a
   assert.deepEqual(routeLaneSlash(slash('model', 'sonnet')), { kind: 'model', commandArgs: 'sonnet' })
   assert.deepEqual(routeLaneSlash(slash('effort', 'high')), { kind: 'effort', commandArgs: 'high' })
   assert.deepEqual(routeLaneSlash(slash('model')), { kind: 'model', commandArgs: '' })
-  // Typed as plain text (the picker shows the owner's catalog, which has no /new).
+  // A person lane also accepts /new typed as plain text.
   assert.deepEqual(routeLaneSlash({ text: '/new' }), { kind: 'new', commandArgs: '' })
   assert.deepEqual(routeLaneSlash({ text: '  /model opus ' }), { kind: 'model', commandArgs: 'opus' })
   assert.deepEqual(routeLaneSlash({ text: 'please /new' }), { kind: 'not_slash' })

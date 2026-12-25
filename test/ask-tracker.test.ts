@@ -151,6 +151,36 @@ test('a pending group survives a restart and completes after it', () => {
   })
 })
 
+test('a card given to the session /new started beside its asker is that session\'s, however long both ran', () => {
+  withDir((dir) => {
+    const c = clock()
+    const at = (pid: number) => new AskTracker({ filePath: join(dir, 'pending-asks.json'), now: c.now, isAlive: () => true, self: { pid, startedAt: c.now() } })
+    const old = at(1)
+    old.register(group({ askId: 'early', ids: [21] }))
+    c.advance(MIN)
+    const fresh = at(2)
+    old.register(group({ askId: 'late', ids: [22] }))
+    for (let i = 0; i < 40; i++) {
+      c.advance(15_000)
+      for (const tracker of [old, fresh]) tracker.heartbeat()
+    }
+    const open = (tracker: AskTracker) => tracker.pending().filter((ask) => tracker.isOurs(ask)).map((ask) => ask.askId)
+    assert.deepEqual([open(old), open(fresh)], [['early', 'late'], []], 'the asker has the connection, so both are its own')
+    old.handOver()
+    fresh.refresh()
+    for (let i = 0; i < 80; i++) {
+      c.advance(15_000)
+      for (const tracker of [old, fresh]) tracker.heartbeat()
+      assert.deepEqual(fresh.retirable(), [], 'the owner can still answer it')
+    }
+    assert.deepEqual(open(fresh), ['early', 'late'])
+    fresh.record(21, { freeText: 'green' })
+    assert.deepEqual(fresh.completeUndelivered().map((ask) => ask.askId), ['early'])
+    fresh.delivered('early')
+    assert.deepEqual(open(at(3)), ['late'], 'and the next restart takes what is left')
+  })
+})
+
 test('a delivered group is never delivered again, even after a restart', () => {
   withDir((dir) => {
     const filePath = join(dir, 'pending-asks.json')

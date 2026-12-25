@@ -82,11 +82,10 @@ test('inbound_message routes stamped events through the consumer, legacy body ot
   assert.ok(legacy !== -1, 'the unstamped path must run the exact legacy delivery')
 })
 
-test('the apply callback IS the legacy delivery function', () => {
-  assert.match(
-    serverSource,
-    /consumer\.onStampedEvent\(\s*\{ seq, streamEpoch \},\s*async \(\) => deliver\(payload\),/,
-  )
+test('the stamped callback is the legacy delivery function itself, so what that throws (an undecided /new) holds the cursor', () => {
+  assert.match(serverSource, /consumer\.onStampedEvent\(\s*\{ seq, streamEpoch \},\s*async \(\) => deliver\(payload\),/)
+  const start = serverSource.indexOf('function handleOwnerReset(')
+  assert.match(serverSource.slice(start, serverSource.indexOf('\n}\n', start) + 2), /\n  throw new Error\('\/new is not decided yet'\)\n\}$/)
 })
 
 test('no inbound_click WS listener was added (single-announce stays with the poll)', () => {

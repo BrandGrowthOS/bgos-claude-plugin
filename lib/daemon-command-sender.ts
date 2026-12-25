@@ -381,6 +381,11 @@ export interface DaemonCommandRun {
   chatId: string
   /** Delivers text to a chat. On a refusal it is called once, with the reply. */
   send: (chatId: string, text: string) => Promise<void>
+  /** Saves what becomes of the command, before it is done or refused. False
+   *  when that was decided before: then nothing is done and nothing is sent. */
+  claim?: (verdict: 'ran' | 'refused') => boolean
+  /** The command failed after its claim, so a replay may run it. */
+  reopen?: () => void
   /** The command's own work. Reached only on an allow verdict, and handed it. */
   act: (verdict: DaemonCommandAllowed) => Promise<void>
   log?: (line: string) => void
@@ -421,7 +426,7 @@ export function currentDaemonCommandVerdict(): DaemonCommandAllowed | null {
  * swallowed: the sender is refused either way. A rejection from `act`
  * propagates, so the rail's own catch still sees a failed command.
  */
-export async function runDaemonCommand(run: DaemonCommandRun): Promise<'acted' | 'refused'> {
+export async function runDaemonCommand(run: DaemonCommandRun): Promise<'acted' | 'refused' | 'duplicate'> {
   const verdict = judgeDaemonCommand({
     command: run.command,
     payload: run.payload,
@@ -432,6 +437,7 @@ export async function runDaemonCommand(run: DaemonCommandRun): Promise<'acted' |
       `/${run.command} refused (chat ${run.chatId}, ${verdict.reason}, ` +
         `sender ${verdict.sender.userId ?? 'unknown'})`,
     )
+    if (run.claim && !run.claim('refused')) return 'refused'
     try {
       await run.send(run.chatId, verdict.reply)
     } catch (err) {
@@ -439,6 +445,7 @@ export async function runDaemonCommand(run: DaemonCommandRun): Promise<'acted' |
     }
     return 'refused'
   }
+  if (run.claim && !run.claim('ran')) return 'duplicate'
   // Readable through currentDaemonCommandVerdict only for the synchronous part
   // of act. The previous value is put back rather than null, so a nested call
   // (none exists today) would not blank its caller's verdict either.
@@ -450,6 +457,11 @@ export async function runDaemonCommand(run: DaemonCommandRun): Promise<'acted' |
   } finally {
     actingVerdict = outer
   }
-  await acting
+  try {
+    await acting
+  } catch (err) {
+    run.reopen?.()
+    throw err
+  }
   return 'acted'
 }

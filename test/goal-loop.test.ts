@@ -490,7 +490,7 @@ test('a line typed for a mission that then closed creates nothing, even after a 
 test('every arm this lane types is remembered BEFORE its keystrokes leave', () => {
   const body = fnBody('armNativeGoal')
   const remembered = body.indexOf('goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, { ...goalArm, turnsBefore: command.turnsBefore }, GOAL_TYPED_ARMS_MAX)')
-  const typed = body.indexOf("runGoalInjection(steps, 'set the goal')")
+  const typed = body.indexOf("runGoalInjection(steps, 'set the goal', whose)")
   assert.ok(remembered > 0 && typed > remembered)
   // One entry per line (0.91.9); a line that was never typed takes its entry with it.
   assert.match(body, /goalTypedArms = goalTypedArmsSettled\(goalTypedArms, typedLine, 'used'\)/)

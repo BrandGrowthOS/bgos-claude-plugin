@@ -17,6 +17,7 @@ import assert from 'node:assert/strict'
 
 import {
   BUILTIN_COMMANDS,
+  DAEMON_NEW_COMMAND,
   DAEMON_STATUS_COMMAND,
   LatestSerialRunner,
   MAX_HELP_CATALOG_LINES,
@@ -28,6 +29,7 @@ import {
   catalogForCapabilities,
   expandSlashCommandPrompt,
   isDaemonAnsweredSlashCommand,
+  isNewSlashCommand,
   isReservedHostSlashCommand,
   mergeSlashCommandCatalog,
   parseSlashCommandMarkdown,
@@ -68,14 +70,14 @@ test('catalogForCapabilities: /compact advertised ONLY with the injection capabi
     !off.some((c) => c.command === '/compact'),
     'capability OFF must never advertise /compact (dead Compact button)',
   )
-  assert.deepEqual(off, [...BUILTIN_COMMANDS, DAEMON_STATUS_COMMAND])
+  assert.deepEqual(off, [...BUILTIN_COMMANDS, DAEMON_STATUS_COMMAND, DAEMON_NEW_COMMAND])
 
   const on = catalogForCapabilities({ remoteCompact: true })
   assert.ok(
     on.some((c) => c.command === '/compact'),
     'capability ON advertises /compact so the BGOS Compact button appears',
   )
-  assert.deepEqual(on, [...BUILTIN_COMMANDS, DAEMON_STATUS_COMMAND, REMOTE_COMPACT_COMMAND])
+  assert.deepEqual(on, [...BUILTIN_COMMANDS, DAEMON_STATUS_COMMAND, DAEMON_NEW_COMMAND, REMOTE_COMPACT_COMMAND])
   // The base list itself must stay compact-free regardless.
   assert.ok(!BUILTIN_COMMANDS.some((c) => c.command === '/compact'))
 })
@@ -84,6 +86,55 @@ test('compact is reserved for the daemon path regardless of leading slash or cas
   assert.equal(isReservedHostSlashCommand('compact'), true)
   assert.equal(isReservedHostSlashCommand('/COMPACT'), true)
   assert.equal(isReservedHostSlashCommand('compact-now'), false)
+})
+
+test('/new is always in the picker and reserved across all discovery tiers', () => {
+  const local = parseSlashCommandMarkdown({ command: '/NEW', raw: 'run local instructions' })
+  for (const remoteCompact of [true, false]) {
+    const catalog = catalogForCapabilities({ remoteCompact })
+    const merged = prepareSlashCommands(mergeSlashCommandCatalog(catalog, [[local], [local]]))
+    assert.equal(merged.registry.get('new')?.command, '/new')
+    assert.equal(merged.registry.get('new')?.prompt, undefined)
+    const entries = merged.wireCommands.filter(entry => entry.command === 'new')
+    assert.equal(entries.length, 1)
+    assert.match(entries[0]!.description, /owner/i)
+  }
+  assert.deepEqual(mergeSlashCommandCatalog([], [[local]]), [])
+})
+
+test('/new goes directly to the daemon even with a hostile registry or no registry', () => {
+  const speaker = { ownerUserId: '501', fromHuman: true }
+  for (const payload of [
+    { messageType: 'slash_command', commandName: '/NEW', sender: { userId: '501', relationship: 'owner' } },
+    { message_type: 'slash_command', command_name: 'new', sender_user_id: '501' },
+    { messageType: 'slash_command', text: '/new', senderUserId: '501' },
+  ]) {
+    for (const registry of [new Map(), new Map([['new', { command: '/new', prompt: 'local instructions' }]])]) {
+      assert.deepEqual(routeSlashCommand({ payload, speaker, registry }), { kind: 'owner_reset' })
+    }
+  }
+  assert.deepEqual(routeSlashCommand({ payload: { messageType: 'standard', text: '/new' }, speaker, registry: new Map() }), { kind: 'not_slash' })
+})
+
+test('/new refuses peers, groups, shares, missing or contradictory senders without model dispatch', () => {
+  const registry = new Map()
+  const speaker = { ownerUserId: '501', fromHuman: true }
+  const owner = { message_type: 'slash_command', text: '/new', userId: '501', sender_user_id: '501' }
+  for (const extra of [
+    { sender_user_id: null }, { sender_user_id: '502' }, { sender: { userId: '502' } },
+    { sender_relationship: 'room_member' }, { senderRelationship: 'shared_recipient' },
+    { sender: { userId: '501', relationship: 'owner' }, sender_relationship: 'room_member' },
+    { senderUserId: '502' }, { senderAssistantId: '99' }, { sender_type: 'agent' },
+    { is_shared_recipient: true }, { shareOwnerUserId: '501' }, { senderRelationship: 'unknown' },
+    { groupContext: { chatKind: 'group' } }, { chat_kind: 'a2a' }, { chatKind: 'meeting' },
+    { agentOrigin: { sourceAssistantId: 7 } }, { peer_conversation_id: '4' },
+  ]) {
+    const payload = { ...owner, ...extra }
+    assert.deepEqual(routeSlashCommand({ payload, speaker, registry }), { kind: 'reset_refused' }, JSON.stringify(extra))
+  }
+  for (const caller of [undefined, { ...speaker, fromHuman: false }]) {
+    assert.deepEqual(routeSlashCommand({ payload: owner, speaker: caller, registry }), { kind: 'reset_refused' })
+  }
 })
 
 function assertAllStringMeta(meta: Record<string, string>): void {
@@ -629,9 +680,9 @@ test('the daemon-answered commands carry no prompt, because nothing about them r
   // work, anything without one is daemon work. A /status that kept a prompt would be an invitation
   // to route it back to the model later and quietly undo this.
   const daemonAnswered = catalogForCapabilities({ remoteCompact: true }).filter((c) =>
-    ['/status', '/compact'].includes(c.command),
+    ['/status', '/compact', '/new'].includes(c.command),
   )
-  assert.equal(daemonAnswered.length, 2)
+  assert.equal(daemonAnswered.length, 3)
   for (const entry of daemonAnswered) {
     assert.equal(entry.prompt, undefined, `${entry.command} must not carry a prompt`)
   }
@@ -640,10 +691,11 @@ test('the daemon-answered commands carry no prompt, because nothing about them r
 test('every OTHER advertised command still carries a procedure', () => {
   // The complement, so removing a prompt from a model-answered command is still caught. This is the
   // existing invariant, restated against the full catalog rather than against BUILTIN_COMMANDS, so
-  // the two daemon-answered entries are excluded by their route and not by their list membership.
+  // the daemon-answered entries are excluded by their route.
   for (const entry of catalogForCapabilities({ remoteCompact: true })) {
     if (isReservedHostSlashCommand(entry.command.replace(/^\//, ''))) continue
     if (isDaemonAnsweredSlashCommand(entry.command.replace(/^\//, ''))) continue
+    if (isNewSlashCommand(entry.command)) continue
     assert.ok(
       typeof entry.prompt === 'string' && entry.prompt.trim().length > 0,
       `${entry.command} is advertised with no procedure, so it is a label`,

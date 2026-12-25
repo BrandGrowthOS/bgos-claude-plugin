@@ -109,7 +109,8 @@ How the launcher applies it, before every start of that agent:
   agent's own pairing (the server answers no other agent and no other person), and the provider call stays on this
   computer. But any process of that user can read that pairing file and ask HOAI for the key, just as any process of
   that user can read Claude's own login. Keep agents you do not trust under another OS user.
-- The bridge is set on the environment of **this agent's one `claude` process only**: `ANTHROPIC_BASE_URL` (the
+- The bridge is available to **this agent's main session and its private threads and By the way questions**.
+  Groups and shared conversations do not inherit it. The local settings are `ANTHROPIC_BASE_URL` (the
   bridge's local address), `ANTHROPIC_AUTH_TOKEN` (a random local token the bridge alone accepts), `ANTHROPIC_MODEL`
   and the model names Claude Code uses for its smaller calls. `ANTHROPIC_API_KEY` and any Claude sign in variable the
   launch carried are cleared for that process. Nothing is written to `~/.claude`, to the folder's settings or to any
@@ -1573,14 +1574,18 @@ A per agent switch in the app, **OFF by default**, stored on the server and nowh
 
 ## Slash Commands (v0.8.0+)
 
-The plugin syncs Claude Code's full slash-command catalog to the BGOS backend on boot and every 5 minutes thereafter. When the user types `/` in the BGOS composer, the autocomplete picker shows:
+The plugin syncs its slash commands to the BGOS backend on boot and every 5 minutes thereafter. Type `/` in the BGOS composer to see the available commands.
 
-- Built-in Claude Code commands (`/help`, `/clear`, `/compact`, `/cost`, `/model`, `/agents`, `/permissions`, `/hooks`, `/mcp`, `/memory`, `/init`, `/doctor`, `/status`, `/release-notes`, `/bug`, `/login`, `/logout`).
+- Built-in commands include `/help`, `/new`, `/plan`, `/model`, `/agents`, `/permissions`, `/hooks`, `/mcp`, `/memory`, `/init`, `/doctor` and `/status`. The plugin adds `/compact`, `/steer` and `/login` where supported.
 - User commands from `~/.claude/commands/*.md`.
 - Project commands from `$PROJECT/.claude/commands/*.md`.
 - Plugin commands from `~/.claude/plugins/marketplaces/*/plugins/*/commands/*.md` and `~/.claude/plugins/cache/*/*/commands/*.md`, namespaced as `/plugin-name:command-name`.
 
-When the user picks a command and sends, the plugin delivers it to Claude Code as a normal channel event with `meta.event_type='slash_command'`, `meta.command_name=<name>`, and `meta.command_args=<rest>` — Claude interprets it exactly as it would in the CLI.
+**Start a fresh conversation** with `/new` in the owner's main chat. The hoai launcher restarts Claude Code with a new session ID in the same folder and keeps the old transcript. The command works the same way on a Claude account and a provider.
+
+If the chat asks you to restart hoai after a plugin update, restart it once and send `/new` again. The refused command will not run on restart. Once `/new` is accepted, the current session keeps running. It answers everything you send until the fresh session is up, finishes what it was given, for ten minutes at most, and then hands the chat over. What you send during the handover waits in the chat for the fresh session. A few things cannot wait there: a spoken question, an edit, a reaction, a mission you start or resume, and a message in a room the agent only hears live. Those get the line "Starting a fresh session. Send that again in a moment." Stop still works, and so does pausing or closing a mission. If the fresh session does not start within a few minutes, the chat says so and the current session continues, with everything the fresh one was given and did not answer. Without the launcher, including when you run Claude Code directly in tmux, `/new` leaves the current conversation open. Run `/clear` in Claude Code or start the agent with `hoai --new` to start fresh.
+
+The daemon handles `/new` itself. A command file cannot override it. For commands the model performs, the plugin delivers instructions in a channel event with `meta.event_type='slash_command'`, `meta.command_name=<name>` and `meta.command_args=<rest>`.
 
 The catalog refresh is best-effort: if `PUT /integrations/assistants/:id/commands` is unreachable, the plugin keeps working and re-tries on the next 5-minute tick.
 
@@ -1699,7 +1704,12 @@ same folder. The wrapper path in `.mcp.json` stays unchanged.
 files under bun) and `bun run build` type checks it, tests included. CI runs
 both on Linux and on Windows (`.github/workflows/tests.yml`) for every pull
 request and every push to main, so a change that breaks either host is red
-before it merges.
+before it merges. On Windows the suite is split over three jobs, because it does
+not fit in the time of one: `RUN_TESTS_PART=pool npm test` runs the files that
+run side by side, `RUN_TESTS_PART=chromium npm test` those that start a real
+Chrome, and `RUN_TESTS_PART=daemon npm test` those that start real daemons, the
+last two one file at a time. The check `test (windows)` is green only when all
+three are.
 
 **On Windows** the same two commands work from PowerShell, cmd or Git Bash.
 What the machine needs:

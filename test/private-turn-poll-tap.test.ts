@@ -196,7 +196,7 @@ const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').re
 
 test('server.ts keeps the stream opt in: only BGOS_UPDATE_STREAM=true turns it on, so a stock install and =false stay on the poll', () => {
   assert.match(source, /\nconst UPDATE_STREAM_ENABLED = process\.env\.BGOS_UPDATE_STREAM === 'true'\n/)
-  const sites = [...source.matchAll(/content: privateTapCardNoting\(\{ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String\(chatId\), messageId: mm\.id, tapperUserId: readTapperUserId\(payload\), humanPrincipal: isHumanClick\(mm\), answeredAt: mm\.answeredAt, receivedAt: Date\.now\(\), callbackData: agentCallbackData, customText: customText, posted: postedButton, content: contentLines\.join\('\\n'\) \}\),\n/g)]
+  const sites = [...source.matchAll(/content: privateTapCardNoting\(\{ tracker: privateTurns, lane: 'poll', ownerUserId: USER_ID, chatId: String\(chatId\), messageId: mm\.id, tapperUserId: readTapperUserId\(payload\), humanPrincipal: isHumanClick\(mm\), answeredAt: mm\.answeredAt, receivedAt: Date\.now\(\), callbackData: agentCallbackData, customText: customText, posted: postedButton,(?: sessionGone,)? content: contentLines\.join\('\\n'\) \}\),\n/g)]
   assert.equal(sites.length, 2, 'both poll sites hand the backend\'s stamp, its answeredAt, the receipt time and the posted check')
 })
 
@@ -241,7 +241,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
     routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (note: (typeof notes)[number]) => { notes.push(note) } },
     privateTurns: createPrivateTurnTracker({ ownerUserId: TAP_OWNER }), privateTapCardNoting: privateTapCard, isHumanClick,
     settlePlan: () => {},

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 
 import {
   BUILTIN_COMMANDS,
+  isCompactCommand,
   prepareSlashCommands,
   routeSlashCommand,
   shouldSkipForwardedSlashCommand,
@@ -95,6 +96,23 @@ test('compact routes to the daemon for both transports and never constructs a di
   }
 })
 
+test('isCompactCommand says what the route says, for each way to write it and for what is no /compact', () => {
+  for (const payload of [
+    { messageType: 'slash_command', commandName: 'compact' },
+    { messageType: 'slash_command', commandName: '/Compact' },
+    { message_type: 'slash_command', command_name: 'compact' },
+    { message_type: 'slash_command', text: '/compact now' },
+    { messageType: 'slash_command', commandName: 'new' },
+    { messageType: 'slash_command', commandName: 'help', text: '/compact' },
+    { messageType: 'text', text: '/compact' },
+    {},
+  ]) {
+    assert.equal(isCompactCommand(payload), route(payload).kind === 'compact', JSON.stringify(payload))
+  }
+  assert.equal(isCompactCommand({ message_type: 'slash_command', text: '/compact now' }), true)
+  assert.equal(isCompactCommand(null), false)
+})
+
 test('ordinary channel text never enters slash dispatch', () => {
   assert.deepEqual(
     route({ messageType: 'text', text: '/help' }, '/help'),
@@ -147,6 +165,22 @@ const wsInbound = sliceBetween(
   "realtimeSocket.on('inbound_message'",
   "realtimeSocket.on('peer_conversation_closed'",
 )
+
+test('/new is consumed on every rail before a directive or a channel notification', () => {
+  const stream = sliceBetween('async function forwardStreamInbound(', 'const slashDelivery =')
+  for (const [source, id, stop] of [
+    [pollInbound, 'msg.message.id', 'continue'],
+    [wsInbound, 'messageId', 'return'],
+    [stream, 'view.messageId', 'return'],
+  ] as const) {
+    const beforeDelivery = source.split('const slashDelivery =')[0]!
+    assert.ok(beforeDelivery.includes("slashRoute.kind === 'owner_reset'"))
+    assert.ok(beforeDelivery.includes("slashRoute.kind === 'reset_refused'"))
+    const handler = beforeDelivery.indexOf(`handleOwnerReset(chatId, ${id},`)
+    assert.ok(handler > 0, id)
+    assert.ok(beforeDelivery.slice(handler, handler + 300).includes(stop))
+  }
+})
 
 test('both live handlers call the tested route and send its content and metadata', () => {
   for (const [transport, source] of [

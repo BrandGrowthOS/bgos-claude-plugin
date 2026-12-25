@@ -32,10 +32,22 @@ const files = readdirSync(join(repoRoot, 'test'))
   .filter((name) => name.endsWith('.test.ts'))
   .map((name) => join('test', name))
 const entries = files.map((file) => ({ file, source: readFileSync(join(repoRoot, file), 'utf8') }))
-const groups = testGroups(entries)
+const allGroups = testGroups(entries)
+// Unset is the whole suite. A CI job that has no time for all of it names one part, and other jobs run the others
+// (.github/workflows/tests.yml, Windows). Not handed on: a run that a test starts is a whole one.
+const part = process.env.RUN_TESTS_PART || null
+delete process.env.RUN_TESTS_PART
+const parts = [...new Set(allGroups.map((group) => group.part))]
+if (part && !parts.includes(part)) {
+  console.error(`[run-tests] FAILED: RUN_TESTS_PART is ${JSON.stringify(part)}, and the parts are ${parts.join(', ')}`)
+  process.exit(1)
+}
+const groups = allGroups.filter((group) => !part || group.part === part)
 // A family with no files proved nothing, so a run that found none is not green. This cannot see one deleted file.
-const emptyFamilies = ['node', 'bun'].filter((family) => !groups.some((group) => group.family === family && group.files.length > 0))
-const focused = new Set(entries.filter(({ source }) => focusesATest(source)).map(({ file }) => file))
+const emptyFamilies = [...new Set(groups.map((group) => group.family))]
+  .filter((family) => !groups.some((group) => group.family === family && group.files.length > 0))
+const inPart = new Set(groups.flatMap((group) => group.files))
+const focused = new Set(entries.filter(({ file, source }) => inPart.has(file) && focusesATest(source)).map(({ file }) => file))
 
 // A test of this runner meets the file deadline with this, in seconds and not 270 s. Nothing else sets it.
 const fileDeadlineMs = Number(process.env.RUN_TESTS_FILE_DEADLINE_MS)
@@ -69,4 +81,4 @@ for (const error of unreadable) console.error(`\n[run-tests] could not read the 
 if (emptyFamilies.length > 0 || results.some((result) => result.problem) || newPaths.length > 0 || unreadable.length > 0) {
   console.error('\n[run-tests] FAILED')
   process.exitCode = 1
-} else console.log('\n[run-tests] both families green')
+} else console.log(`\n[run-tests] ${part ? `the ${part} part is green, and it alone was run` : 'both families green'}`)

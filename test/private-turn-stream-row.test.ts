@@ -124,7 +124,7 @@ function rig() {
     readFailureStatus: (err: unknown) => (err as { status?: number }).status ?? null,
     buildUnreadableCardNotice: () => ({ content: '[card_unreadable]', meta: {} }),
   }
-  scope.channelNotify = channelNotifyFor(() => scope.mcp as never)
+  scope.deliverToSession = channelNotifyFor(() => scope.mcp as never)
   const pageStart = source.indexOf('    const prevUnanswered = chatUnansweredButtons.get(chatId)')
   const pageEndLine = '    chatUnansweredButtons.set(chatId, nextUnanswered)'
   const pageEnd = source.indexOf(pageEndLine, pageStart) + pageEndLine.length

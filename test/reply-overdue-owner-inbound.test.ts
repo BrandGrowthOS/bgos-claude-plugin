@@ -45,6 +45,7 @@ function overdueSweep() {
     markConversationClosed: () => undefined,
     inboundOwesReply,
     updateDrainMode: false,
+    ownerResetPending: () => false,
     REPLY_OVERDUE_MS: 0,
     deafSessionAction: () => null,
     unansweredProbe: () => null,
@@ -55,8 +56,8 @@ function overdueSweep() {
     USER_ID: OWNER,
     log: () => undefined,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (n: { params: Card }) => { cards.push(n.params) } },
   }
   const scope = new Proxy(known, {

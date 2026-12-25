@@ -78,10 +78,13 @@ jobs:
   # core.autocrlf=true; the first step prints what this runner has), so this leg also proves
   # .gitattributes hands Windows the LF bytes Linux tests. expect does not
   # exist on Windows (run.expect only runs under launchd or systemd), so its tests skip here and run
-  # in the Linux leg; bash is Git for Windows' and is required. Chrome is on this image, so the real
-  # browser end to end runs here too.
+  # in the Linux leg; bash is Git for Windows' and is required.
+  #
+  # In three jobs, because the whole suite no longer fits in the time of one (PR 522 was cut at 45 min with two files
+  # not started). This one runs the files that run side by side, and the two below it those that run one at a time.
+  # On a hosted runner the first two parts took 19 and 20 min (2026-12-16). test-windows-all says if all are green.
   test-windows:
-    name: test (windows)
+    name: test (windows, side by side)
     runs-on: windows-latest
     # 45, not 30: the suite alone takes 26 to 29.5 min on a hosted Windows runner, so a slow runner was cut before 16 files started (PR 351, 2026-11-09).
     timeout-minutes: 45
@@ -126,11 +129,87 @@ jobs:
         run: npm test
         env:
           HOAI_REQUIRE_BASH: '1'
+          RUN_TESTS_PART: 'pool'
           HELPER_CHECK_WINDOWS_TESTS: '1'
 
       - name: Type check
         if: success() || failure()
         run: bun run build
+
+  # The files that start a real Chrome (it is on this image), one at a time. The setup is the one of test-windows,
+  # and the checkout and type checks stay there.
+  test-windows-chromium:
+    name: test (windows, real Chrome)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run tests
+        run: npm test
+        env:
+          HOAI_REQUIRE_BASH: '1'
+          RUN_TESTS_PART: 'chromium'
+
+  # The files that start real daemons, one at a time, with the same setup.
+  test-windows-daemon:
+    name: test (windows, real daemons)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run tests
+        run: npm test
+        env:
+          HOAI_REQUIRE_BASH: '1'
+          RUN_TESTS_PART: 'daemon'
+
+  # One check for the whole suite on Windows, under the name it had as one job, so whoever requires or reads that
+  # check still sees a red part. always(): after a red part this would be skipped, and a skipped check counts as passed.
+  test-windows-all:
+    name: test (windows)
+    needs: [test-windows, test-windows-chromium, test-windows-daemon]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part is green
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "side by side, real Chrome, real daemons: ${RESULTS:-no results}"
+          [ -n "$RESULTS" ] || exit 1
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
 
   verify-vault-key-pin:
     needs: [test, test-windows]

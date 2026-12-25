@@ -160,7 +160,7 @@ function relayRig(opts: { monitored: string[]; refuse?: Record<string, number | 
     USER_ID: OWNER, pendingPermissions: pending,
     buildPermissionRequestBody, cardMessageIdFrom, storedWaitSeconds, permissionBackstopMs, choiceToBehavior,
     // The reservation asked before a grant is recorded, and the once per request pairing notice.
-    permissionBehaviorToSend, permissionRequestIds: createPermissionRequestIds(),
+    permissionBehaviorToSend, allowsTooLate: () => false, permissionRequestIds: createPermissionRequestIds(),
     permissionCardPairingNotice, pairingNoticeSaid: new WeakSet(), AUTH: { mode: opts.auth ?? 'pairing' },
     httpStatusOf: (err: unknown) => (err instanceof FakeHttpError ? err.status : null),
     isPermissionCardOwnerChatOnly: (peerRefusal as any).isPermissionCardOwnerChatOnly,

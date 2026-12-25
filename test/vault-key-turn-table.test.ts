@@ -211,6 +211,7 @@ const KINDS: Kind[] = [
       answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, content: '[ask_withdrawn] Some words',
     }), { event_type: 'ask_withdrawn' })],
     ['a card whose answer cannot be read', ['card_unreadable'], raw('card_unreadable')],
+    ['a message held during /new that cannot be read any more', ['message_unreadable'], raw('message_unreadable')],
     ['another person\'s reaction', ['reaction'], raw('reaction', `[reaction] Someone reacted ${PRIVATE_UNTRACKED_TAG}`, { user_id: RECIPIENT, chat_id: String(OWN_CHAT) })],
     ['the reply overdue card for someone else\'s message', ['reply_overdue'], host => host.replyOverdue(RECIPIENT_CHAT, lastMessageId(), { ownerInbound: false })],
     ['a meeting line', ['meeting_message'], host => host.meeting('Some words')],

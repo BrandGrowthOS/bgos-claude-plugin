@@ -41,6 +41,8 @@ export interface HandedEmailStore {
   has(chatId: string, messageId: number): boolean
   /** Remember an email handed to the session (saved at once). */
   note(chatId: string, messageId: number): void
+  /** Read the file again: another daemon of this agent handed mail over since. */
+  reload(): void
 }
 
 function readList(path: string): Map<string, number[]> {
@@ -71,10 +73,15 @@ function writeList(path: string, lists: Map<string, number[]>): void {
   }
 }
 
-/** Open the store: the file is read now, once. Never throws. */
+/** Open the store: the file is read now, and again on reload. Never throws. */
 export function openHandedEmailStore(path: string): HandedEmailStore {
-  const lists = readList(path)
+  let lists = readList(path)
   return {
+    reload() {
+      const saved = readList(path)
+      // A file that is gone or broken takes nothing away from this process.
+      if (saved.size > 0) lists = saved
+    },
     has: (chatId, messageId) => lists.get(chatId)?.includes(messageId) ?? false,
     note(chatId, messageId) {
       const ids = lists.get(chatId) ?? []

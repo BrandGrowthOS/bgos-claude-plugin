@@ -70,7 +70,7 @@ function rig(opts: { repo?: boolean; mainId?: string | null; startAt?: number; f
   const repo = opts.repo ?? true
   const files = new Map<string, string>(Object.entries(opts.files ?? {}))
   const dirs = new Set<string>()
-  const spawned: Array<{ command: string; args: string[]; cwd: string; child: FakeChild }> = []
+  const spawned: Array<{ command: string; args: string[]; cwd: string; ownerFork?: boolean; child: FakeChild }> = []
   const posts: Array<{ path: string; body: Record<string, unknown> }> = []
   const failedPosts: Array<{ path: string; body: Record<string, unknown> }> = []
   const refusedPosts: Array<{ path: string; body: Record<string, unknown> }> = []
@@ -99,7 +99,7 @@ function rig(opts: { repo?: boolean; mainId?: string | null; startAt?: number; f
       procs.set(pid, { stamp: `S${pid}`, alive: true, dies: 'SIGTERM' })
       procCwd.set(pid, o.cwd)
       child.onExit(() => { procs.get(pid)!.alive = false })
-      spawned.push({ command, args, cwd: o.cwd, child })
+      spawned.push({ command, args, cwd: o.cwd, ownerFork: o.ownerFork, child })
       return child
     },
     processes: {
@@ -215,6 +215,7 @@ test('a first turn makes the worktree, copies the main transcript beside it, and
   const s = r.spawned[0]!
   assert.equal(s.command, '/bin/claude')
   assert.equal(s.cwd, wt('101'))
+  assert.equal(s.ownerFork, true, 'a private thread uses the main brain')
   assert.deepEqual(s.args, workArgs('101', null))
   assert.deepEqual(s.child.stdin, [userMessageLine(threadTurnPrompt({ mode: 'start', text: 'work on 101', title: 'T101', rootText: 'root 101' }))])
   assert.deepEqual(statePosts(r), ['101:working'])

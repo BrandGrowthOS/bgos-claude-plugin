@@ -340,8 +340,8 @@ test('the once-per-spell ignore log is cleared on both edges of a passive spell'
   // would log nothing and look like it was never deaf.
   assert.equal(
     [...server.matchAll(/standDownIgnoredFrames\.clear\(\)/g)].length,
-    4,
-    'the three stand-down sites (the tick and the two arm gates) plus the re-arm',
+    5,
+    'the three stand-down sites (the tick and the two arm gates), the let go for a /new, plus the re-arm',
   )
   const rearm = server.indexOf('if (deliveryLoopsStarted) {')
   const armedAgain = server.indexOf('channelArmed = true', rearm)

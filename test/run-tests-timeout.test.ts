@@ -546,6 +546,14 @@ test('the focus check reads every way of focusing a test, and nothing that only 
   for (const source of not) assert.equal(runner.focusesATest(source), false, source)
 })
 
+test('the runner runs every test file of this repository: none reads as focused', () => {
+  assert.ok(runner, 'the bounded file runner must exist')
+  // A file that merely spells the word this way is refused whole, and passes when it is run by itself.
+  const refused = readdirSync(import.meta.dirname)
+    .filter((name) => name.endsWith('.test.ts') && runner.focusesATest(readFileSync(join(import.meta.dirname, name), 'utf8')))
+  assert.deepEqual(refused, [])
+})
+
 test('a focused test fails its file by name, in both families, without running it', { timeout: 120_000 }, async () => {
   assert.ok(runner, 'the bounded file runner must exist')
   const fixtures: Record<string, string> = {
@@ -584,6 +592,42 @@ test('run-tests.mjs does not read an empty test folder as green', { timeout: 120
     assert.match(run.stderr, /no node test files/)
     assert.match(run.stderr, /no bun test files/)
     assert.match(run.stderr, /\[run-tests\] FAILED/)
+  } finally { removeScratchDir(root) }
+})
+
+// ── One part of the suite, for a job that has no time for all of it ─────────
+
+test('run-tests.mjs runs the part it is asked for and nothing else, and refuses a part it does not know', { timeout: 120_000 }, async () => {
+  assert.ok(runner, 'the bounded file runner must exist')
+  const root = orchestratorFolder({
+    'unit.test.ts': `${NODE_IMPORT}${FINE}`,
+    'bun-unit.test.ts': `${BUN_IMPORT}${FINE}`,
+    // A run of its own inside this one, as this file starts them, is a whole run again.
+    'boots.daemon.test.ts': `${NODE_IMPORT}test('asks for no part', () => { if (process.env.RUN_TESTS_PART !== undefined) throw new Error('it was handed on') })`,
+    'page.chromium.test.ts': `${NODE_IMPORT}${FINE}`,
+  })
+  const ran = ({ stdout }: { stdout: string }) => [...stdout.matchAll(/PASS test[\\/](\S+)/g)].map(([, name]) => name).sort()
+  try {
+    const pool = await runOrchestrator(root, { RUN_TESTS_PART: 'pool' })
+    assert.deepEqual(ran(pool), ['bun-unit.test.ts', 'unit.test.ts'])
+    assert.equal(pool.code, 0, `${pool.stdout}\n${pool.stderr}`)
+    const chromium = await runOrchestrator(root, { RUN_TESTS_PART: 'chromium' })
+    assert.deepEqual(ran(chromium), ['page.chromium.test.ts'])
+    assert.equal(chromium.code, 0, `${chromium.stdout}\n${chromium.stderr}`)
+    const daemon = await runOrchestrator(root, { RUN_TESTS_PART: 'daemon' })
+    assert.deepEqual(ran(daemon), ['boots.daemon.test.ts'])
+    assert.equal(daemon.code, 0, `${daemon.stdout}\n${daemon.stderr}`)
+    for (const run of [pool, chromium, daemon]) assert.doesNotMatch(run.stdout, /both families green/, 'that is said of a whole run')
+
+    const unknown = await runOrchestrator(root, { RUN_TESTS_PART: 'deamon' })
+    assert.equal(unknown.code, 1, `${unknown.stdout}\n${unknown.stderr}`)
+    assert.deepEqual(ran(unknown), [])
+    assert.match(unknown.stderr, /RUN_TESTS_PART.*"deamon".*pool, chromium, daemon/)
+
+    rmSync(join(root, 'test', 'boots.daemon.test.ts'))
+    const nothing = await runOrchestrator(root, { RUN_TESTS_PART: 'daemon' })
+    assert.equal(nothing.code, 1, 'a part with no files proved nothing')
+    assert.match(nothing.stderr, /no node test files/)
   } finally { removeScratchDir(root) }
 })
 

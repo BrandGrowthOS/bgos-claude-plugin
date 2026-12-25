@@ -26,6 +26,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { BUN, realClaude, startDaemonHarness, waitFor, sleep, type DaemonHarness } from './helpers/thread-daemon-harness.ts'
+import { supervisorFileBody } from '../bin/hoai-core.mjs'
 
 const REQUIRED = process.env.HOAI_LIVE_THREAD === '1'
 const CLAUDE = realClaude()
@@ -42,6 +43,71 @@ const OPTS = { skip: SKIP, timeout: 200_000 }
 
 const replies = (h: DaemonHarness) => h.posts.filter((p) => p.path === 'integrations/threads/reply').map((p) => p.body ?? {})
 const states = (h: DaemonHarness) => h.posts.filter((p) => p.path === 'integrations/threads/state').map((p) => `${p.body?.rootId}:${p.body?.state}`)
+
+for (const brain of ['account', 'provider'] as const) {
+  test(`/new and private threads on the ${brain} brain use the real daemon`, OPTS, async () => {
+    const h = await startDaemonHarness({ claude: CLAUDE, brain })
+    try {
+      const commands = () => h.posts.find(p => p.path.endsWith('/commands'))?.body?.commands as { command: string }[] | undefined
+      const heartbeat = () => h.posts.find(p => p.path === 'integrations/heartbeat')?.body?.capabilities as string[] | undefined
+      await waitFor(() => !!commands() && !!heartbeat(), 10_000)
+      assert.equal(commands()?.filter(c => c.command === 'new').length, 1, 'one /new on the wire')
+      for (const token of ['message_threads', 'thread_sessions', 'asides']) assert.ok(heartbeat()?.includes(token), token)
+
+      h.threadTurn({ rpcId: 'rpc-brain', chatId: '7', rootId: 'B1', replyId: 'p1', text: 'THREAD-QUESTION which word?' })
+      await waitFor(() => replies(h).length > 0, 60_000)
+      assert.match(String(replies(h)[0]?.text), /^THREAD-ANSWER-\d+$/)
+      const turn = h.api.requests.find(r => JSON.stringify(r.messages).includes('THREAD-QUESTION'))
+      assert.ok(turn && JSON.stringify(turn.messages).includes('PELICAN'))
+      if (brain === 'provider') assert.equal(turn.model, 'example/test-model')
+
+      h.emit('voice_rpc', {
+        rpcId: 'rpc-aside-brain', op: 'aside', assistantId: 42, chatId: '7',
+        payload: { question: 'THREAD-QUESTION private aside?' },
+      })
+      const answer = () => h.posts.find(p => p.path.endsWith('/rpc-aside-brain/result'))?.body
+      await waitFor(() => !!answer(), 60_000)
+      assert.match(JSON.stringify(answer()), /THREAD-ANSWER-\d+/)
+      const aside = h.api.requests.find(r => JSON.stringify(r.messages).includes('private aside?'))
+      assert.ok(aside && JSON.stringify(aside.messages).includes('PELICAN'))
+      if (brain === 'provider') assert.equal(aside.model, 'example/test-model')
+
+      const dir = join(h.home, '.bgos-agent', '42')
+      const marker = join(dir, 'restart-requested.json')
+      const pin = join(dir, 'session-id')
+      const transcript = readFileSync(h.mainTranscript, 'utf8')
+      writeFileSync(pin, h.mainSessionId)
+      writeFileSync(join(dir, 'supervisor.json'), supervisorFileBody(process.pid, new Date().toISOString()))
+      const send = (messageId: number, fields: object) => h.emit('inbound_message', {
+        assistantId: 42, userId: 'u1', chatId: 7, messageId, messageType: 'slash_command',
+        text: '/new', senderUserId: 'u1', sentDate: new Date().toISOString(), ...fields,
+      })
+      const notices = () => h.posts.filter(p => p.path === 'send-message' && String(p.body?.text).includes('/new'))
+      send(701, { senderUserId: 'guest' })
+      send(702, { senderRelationship: 'room_member' })
+      await waitFor(() => notices().length >= 2, 5000)
+      assert.equal(notices().length, 2)
+      assert.ok(!existsSync(marker))
+      assert.equal(readFileSync(pin, 'utf8').trim(), h.mainSessionId)
+      send(703, {})
+      await waitFor(() => existsSync(marker), 5000)
+      assert.equal(JSON.parse(readFileSync(marker, 'utf8')).reason, 'owner_reset')
+      const fresh = readFileSync(pin, 'utf8').trim()
+      assert.match(fresh, /^[0-9a-f-]{36}$/)
+      assert.notEqual(fresh, h.mainSessionId)
+      assert.ok(!h.channelCards.some(c => [701, 702, 703].includes(c.messageId)))
+
+      assert.equal(await h.runPinnedTurn(fresh, 'FIRST-TURN-AFTER-RESET'), fresh)
+      const next = h.api.requests.find(r => JSON.stringify(r.messages).includes('FIRST-TURN-AFTER-RESET'))
+      assert.ok(next)
+      assert.doesNotMatch(JSON.stringify(next.messages), /PELICAN|THREAD-QUESTION/)
+      if (brain === 'provider') assert.equal(next.model, 'example/test-model')
+      assert.equal(readFileSync(h.mainTranscript, 'utf8'), transcript)
+    } finally {
+      await h.close()
+    }
+  })
+}
 
 /** The daemon's resident memory in bytes, sampled until stopped. */
 function sampleRss(pid: number): { stop(): Promise<{ first: number; peak: number }> } {

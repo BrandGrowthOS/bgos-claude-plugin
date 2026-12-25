@@ -335,6 +335,8 @@ const lockScope = () => ({
   startHookIntakeIfHolder: () => undefined,
   monitoredChatIds: [],
   lastDeliveryHeartbeatAt: null,
+  awaitedAtBoot: false,
+  RESET_RECHECK_MS: 1_000,
 })
 
 // ── The twelve sites that report ────────────────────────────────────────────
@@ -365,6 +367,25 @@ test('site 2, passive_at_boot: a daemon that finds the lock held at boot reports
     },
   })
   await assertOneReport(run, 'passive_at_boot', 'boot', 'folder-pin')
+})
+
+test('site 2, the fresh session of a /new: it waits beside the old one on purpose, so it reports nothing and looks each second', async () => {
+  const site = one(ifWith('lockAtBoot.acquired'), 'the boot lock branch')
+  const every: unknown[] = []
+  const run = await runSite(text(site), {
+    via: 'folder-pin',
+    scope: {
+      ...lockScope(),
+      awaitedAtBoot: true,
+      lockAtBoot: { acquired: false },
+      formatPassiveBanner: () => 'passive',
+      resumeLockRecheck: (ms: unknown) => void every.push(ms),
+      armDelivery: async () => assert.fail('a passive boot never arms'),
+    },
+  })
+  await run.settled()
+  assert.deepEqual(run.reports, [])
+  assert.deepEqual(every, [1_000])
 })
 
 test('site 3, lock_lost: the poll tick that finds a rival holding the lock reports once (run)', async () => {

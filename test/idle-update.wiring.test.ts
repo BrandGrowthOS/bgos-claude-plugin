@@ -328,8 +328,9 @@ test('a broken pipe on the daemon\'s own output is its reader gone (a clean end)
 })
 
 test('a permission verdict the daemon consumed is settled on both lanes that read one, or it would wait for ever on a healthy build', () => {
-  assert.match(server, /if \(isPermissionVerdict\) \{\n\s*deliveryProof\.noteSettled\(msg\.message\.id\)\n\s*continue\n\s*\}/, 'the poll')
-  assert.match(server, /if \(isPermissionVerdict\) \{\n\s*deliveryProof\.noteSettled\(view\.messageId\)\n\s*return\n\s*\}/, 'the stream')
+  assert.match(server, /if \(isPermissionVerdict\) \{\n\s*settleMessage\(chatId, msg\.message\.id, 'permission'\)\n\s*continue\n\s*\}/, 'the poll')
+  assert.match(server, /if \(isPermissionVerdict\) \{\n\s*settleMessage\(chatId, view\.messageId, 'permission'\)\n\s*return\n\s*\}/, 'the stream')
+  assert.match(server, /function settleMessage\([^\n]*\n\s*deliveryProof\.noteSettled\(messageId\)\n\s*return settledMessages\.note\(/, 'one way to say it, in this run and for the next')
 })
 
 test('the permission watch settles every typed verdict it moves the cursor past, or the poll never sees it to settle it', () => {
@@ -339,7 +340,7 @@ test('the permission watch settles every typed verdict it moves the cursor past,
   assert.ok(advances.length >= 2, `the watch's two advances: ${advances.length}`)
   for (const advance of advances) {
     const before = server.slice(Math.max(0, advance.index! - 120), advance.index!)
-    assert.match(before, /deliveryProof\.noteSettled\(msg\.message\.id\)\n$/, 'settled right before its cursor moves')
+    assert.match(before, /settleMessage\(chatId, msg\.message\.id, 'permission'\)\n$/, 'settled right before its cursor moves')
   }
 })
 

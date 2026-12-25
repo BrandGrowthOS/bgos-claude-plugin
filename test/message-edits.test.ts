@@ -141,9 +141,6 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     FIRST_POLL_RECENT_CUTOFF_MS: null,
     STEER_INTERRUPTED_META: {},
     consumedAsLoginCode: () => false,
-    alreadyHandledCompact: () => false,
-    alreadyHandledStatus: () => false,
-    alreadyHandledLogin: () => false,
     handleRemoteCompact: action('compact'),
     handleStatusCommand: action('status'),
     handleLoginCommand: action('login'),
@@ -161,8 +158,8 @@ function compile(source: string, name: string, extra: Record<string, unknown> = 
     isPendingEmptySystem: () => false,
     trackMessageOperation: (op: () => unknown) => op(),
     deliverInbound: (_steer: unknown, deliver: (interrupted: boolean) => Promise<void>) => deliver(false),
-    // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    // deliverToSession sends through the same double (0.86.20, test/helpers/channel-notify.ts).
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: {
       notification: async (n: { params: { content: string; meta: Record<string, string> } }) => {
         run.notifications.push({ content: n.params.content, meta: n.params.meta })
@@ -220,7 +217,7 @@ function harness() {
   const functions = ['pollAgentOriginOf', 'pollSenderTypeOf', 'pollPeerConversationIdOf', 'pollTurnStateOf',
     'pollChat', 'deliverWsInbound', 'forwardStreamInbound', 'applyStreamMessage', 'applyStreamUpdate',
     'advanceChatCursor', 'noteCursorPassedUnread', 'settleChatReadFloor', 'noteLiveFloor', 'noteChatReadAtEpoch',
-    'advanceStreamChatCursor', 'forwardHumanEdit', 'applyHumanEdit', 'readHumanEdit', 'waitForHumanEditCatchup', 'applyMessageDeleted']
+    'advanceStreamChatCursor', 'forwardHumanEdit', 'deliverHumanEdit', 'applyHumanEdit', 'readHumanEdit', 'waitForHumanEditCatchup', 'applyMessageDeleted']
   const code = [constSource('EMAIL_NEVER_SLASH'), constSource('humanMessageEdits'), constSource('chatPollsInFlight'),
     ...functions.map(functionSource), socketRegistration('message_edited'), socketRegistration('message_deleted'), socketRegistration('chat_deleted'), socketRegistration('meeting_message'),
     'const api = { pollChat, deliverWsInbound, applyStreamUpdate }'].join('\n')

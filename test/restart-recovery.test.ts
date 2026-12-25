@@ -269,6 +269,16 @@ test('server.ts skips only mail this session was handed, by the same sender type
   )
 })
 
+// ── What the daemon dealt with itself is not in the list at all ──────────────
+
+test('server.ts leaves settled rows out of every list the poll makes: a first read, new rows, a restart', () => {
+  const start = server.indexOf('async function pollChat(')
+  const poll = server.slice(start, server.indexOf('\n}\n', start))
+  assert.ok(start > 0)
+  assert.equal(poll.match(/!settledHere\(m\) && /g)?.length, 2, 'the first read, and the rows the delta and the recovery both use')
+  assert.match(poll, /const settledHere = \(m: ChatMessage\): boolean => isSettled\(chatId, m\.message\.id\) \|\|/)
+})
+
 test('server.ts fills the saved list at the one place a card counts as handed, beside the read ack', () => {
   const at = server.indexOf('transport.send = (')
   assert.ok(at > 0)

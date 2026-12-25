@@ -5,20 +5,24 @@ import { readFileSync } from 'node:fs'
  * is the restart authority for interactive sessions (Windows included), so
  * this suite pins: normal exits stay exactly as before (no relaunch), a
  * restart marker SIGTERMs the child and relaunches resuming the agent's OWN
- * pinned session (identity-safe, never --continue), marker contents are never
- * read, the 3-per-hour budget, the stale-marker sweep at start, the singleton
+ * pinned session (identity-safe, never --continue), markers cannot supply
+ * commands, the 3-per-hour update budget, the stale-marker sweep at start, the singleton
  * guard, never-leave-dead recovery, the dev-channels gate auto-accept, and
  * supervisor.json lifecycle.
  *
  * Run: npm test (routed to tsx --test) or npx tsx --test test/hoai-supervise.test.ts
  */
 
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { ownerResets } from '../lib/owner-reset.ts'
+import { settledStore } from '../lib/settled-store.ts'
 
 import {
   EXIT_ALREADY_SUPERVISED,
+  EXIT_SUPERVISED_SIGNED_OUT,
   MARKER_POLL_MS,
   MAX_RELAUNCHES_PER_WINDOW,
   RELAUNCH_HEALTHY_MS,
@@ -204,11 +208,31 @@ test('buildGateAutoAcceptExpect: spawns claude with brace-quoted args, embeds th
   assert.equal(script.includes(readGateBlock()), true)
   // A SIGTERM trap kills the spawned claude so a supervisor kill never orphans
   // it, and it is armed BEFORE the gate block can start waiting.
-  assert.equal(/trap .* SIGTERM/.test(script) && script.includes('exp_pid'), true)
-  assert.ok(script.indexOf('SIGTERM') < script.indexOf('hoai_outcome'), script)
+  assert.equal(/trap \{.*exp_pid.*\} SIGTERM/.test(script), true)
+  assert.ok(script.indexOf('} SIGTERM') < script.indexOf('hoai_outcome'), script)
   // Hands off to interact so a human is still relayed and kill still ends it.
   assert.equal(script.includes('interact'), true)
   assert.ok(script.lastIndexOf('interact') > script.indexOf('hoai_outcome'), script)
+})
+
+const expectBin = process.platform === 'win32' ? '' : spawnSync('/bin/sh', ['-c', 'command -v expect'], { encoding: 'utf8' }).stdout.trim()
+
+test('buildGateAutoAcceptExpect: an expect that is ending takes no signal any more, or it could hang for ever', { skip: !expectBin && 'needs expect' }, () => {
+  // Expect's own handler waits for a lock that its exit holds. A claude that ended by itself in the moment the launcher
+  // sent its SIGTERM left the two waiting for each other: about one time in a hundred, when aimed at that moment.
+  const ends = (gateBlock: string, claude: string) => {
+    const script = buildGateAutoAcceptExpect({
+      claudePath: '/bin/sh', args: ['-c', claude], gateBlock,
+      supervised: { stateDir: '/nowhere', interactive: false, compact: 'compact=on' },
+    })
+    // What runs first in every exit, that of the script's end too: a SIGTERM of its own, and time to act on it.
+    const run = spawnSync(expectBin, ['-c', `exit -onexit { exec kill -TERM [pid]; after 100 }\n${script}`], { encoding: 'utf8', timeout: 20_000 })
+    return [run.status, run.signal]
+  }
+  const live = 'set hoai_outcome live; set hoai_answered {}; set hoai_screen {}'
+  assert.deepEqual(ends(live, 'exit 0'), [0, null], 'the script came to its end')
+  assert.deepEqual(ends(live.replace('live', 'live-but-not-signed-in'), 'sleep 5'), [EXIT_SUPERVISED_SIGNED_OUT, null], 'the script said exit')
+  assert.deepEqual(ends(`${live}; exec kill -TERM [pid]; after 5000`, 'sleep 5'), [143, null], 'a SIGTERM before that still ends it')
 })
 
 test('buildGateAutoAcceptExpect: the launcher itself never sends a key, only the gate block does, and only to a screen it read', () => {
@@ -230,7 +254,7 @@ test('buildGateAutoAcceptExpect: the launcher itself never sends a key, only the
   assert.doesNotMatch(script, /\bsend\b/, script)
   assert.doesNotMatch(script, /confirm/, script)
   // The stub landed where the block goes: after spawn and the trap, before the tail.
-  assert.ok(script.indexOf(block) > script.indexOf('SIGTERM'), script)
+  assert.ok(script.indexOf(block) > script.indexOf('} SIGTERM'), script)
   assert.ok(script.indexOf(block) < script.indexOf('interact'), script)
 })
 
@@ -317,7 +341,7 @@ test('supervisorFileBody: pid + relaunch capability + startedAt', () => {
   const parsed = JSON.parse(supervisorFileBody(4242, '2026-08-22T00:00:00.000Z'))
   assert.deepEqual(parsed, {
     pid: 4242,
-    capabilities: ['relaunch'],
+    capabilities: ['relaunch', 'owner_reset'],
     startedAt: '2026-08-22T00:00:00.000Z',
   })
 })
@@ -355,7 +379,48 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } = {}) {
+const TAKEN_PATH = `${POSIX_HOME}/.bgos-agent/871/restart-requested.taken.json`
+
+/** The /new part of one session's daemon, the daemon's own code over the launcher's files. */
+function daemonOf(files: Map<string, string>, sessionId: string | null = null, now = Date.now()) {
+  const disk = {
+    home: POSIX_HOME, assistantId: '871',
+    read: (path: string) => files.get(path) ?? null,
+    write: (path: string, body: string) => !!files.set(path, body),
+  }
+  return ownerResets({
+    ...disk, sessionId, startedAt: () => now, store: settledStore(disk),
+    alive: pid => pid === process.pid,
+    remove: path => files.delete(path),
+    rename(from, to) {
+      const body = files.get(from)
+      if (body === undefined) return false
+      files.set(to, body)
+      return files.delete(from)
+    },
+  })
+}
+
+/** The owner's /new, asked by the session that runs. */
+function askNew(files: Map<string, string>, messageId: number, sessionId: string | null = null) {
+  const now = Date.now()
+  const resets = daemonOf(files, sessionId, now)
+  const outcome = resets.request({ chatId: '501', messageId, sentDate: now, now })
+  // This launcher cannot start the fresh session beside the old one, which is done at once here.
+  const asked = resets.handoff()
+  if (asked?.finishing) assert.ok(resets.release(asked, now))
+  return { resets, outcome }
+}
+
+function loopHarness(opts: {
+  markerBudgetUsed?: number[]
+  now?: () => number
+  keepMarker?: boolean
+  removeMarker?: (files: Map<string, string>) => boolean
+  /** With expect a fresh session can start beside the old one. */
+  hasExpect?: boolean
+  signal?: AbortSignal
+} = {}) {
   const files = new Map<string, string>()
   const spawns: FakeChild[] = []
   const prints: string[] = []
@@ -382,7 +447,11 @@ function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } =
         files.set(p, content)
         return true
       },
-      removeFile: (p: string) => files.delete(p),
+      removeFile: (p: string) => {
+        if (p === MARKER_PATH && opts.removeMarker) return opts.removeMarker(files)
+        if (p !== MARKER_PATH || !opts.keepMarker) files.delete(p)
+        return undefined
+      },
       pollMs: 5,
       print: (line: string) => prints.push(line),
       // Deterministic pins; hasExpect:false keeps the direct claude spawn so the
@@ -397,7 +466,8 @@ function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } =
       clearTimer: () => {},
       // tests can assert claude args (the expect wrapper has its own test).
       generateId: () => UUIDS[idIdx++] ?? UUIDS[UUIDS.length - 1]!,
-      hasExpect: false,
+      hasExpect: opts.hasExpect ?? false,
+      ...(opts.signal && { signal: opts.signal }),
       ...(opts.now ? { now: opts.now } : {}),
     })
   void opts
@@ -424,7 +494,7 @@ test('superviseClaude: a normal exit relaunches nothing and cleans up supervisor
   await waitUntil(() => h.spawns.length === 1, 'first spawn')
   assert.equal(h.files.has(SUPERVISOR_PATH), true)
   const supervisor = JSON.parse(h.files.get(SUPERVISOR_PATH)!)
-  assert.deepEqual(supervisor.capabilities, ['relaunch'])
+  assert.deepEqual(supervisor.capabilities, ['relaunch', 'owner_reset'])
   assert.equal(typeof supervisor.pid, 'number')
   h.spawns[0]!.exit(7)
   assert.equal(await done, 7)
@@ -493,6 +563,260 @@ test('superviseClaude: a marker relaunch of a session with NO transcript creates
   await new Promise((resolve) => setTimeout(resolve, 30))
   assert.equal(h.spawns.length, 2)
   h.spawns[1]!.exit(0)
+  assert.equal(await done, 0)
+})
+
+test('one ordinary update and three /new requests in an hour start five children on the saved pins', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  try {
+    h.files.set(MARKER_PATH, '{}')
+    await waitUntil(() => h.spawns.length === 2, 'update')
+    for (let i = 0; i < 3; i++) {
+      const previous = h.files.get(SESSION_ID_PATH)
+      assert.equal(askNew(h.files, 1000 + i).outcome, 'restarting')
+      const pin = h.files.get(SESSION_ID_PATH)
+      assert.notEqual(pin, previous)
+      await waitUntil(() => h.spawns.length === i + 3, 'owner reset')
+      assert.deepEqual(h.spawns.at(-1)!.args, [...BASE_ARGS, '--session-id', pin])
+      assert.equal(h.files.get(SESSION_ID_PATH), pin)
+    }
+  } finally {
+    h.spawns.at(-1)!.exit(0)
+    await done
+  }
+})
+
+test('/new is on disk as waiting or taken until the old claude has exited', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const old = h.spawns[0]!
+  let end = () => {}
+  old.kill = () => { end = () => old.exit(0); return true } // a claude that takes its time
+  const { resets } = askNew(h.files, 1000)
+  assert.equal(resets.stage(), 'waiting')
+  await waitUntil(() => !h.files.has(MARKER_PATH), 'marker taken')
+  assert.equal(resets.stage(), 'taken')
+  assert.equal(h.spawns.length, 1)
+  end()
+  await waitUntil(() => h.spawns.length === 2, 'fresh session')
+  assert.equal(resets.stage(), 'gone')
+  h.spawns[1]!.exit(0)
+  await done
+})
+
+test('/new called off while the old claude was ending resumes the old session', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const old = h.spawns[0]!
+  let end = () => {}
+  old.kill = () => { end = () => old.exit(0); return true }
+  const pinned = h.files.get(SESSION_ID_PATH)!
+  h.files.set(sessionTranscriptPath(POSIX_HOME, '/agents/athena', pinned), '{}')
+  const { resets } = askNew(h.files, 1000)
+  await waitUntil(() => resets.stage() === 'taken', 'marker taken')
+  assert.equal(resets.cancel(resets.handoff()!), true)
+  end()
+  await waitUntil(() => h.spawns.length === 2, 'relaunch')
+  assert.deepEqual(h.spawns[1]!.args, [...BASE_ARGS, '--resume', pinned])
+  assert.equal(h.files.get(SESSION_ID_PATH), pinned)
+  h.spawns[1]!.exit(0)
+  await done
+})
+
+test('/new called off in the moment the launcher reads it ends nobody', async () => {
+  const lost: string[] = []
+  const h = loopHarness({ removeMarker: (files) => {
+    if (!files.has(MARKER_PATH)) return true
+    // The daemon's own delete got there first.
+    files.delete(MARKER_PATH)
+    lost.push(MARKER_PATH)
+    return false
+  } })
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const { resets } = askNew(h.files, 1000)
+  await waitUntil(() => lost.length === 1, 'marker read')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.spawns[0]!.killedWith, null)
+  assert.equal(h.spawns.length, 1)
+  assert.equal(resets.stage(), 'gone', 'nothing is left that a later launch could take')
+  h.spawns[0]!.exit(0)
+  await done
+})
+
+// ── /new beside the old session, where expect can keep one of the two off the terminal ──
+
+const SHOW_PATH = `${STATE_DIR}/beside.show`
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+/** The launcher with its first claude up and the owner's /new asked: the fresh claude is started. */
+async function besideHarness(t: { after(fn: () => unknown): void }, signal?: AbortSignal) {
+  const h = loopHarness({ hasExpect: true, signal })
+  const done = h.run(BASE_ARGS)
+  let over = false
+  void done.then(() => { over = true })
+  t.after(async () => {
+    for (let i = 0; !over && i < 50; i++) {
+      h.spawns.at(-1)?.exit(0)
+      await settle()
+    }
+  })
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const before = h.files.get(SESSION_ID_PATH)!
+  const ask = async (messageId = 1000) => {
+    const count = h.spawns.length
+    const { resets, outcome } = askNew(h.files, messageId, before)
+    assert.equal(outcome, 'restarting')
+    await waitUntil(() => h.spawns.length === count + 1, 'fresh session')
+    const pin = h.files.get(SESSION_ID_PATH)!
+    return { asked: resets.handoff()!, old: resets, pin, fresh: daemonOf(h.files, pin), child: h.spawns.at(-1)! }
+  }
+  return { ...h, done, before, ask, first: h.spawns[0]! }
+}
+const scriptOf = (child: FakeChild) => child.args.join('\n')
+
+test('/new starts the fresh session beside the old one, which ends only once the fresh one has confirmed', async (t) => {
+  const h = await besideHarness(t)
+  assert.deepEqual(JSON.parse(h.files.get(SUPERVISOR_PATH)!).capabilities, ['relaunch', 'owner_reset', 'owner_reset_beside'])
+  assert.doesNotMatch(scriptOf(h.first), /beside\.show/)
+  const { asked, old, pin, fresh, child } = await h.ask()
+  assert.notEqual(pin, h.before)
+  assert.match(scriptOf(child), new RegExp(`--session-id\\} \\{${pin}`))
+  assert.match(scriptOf(child), /beside\.show/)
+  assert.equal(old.stage(), 'taken')
+  assert.ok(fresh.up())
+  await settle()
+  assert.equal(h.first.killedWith, null, 'the fresh one is up, and the old one still has work')
+  assert.ok(old.release(asked, Date.now()))
+  await settle()
+  assert.equal(h.first.killedWith, null, 'the fresh one does not hear everything yet')
+  assert.ok(!h.files.has(SHOW_PATH), 'the old one has the terminal')
+  assert.ok(fresh.confirm(fresh.resume().confirming!))
+  await waitUntil(() => h.files.has(SHOW_PATH), 'the terminal is given over')
+  assert.equal(h.first.killedWith, 'SIGTERM')
+  assert.equal(fresh.stage(), 'confirmed', 'nothing may be typed yet')
+  h.files.delete(SHOW_PATH) // expect has it
+  await waitUntil(() => fresh.stage() === 'gone', 'the terminal is the fresh one\'s')
+  assert.equal(h.spawns.length, 2)
+  assert.equal(child.killedWith, null)
+
+  h.files.set(sessionTranscriptPath(POSIX_HOME, '/agents/athena', pin), '{}')
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.spawns.length === 3, 'an update later')
+  assert.equal(child.killedWith, 'SIGTERM')
+  assert.match(scriptOf(h.spawns[2]!), new RegExp(`--resume\\} \\{${pin}`))
+  assert.doesNotMatch(scriptOf(h.spawns[2]!), /beside\.show/)
+})
+
+test('a fresh session that ends before it confirmed leaves the old one as it is, and the next /new starts another', async (t) => {
+  const h = await besideHarness(t)
+  const { old, asked, child } = await h.ask()
+  child.exit(1)
+  await waitUntil(() => old.stage() === 'gone', 'the request is taken away')
+  await settle()
+  assert.equal(h.first.killedWith, null)
+  assert.equal(h.files.get(SESSION_ID_PATH), h.before)
+  assert.ok(old.cancel(asked))
+  const again = await h.ask(1001)
+  assert.equal(h.spawns.length, 3)
+  assert.equal(again.old.stage(), 'taken')
+})
+
+test('a /new called off beside the old session ends the fresh one, and no request is lost meanwhile', async (t) => {
+  const h = await besideHarness(t)
+  const { old, asked, child, fresh } = await h.ask()
+  assert.ok(fresh.up())
+  h.files.set(MARKER_PATH, '{}')
+  await settle()
+  assert.ok(h.files.has(MARKER_PATH), 'an update waits until it is clear which claude is the agent\'s')
+  assert.equal(h.first.killedWith, null)
+  assert.ok(old.cancel(asked))
+  await waitUntil(() => child.killedWith !== null, 'the fresh one is ended')
+  assert.equal(fresh.resume().confirming, undefined)
+  await waitUntil(() => h.spawns.length === 3, 'the update')
+  assert.match(scriptOf(h.spawns[2]!), new RegExp(h.before))
+  assert.equal(h.files.get(SESSION_ID_PATH), h.before)
+})
+
+test('when the old claude ends by itself meanwhile the fresh one is this agent\'s claude at once', async (t) => {
+  const h = await besideHarness(t)
+  const { pin, fresh, child } = await h.ask()
+  h.first.exit(0)
+  await waitUntil(() => h.files.has(SHOW_PATH), 'the terminal is given over')
+  assert.ok(fresh.up())
+  assert.ok(fresh.confirm(fresh.resume().confirming!))
+  h.files.delete(SHOW_PATH)
+  await waitUntil(() => fresh.stage() === 'gone', 'the request is over')
+  assert.equal(h.spawns.length, 2)
+  assert.equal(h.files.get(SESSION_ID_PATH), pin)
+  child.exit(0)
+  assert.equal(await h.done, 0)
+  assert.ok(!h.files.has(SUPERVISOR_PATH))
+})
+
+test('a fresh session that ends right after it confirmed is started again, and not the old one', async (t) => {
+  const h = await besideHarness(t)
+  const { pin, fresh, child } = await h.ask()
+  assert.ok(fresh.up())
+  assert.ok(fresh.confirm(fresh.resume().confirming!))
+  child.exit(1)
+  await waitUntil(() => h.spawns.length === 3, 'started again')
+  assert.equal(h.first.killedWith, 'SIGTERM')
+  assert.match(scriptOf(h.spawns[2]!), new RegExp(`--session-id\\} \\{${pin}`))
+  assert.equal(h.files.get(SESSION_ID_PATH), pin)
+  assert.equal(fresh.stage(), 'gone')
+})
+
+test('a launcher that is told to stop ends both', async (t) => {
+  const stop = new AbortController()
+  const h = await besideHarness(t, stop.signal)
+  const { child } = await h.ask()
+  stop.abort()
+  await h.done
+  assert.deepEqual([h.first.killedWith, child.killedWith], ['SIGTERM', 'SIGTERM'])
+  assert.deepEqual([...h.files.keys()].filter((path) => /restart-requested|beside|supervisor/.test(path)), [])
+})
+
+test('a launch clears a /new the last launcher left half done', async () => {
+  const h = loopHarness()
+  h.files.set(TAKEN_PATH, JSON.stringify({ reason: 'owner_reset' }))
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  assert.equal(h.files.has(TAKEN_PATH), false)
+  h.spawns[0]!.exit(0)
+  await done
+})
+
+test('/new cannot loop if its marker cannot be consumed', async () => {
+  const h = loopHarness({ keepMarker: true })
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  h.files.set(MARKER_PATH, JSON.stringify({ reason: 'owner_reset' }))
+  await new Promise(resolve => setTimeout(resolve, 40))
+  h.files.delete(MARKER_PATH)
+  h.spawns.at(-1)!.exit(0)
+  await done
+  assert.equal(h.spawns.length, 1)
+})
+
+test('/new keeps a fresh daemon pin but never resumes an existing transcript, even after a racing repin', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  const ask = async (pin: string, n: number) => {
+    h.files.set(SESSION_ID_PATH, pin)
+    h.files.set(MARKER_PATH, JSON.stringify({ reason: 'owner_reset', args: ['--resume', UUIDS[0]] }))
+    await waitUntil(() => h.spawns.length === n, 'owner reset')
+    return h.spawns[n - 1]!.args
+  }
+  assert.deepEqual(await ask(UUIDS[3]!, 2), [...BASE_ARGS, '--session-id', UUIDS[3]])
+  h.files.set(sessionTranscriptPath(POSIX_HOME, '/agents/athena', UUIDS[0]!), '{}')
+  assert.deepEqual(await ask(UUIDS[0]!, 3), [...BASE_ARGS, '--session-id', UUIDS[1]])
+  assert.equal(h.files.get(SESSION_ID_PATH), UUIDS[1])
+  h.spawns[2]!.exit(0)
   assert.equal(await done, 0)
 })
 

@@ -243,6 +243,9 @@ const SEEN_HELPER = HAS_BOUNDARY
       liftIfPresent('function clearInboundOnAssistantMessage('),
     ].join('\n')
 
+/** A text the daemon posted itself (lib/settled-store.ts). */
+const DAEMON_TEXT = 'Claude Code is signed in.'
+
 function harness(opts: {
   declared: () => readonly string[]
   /** Thrown by every send, or by the sends this picks (a voice send only, say). */
@@ -342,12 +345,13 @@ function harness(opts: {
       ? { deafSessionAction, unansweredProbe, lastToolCallPhrase, buildLivenessProbeNotification, channelLiveness: liveness }
       : { deafSessionAction: () => null, unansweredProbe: () => null, channelLiveness: { lastToolCallAt: 0, recentlyLive: () => true } }),
     ownMessages,
+    settledMessages: { said: (_chatId: string, _messageId: number, text: unknown) => text === DAEMON_TEXT },
     chatLastSeen,
     deafProbeSentAt: null,
     deafEscalationDone: false,
     currentAccountError: () => null,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
-    channelNotify: channelNotifyFor(() => mcp),
+    deliverToSession: channelNotifyFor(() => mcp),
     mcp: (mcp = {
       notification: async (n: { params: { meta?: Record<string, string> } }) => {
         const meta = n.params.meta ?? {}
@@ -916,6 +920,22 @@ test('P3: the poll notes the reply behind an own card: probably delivered, one s
   const result = await h.reply(MAIN_CHAT, 'The notes are ready.', { voice: true })
   assert.equal(textOf(result), VOICE_PROBABLY_DELIVERED)
   assert.equal(h.sent.length, 1)
+})
+
+test('what the daemon says itself answers no question: the reminder still comes', async () => {
+  for (const rail of ['stream', 'poll']) {
+    for (const [text, reminders] of [[DAEMON_TEXT, 1], ['The notes are ready.', 0]] as const) {
+      const h = harness({ declared: UNDECLARED })
+      h.setCursor(MAIN_CHAT, INBOUND)
+      h.recordInbound(MAIN_CHAT, INBOUND)
+      if (rail === 'stream') h.streamSees(MAIN_CHAT, CURSOR, { text })
+      else h.pollSees(MAIN_CHAT, [{ id: CURSOR, text }], INBOUND)
+      h.advance(240_000)
+      h.sweep()
+      await settle()
+      assert.equal(h.reminders.length, reminders, `${rail}: ${text}`)
+    }
+  }
 })
 
 test('F1: a text reply that times out after a landing mid send keeps the ordinary failure', async () => {

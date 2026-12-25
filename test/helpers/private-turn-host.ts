@@ -242,7 +242,7 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
     // Built as server.ts:9146 builds it; the callbacks log as server.ts logs, and a revoke republishes the context.
     const options: Record<string, unknown> = {
       ownerUserId: OWNER, markerPaths,
-      fires: { handledAt: (key: string) => ledger.handledAt(key), record: (key: string) => { recorded.push(key); return ledger.record(key) } },
+      fires: { ...ledger, record: (key: string, claim?: string | null) => { recorded.push(key); return ledger.record(key, claim) } },
       onRevoke: (info: any) => { lines.push(privateRevokeLine(info)); publish() },
       onBasisChange: () => publish(),
       onReplay: (replay: any) => lines.push((privateTurn as any).privateReplayLine(replay)),
@@ -383,8 +383,11 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
     pollGoal: undefined as undefined | (() => void),
     /** A group lane paused: its summary waits for the owner's next card in the main session (agentHost `groups`). */
     groupSummary(summary: string, title = 'Launch team', chatId = '7301') { groupSummaries.add({ chatId, title, summary }) },
-    /** A lane delivers a frame (server.ts deliverWsInbound): actor, reason to send, fire key. The card the CLI gets. */
-    card(frame: Frame, opts: { backlog?: boolean } = {}): string {
+    /**
+     * A lane delivers a frame (server.ts deliverWsInbound): actor, reason to send, fire key. The card the CLI gets.
+     * `sessionGone`: taken back from a session that ended without an answer (server.ts pollChat after a /new).
+     */
+    card(frame: Frame, opts: { backlog?: boolean, sessionGone?: boolean } = {}): string {
       const senderType = String(frame.senderType ?? 'user')
       const agentOrigin = frame.agentOrigin ?? null
       const channel = buildInboundChannel({
@@ -400,6 +403,7 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
         actingUserId: privateActor({ senderType, senderUserId: privateSenderUserId(frame), agentOrigin, eventMeta: frame.eventMeta }),
         loopWake: senderType === 'system' && !agentOrigin ? { text: frame.text, eventMeta: frame.eventMeta } : null,
         wakeTaskId: privateTurn.scheduledWakeTaskId(frame.eventMeta),
+        ...(opts.sessionGone && { sessionGone: true, recoveryWithoutReply: life.tracker.recoveryState(`owner:${frame.messageId}`, frame.chatId, privateSenderUserId(frame), true) === 'interrupted' }),
       } as any)
       return renderChannel(notify(content, channel.meta), channel.meta)
     },
@@ -430,7 +434,7 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
      * `humanPrincipal` is the row's person flag as every site reads it (isHumanClick): by default a signed in person
      * tapped (true); pass false, undefined (absent) or any other value for a tap made with a machine credential.
      */
-    laneTap(opts: { lane: 'boot' | 'poll' | 'stream', tapperUserId: string | null, answeredAt?: unknown, receivedAt?: number, messageId?: number, chatId?: number, text?: string, customText?: string, posted?: boolean, humanPrincipal?: unknown }): string {
+    laneTap(opts: { lane: 'boot' | 'poll' | 'stream', tapperUserId: string | null, answeredAt?: unknown, receivedAt?: number, messageId?: number, chatId?: number, text?: string, customText?: string, posted?: boolean, humanPrincipal?: unknown, sessionGone?: boolean }): string {
       const chatId = opts.chatId ?? OWN_CHAT
       const tapped = opts.messageId ?? ++messageId
       const custom = typeof opts.customText === 'string'
@@ -442,7 +446,7 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
         tracker: life.tracker, lane: opts.lane, ownerUserId: OWNER, chatId: String(chatId), messageId: tapped,
         tapperUserId: opts.tapperUserId, answeredAt: 'answeredAt' in opts ? opts.answeredAt : new Date().toISOString(), receivedAt: opts.receivedAt ?? Date.now(),
         callbackData, customText: opts.customText, posted: opts.posted ?? true,
-        humanPrincipal: 'humanPrincipal' in opts ? opts.humanPrincipal : true, content,
+        humanPrincipal: 'humanPrincipal' in opts ? opts.humanPrincipal : true, sessionGone: opts.sessionGone, content,
       })
       const meta: Record<string, string> = {
         chat_id: String(chatId), message_id: String(tapped), event_type: 'button_clicked', callback_data: callbackData,

@@ -2,6 +2,24 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.87
+
+Use `/new` in your main chat to start a fresh Claude Code session on the same account or provider. The agent keeps your files and the previous transcript. Only the owner can reset the session. A local command file called `new.md` cannot replace it. If an older launcher is running, restart hoai and send `/new` again. Without the hoai launcher, even in tmux, the agent keeps the current session open and explains how to reset it locally.
+
+Each `/new` is decided once. The decision is saved before you are told, so a refused request never runs later and nobody is refused twice for one message. When the agent does not find your chat in its list, it reads the list again before it decides. The same holds for a guest whose `/login` or `/compact` is refused.
+
+What you send around a `/new` is no longer lost. The current session keeps running while the fresh one starts beside it, and answers every message, tap and card answer you send. Once the fresh session is up, the current one finishes what it was given, for ten minutes at most, and then hands the chat over. Only after the fresh session has confirmed that it hears everything, with its live connection open, does the old one end. If that connection does not open within ten seconds, the fresh session takes over anyway and reads your chats. What you send during the handover waits in the chat, and the fresh session answers it. If the fresh session ends or is too slow before it has taken over, the current one continues and gets every message, tap and card answer that the fresh one was given and did not answer. A few things cannot wait there: a spoken question, an edit, a reaction, a mission you start or resume, and a message in a room the agent only hears live. For those the agent says "Starting a fresh session. Send that again in a moment." A mission that only moves on by itself never brings up that line. Stop still works, and so does pausing or closing a mission. In a meeting or a group, the agent does not answer what another agent says to the room.
+
+On Windows, and on a computer without `expect`, two sessions cannot share one terminal. There the current session finishes first, and ends before the fresh one starts. Your messages, taps and card answers still wait in the chat. A spoken question, an edit, a reaction or a mission button in the few seconds between the two is heard by neither, so send that again.
+
+A `/new` that is too old, or that the agent still has to look up, holds up nothing in your other chats. Another session of the same agent that is open on the computer leaves the chat to the fresh one. If the fresh session does not start within a few minutes, the agent calls the restart off and says that the current session continues. If such a note cannot be sent, the agent tries again until you have it. A `/new` that reaches the agent too late to run is answered too.
+
+On Mac and Linux, hoai no longer hangs now and then when Claude Code ends by itself in the same moment hoai stops it.
+
+What the agent's connection dealt with itself is remembered across a restart. A `/status` or `/login` that ran does not run again, and a sign-in code that was used or withheld is neither shown to the agent nor answered a second time. A question is no longer taken as answered because the connection wrote something of its own after it, such as the reply to `/new` or `/status`. The question comes back to the agent.
+
+Private threads and By the way questions now use the same local provider connection and model as the main session. The provider key stays in the launcher. Groups and shared conversations still have no access to that connection.
+
 ## 0.92.85
 
 Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.

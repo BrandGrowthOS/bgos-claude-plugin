@@ -179,7 +179,7 @@ test('a read stamped consult, through the real handler and the real server wirin
   const f = fixture(t)
   const cards: string[] = []
   const wiring = execute(`return ({ ${notifySource} })`, {
-    get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
+    get deliverToSession(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
     mcp: { notification: async (n: { params: { content: string } }) => { cards.push(n.params.content) } },
     privateTurns: f.tracker, voiceQuietCard, USER_ID: OWNER,
   })

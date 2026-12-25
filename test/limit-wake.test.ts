@@ -538,7 +538,11 @@ async function daemonLook(name: string, home: string = scratchDir(name)) {
     hookLineAt: null,
     runHookEffects: (effects: Effect[]) => { ran.push({ effects, hookLineAt: daemon.hookLineAt }); did.push('turn end') },
     agentStatePublisher: { tick: () => { published++ } },
-    channelNotify: async (build: () => { content: string; meta: Record<string, string> }) => { cards.push(build()); did.push('card') },
+    deliverToSession: async (build: () => { content: string; meta: Record<string, string> }, delivery: unknown) => {
+      assert.deepEqual(delivery, { only: 'notice' }, 'nobody is asked to send it again')
+      cards.push(build())
+      did.push('card')
+    },
     log: (line: string) => { logs.push(String(line)) },
   }
   const js = ts.transpileModule(
@@ -682,7 +686,7 @@ test('server.ts: a wake the channel refuses is said in the log, never thrown, an
   d.signIn(FIRST)
   d.look(null, SEEN_AT - 60_000)
   let asked = 0
-  d.daemon.channelNotify = async () => { asked++; throw new Error('the session is gone') }
+  d.daemon.deliverToSession = async () => { asked++; throw new Error('the session is gone') }
   d.signIn(SECOND)
   assert.doesNotThrow(() => d.look({ atMs: LIMIT_AT }, SEEN_AT))
   await d.settle()

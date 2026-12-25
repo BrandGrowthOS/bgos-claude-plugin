@@ -1000,6 +1000,20 @@ export function buildRunPlan({
  *  test/update-readiness.test.ts, which imports both sides. */
 export const SUPERVISOR_FILE_NAME = 'supervisor.json'
 export const RESTART_MARKER_FILE_NAME = 'restart-requested.json'
+/** The owner's /new, from the moment this launcher takes its marker. The daemon
+ *  reads it as "not yet the fresh session", and calls the request off by
+ *  deleting it (lib/owner-reset.ts). Where the fresh claude starts beside the
+ *  old one, the same file moves on by rename: the fresh session's daemon names
+ *  it ready once it is up, and confirmed once it has the channel. Only then
+ *  does the old claude end. */
+export const RESET_TAKEN_FILE_NAME = 'restart-requested.taken.json'
+export const RESET_READY_FILE_NAME = 'restart-requested.ready.json'
+export const RESET_CONFIRMED_FILE_NAME = 'restart-requested.confirmed.json'
+/** What the fresh claude drew before it had the terminal, and the launcher's word that it has it now. */
+const BESIDE_SCREEN_FILE_NAME = 'beside.screen'
+const BESIDE_SHOW_FILE_NAME = 'beside.show'
+/** The daemon calls a /new off sooner than this. It is for one that hangs. */
+const BESIDE_START_MS = 10 * 60_000
 /** Mirror of lib/update-readiness.ts KEEPALIVE_MARKER_FILE: what a keepalive
  *  SCRIPT (not this launcher) declares so the daemon can accept it as a
  *  restart authority. Pinned by test/update-readiness.test.ts. */
@@ -1214,7 +1228,10 @@ export function folderIdentity(cwd, readFile = defaultReadText) {
 
 /** supervisor.json body: what the daemon validates before trusting this
  *  launcher as a restart authority (the pid must still be alive and the
- *  relaunch capability must be declared). `boot` is the boot clock read with
+ *  relaunch capability must be declared). `owner_reset` promises that /new
+ *  bypasses the update budget and starts fresh, and `owner_reset_beside`
+ *  (`beside`) that it starts the fresh claude while the old one still runs, and
+ *  ends the old one only when the fresh one has confirmed. `boot` is the boot clock read with
  *  `startedAt` (lib/agent-inventory.mjs readBootClock, Linux only, review 3
  *  F1): it lets a reader prove this pid is still the writer on the clock ps
  *  measures etime with, which a wall clock step does not move. Written only
@@ -1225,10 +1242,11 @@ export function folderIdentity(cwd, readFile = defaultReadText) {
  * @param {number} pid
  * @param {string} startedAt
  * @param {{ id: string, uptimeMs: number } | null} [boot]
- * @param {{ relaunchBy?: string }} [extra]
+ * @param {{ relaunchBy?: string, beside?: boolean }} [extra]
  * @returns {string} */
-export function supervisorFileBody(pid, startedAt, boot = null, { relaunchBy } = {}) {
-  return JSON.stringify({ pid, capabilities: ['relaunch'], startedAt, ...(boot ? { boot } : {}), ...(relaunchBy ? { relaunchBy } : {}) })
+export function supervisorFileBody(pid, startedAt, boot = null, { relaunchBy, beside = false } = {}) {
+  const capabilities = ['relaunch', 'owner_reset', ...(beside ? ['owner_reset_beside'] : [])]
+  return JSON.stringify({ pid, capabilities, startedAt, ...(boot ? { boot } : {}), ...(relaunchBy ? { relaunchBy } : {}) })
 }
 
 /**
@@ -1276,20 +1294,20 @@ export function decideMarkerRelaunch(relaunchesAt, now, max = MAX_RELAUNCHES_PER
 }
 
 /**
- * Whether a restart marker was written for a saved brain (server.ts
- * actOnBrainFrame writes `reason: 'brain_changed'`). Such a relaunch is a
- * person's Save, not an update, so it is outside the marker budget (review
- * rvproviderfix3 F1): the daemon writes one per saved version only. Any other
- * body, junk included, is an ordinary marker.
+ * A saved brain and an owner's /new are explicit actions, outside the
+ * automatic update budget. No marker can supply argv or a session id.
  * @param {string | null | undefined} raw
- * @returns {boolean}
  */
-export function isBrainRestartMarker(raw) {
+function restartReason(raw) {
   try {
-    return JSON.parse(String(raw ?? ''))?.reason === 'brain_changed'
-  } catch {
-    return false
-  }
+    const reason = JSON.parse(String(raw ?? ''))?.reason
+    if (reason === 'brain_changed' || reason === 'owner_reset') return reason
+  } catch {}
+  return 'update'
+}
+
+export function isBrainRestartMarker(raw) {
+  return restartReason(raw) === 'brain_changed'
 }
 
 /**
@@ -2019,12 +2037,54 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * the environment, so nothing a person or an agent sets there can say it. `copiedDir`: where a hoai a person started
  * records that its gate copied the chat (ACCOUNT_LAUNCH_FILE_NAME), since only a supervised launch writes
  * launch-status; the agent's daemon tells the owner from either.
+ * BESIDE ANOTHER ONE (`beside`, the owner's /new, superviseClaude startBeside): the claude that has the terminal still
+ * works. Until it has ended and the launcher writes `show`, this one draws nothing, reads no key and leaves the
+ * terminal's mode alone (`stty` is out of reach, so the gate block finds no terminal). What it drew is in `screen`, and
+ * is drawn then. The terminal's answers to it are dropped, as after a gate. A screen that needs a person ends it.
  * @param {{ claudePath: string, args: readonly string[], gateBlock?: string, copiedDir?: string, savedAccount?: boolean,
+ *   beside?: { show: string, screen: string } | null,
  *   supervised?: { stateDir: string, interactive: boolean, compact: string, denyPermissionPrompts?: boolean,
  *     gateWaitSeconds?: number, signedOutWaitSeconds?: number } | null }} params
  * @returns {string}
  */
-export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '', savedAccount = false }) {
+export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGateBlock(), supervised = null, copiedDir = '', savedAccount = false, beside = null }) {
+  // A SIGTERM that comes in while expect is ending waits in its handler for a lock the exit itself holds, and expect
+  // hangs for ever, with the launcher waiting for it. So from its exit on, the one at the end of the script included,
+  // it takes no signal any more.
+  const deafExit = [
+    'rename exit hoai_exit',
+    'proc exit {{code 0}} { trap SIG_IGN {SIGINT SIGTERM}; hoai_exit $code }',
+  ]
+  const hide = beside ? [
+    'log_user 0',
+    `log_file -noappend -a ${tclQuote(beside.screen)}`,
+    'rename stty hoai_stty',
+    'proc stty {args} { error "another claude has this terminal" }',
+  ] : []
+  const show = beside ? [
+    `set hoai_show ${tclQuote(beside.show)}`,
+    'set timeout 1',
+    'expect {',
+    '  timeout { if {![file exists $hoai_show]} { exp_continue } }',
+    '  eof { exit 1 }',
+    '  -re {.+} { if {![file exists $hoai_show]} { exp_continue } }',
+    '}',
+    'log_file',
+    'log_user 1',
+    'rename stty {}',
+    'rename hoai_stty stty',
+    'if {[llength [info procs hoai_quiet_tty]]} { hoai_quiet_tty }',
+    'catch {',
+    `  set hoai_s [open ${tclQuote(beside.screen)}]`,
+    '  fconfigure $hoai_s -translation binary',
+    '  fconfigure stdout -translation binary',
+    '  puts -nonewline [read $hoai_s]',
+    '  flush stdout',
+    '  close $hoai_s',
+    '}',
+    'if {[llength [info procs hoai_drop_replies]]} { set hoai_outcome live; hoai_drop_replies }',
+    `file delete $hoai_show ${tclQuote(beside.screen)}`,
+  ] : []
   // supervised.gateWaitSeconds: how long an unanswered startup screen is given before
   // that claude is ended (gatefix1). 60 unless a whole number says otherwise; 0 is off.
   // supervised.signedOutWaitSeconds: how long a live start is given to say it is signed out. 20 unless a
@@ -2032,6 +2092,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
   const quoted = (args ?? []).map((a) => `{${a}}`).join(' ')
   const spawnLine = quoted ? `spawn ${claudePath} ${quoted}` : `spawn ${claudePath}`
   const loginLines = [
+    ...deafExit,
     `if {[info exists env(${GATE_LOGIN_ENV})]} {`,
     `  set hoai_login_email $env(${GATE_LOGIN_ENV})`,
     `  unset env(${GATE_LOGIN_ENV})`,
@@ -2069,6 +2130,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // their tests may pass): the tail reads them whatever block ran.
       'set hoai_dropped 0',
       ...loginLines,
+      ...hide,
       spawnLine,
       // The pid of THIS launch's claude: the only process an unanswered gate may end.
       'set hoai_claude_pid [exp_pid]',
@@ -2148,13 +2210,14 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // lands on the message box's bottom rule and is never repainted, so the
       // model picker can no longer find the box (seen on 2026-11-12). launch-status
       // above records every outcome, live included.
-      'if {$hoai_outcome ne "live"} { puts "\\n\\[hoai\\] launch: $hoai_line" }',
+      ...(beside ? [] : ['if {$hoai_outcome ne "live"} { puts "\\n\\[hoai\\] launch: $hoai_line" }']),
       `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
       // A live session whose claude ended during the block's signed out wait: the end the wait below is
       // for came already, so the tail ends here as it always ended after it (code 0).
       'if {[info exists hoai_ended_late]} { catch {close}; catch {wait}; exit 0 }',
+      ...show,
       'set timeout -1',
       ...(supervised.denyPermissionPrompts ? [
         // Only a CLI hook event can stop the unattended tail.
@@ -2175,6 +2238,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
   }
   return [
     ...loginLines,
+    ...hide,
     spawnLine,
     // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
     'trap {catch {exec kill [exp_pid]}; exit 143} SIGTERM',
@@ -2182,6 +2246,9 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
     // and nothing here acts on a signed out start.
     `set hoai_signed_out_wait ${PERSON_SIGNED_OUT_WAIT_SECONDS}`,
     gateBlock,
+    ...(beside ? [
+      'if {$hoai_outcome eq "exited-during-startup" || [string match "gate-*" $hoai_outcome]} { catch {exec kill [exp_pid]}; exit 1 }',
+    ] : []),
     'if {$hoai_outcome eq "exited-during-startup"} {',
     '  puts stderr "\\n\\[hoai\\] Claude Code exited during startup, before its session was up. Gates answered first: \\[$hoai_answered\\]. Run: hoai doctor"',
     '  exit 1',
@@ -2206,6 +2273,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '  }',
       '}',
     ] : []),
+    ...show,
     'set timeout -1',
     'interact',
   ].join('\n')
@@ -2485,12 +2553,11 @@ export function hostHasExpect({ platform, env = process.env, exists = existsSync
  * service exists.
  *
  * Guarantees:
- *   - marker CONTENTS are ignored, existence only, so the marker can never
- *     carry commands (and a stale marker from a previous run is consumed
- *     before the first spawn, never acted on);
+ *   - only the two owner actions above change how a marker is handled.
+ *     A stale marker from a previous run is consumed before the first spawn.
  *   - a child exit WITHOUT a marker is a normal exit, no relaunch, exactly
  *     today's behavior;
- *   - at most MAX_RELAUNCHES_PER_WINDOW marker relaunches per rolling hour,
+ *   - at most MAX_RELAUNCHES_PER_WINDOW update relaunches per rolling hour,
  *     then supervision stops (printed) and the session runs on to a normal
  *     exit;
  *   - supervisor.json is written at start and removed on the way out, and
@@ -2859,7 +2926,12 @@ export async function superviseClaude(args, opts = {}) {
   const removeFile = opts.removeFile ?? defaultRemoveFile
   const pollMs = opts.pollMs ?? MARKER_POLL_MS
   const now = opts.now ?? Date.now
-  const print = opts.print ?? ((line) => console.log(line))
+  // In a terminal, what hoai says while a fresh session starts beside the old one would land on the old one's screen, so
+  // it is said once that one has ended.
+  const say = opts.print ?? ((line) => console.log(line))
+  const unsaid = []
+  let quiet = false
+  const print = (line) => (quiet ? unsaid.push(line) : say(line))
   const pidAlive = opts.pidAlive ?? defaultPidAlive
   const pidProcess = opts.pidProcess ?? ((pid) => defaultPidProcess(pid, platform, { readFile }))
   // The boot clock every supervisor.json stamp carries (review 3 F1), read
@@ -2946,6 +3018,16 @@ export async function superviseClaude(args, opts = {}) {
   // In tmux the launcher has a terminal and relays it; under launchd with no
   // tmux stdin is /dev/null (see buildGateAutoAcceptExpect).
   const stdinIsTTY = opts.stdinIsTTY ?? Boolean(process.stdin?.isTTY)
+  // The owner's /new: the fresh session starts while the old one still runs, which keeps what it was sent until the
+  // fresh one has confirmed (lib/owner-reset.ts says who moves which file). One of the two has the terminal, and expect
+  // keeps the other one off it. Without expect the old one finishes first, and ends before the fresh one starts.
+  const canBeside = platform !== 'win32' && hasExpect
+  const supervisorBody = (more = {}) => supervisorFileBody(process.pid, new Date(now()).toISOString(), bootClock(), { beside: canBeside, ...more })
+  // An expect that starts beside another one finds the terminal as that one set it, and leaves it so when it ends.
+  const stty = opts.stty ?? ((mode) => (stdinIsTTY && spawnImpl === spawn
+    ? String(spawnSync('stty', [mode], { stdio: ['inherit', 'pipe', 'ignore'], encoding: 'utf8' }).stdout ?? '').trim()
+    : ''))
+  const terminalMode = canBeside ? stty('-g') : ''
   // Set once the agent's state dir is known; the supervised expect tail writes
   // launch-status there and reads run.sh's fail count from it.
   let supervisedStateDir = ''
@@ -3012,7 +3094,7 @@ export async function superviseClaude(args, opts = {}) {
   // Windows has no expect, so there a helper on this console answers the question (lib/account-keys.mjs),
   // for the same launches. An agent's own task starts hoai with --keep-alive and nothing else that says so.
   const watchesAccount = () => platform === 'win32' && watchAccountScreen !== null && (helperStarted || keepAlive)
-  const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit) => {
+  const spawnSupervised = (spawnArgs, onSpawn, onGateHelperExit, besideFiles = null) => {
     const relaunch = spawnsSoFar > 0
     spawnsSoFar += 1
     const method = relaunchInstallMethod({ scriptDir, env, home })
@@ -3024,7 +3106,7 @@ export async function superviseClaude(args, opts = {}) {
     // carries the dev-channels flag, so the warning shows on every launch, and
     // an 'unknown' method (a workspace .mcp.json beside an npx root) would
     // otherwise hand claude a screen nobody will ever answer.
-    if (supervised || relaunchNeedsGateAutoAccept(method)) {
+    if (supervised || besideFiles || relaunchNeedsGateAutoAccept(method)) {
       if (platform === 'win32') {
         // No expect on Windows: claude gets the console, and a hidden helper
         // attached to that same console accepts the gate once it is on screen.
@@ -3057,6 +3139,7 @@ export async function superviseClaude(args, opts = {}) {
               ? { stateDir: supervisedStateDir, interactive: stdinIsTTY, compact: compactStatus(env) }
               : null,
           copiedDir,
+          beside: besideFiles,
           // Its account is taken for the folder's only when nothing known signs claude in otherwise.
           savedAccount: helperStarted && savedAccountChosen && signsInWithFolderAccount({ env: childEnv, home, cwd, read: readFile, exists }),
         })
@@ -3129,6 +3212,12 @@ export async function superviseClaude(args, opts = {}) {
     if (Number(holder) === process.pid) removeFile(supervisorPath)
   }
   const markerPath = joinDir(stateDir, RESTART_MARKER_FILE_NAME)
+  const takenPath = joinDir(stateDir, RESET_TAKEN_FILE_NAME)
+  const readyPath = joinDir(stateDir, RESET_READY_FILE_NAME)
+  const confirmedPath = joinDir(stateDir, RESET_CONFIRMED_FILE_NAME)
+  const screenPath = joinDir(stateDir, BESIDE_SCREEN_FILE_NAME)
+  const showPath = joinDir(stateDir, BESIDE_SHOW_FILE_NAME)
+  const clear = (...paths) => { for (const path of paths) if (exists(path)) removeFile(path) }
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
   // at a terminal reads the same words on screen.
@@ -3226,7 +3315,6 @@ export async function superviseClaude(args, opts = {}) {
   // or naming a holder that supervises nothing) is replaced under the takeover
   // lock, judged again under it, so of two launchers only one ever arms.
   const takeoverLockPath = `${supervisorPath}${TAKEOVER_LOCK_SUFFIX}`
-  const armBody = () => supervisorFileBody(process.pid, new Date(now()).toISOString(), bootClock())
   // The claim as the last judgement read it: it is replaced only while it still says that.
   let judgedRaw = null
   const decideArmingNow = () => {
@@ -3335,7 +3423,7 @@ export async function superviseClaude(args, opts = {}) {
   const claimSupervision = async () => {
     const verdict = decideArmingNow()
     if (verdict.arm) {
-      const made = createExclusive(supervisorPath, armBody())
+      const made = createExclusive(supervisorPath, supervisorBody())
       if (made !== 'exists') return made === 'created' ? 'armed' : 'unarmed'
     } else if (!verdict.takeover) {
       return refuseOwned(verdict.ownerPid)
@@ -3347,7 +3435,7 @@ export async function superviseClaude(args, opts = {}) {
       // judged (one another launcher armed meanwhile is theirs).
       if (!verdict.arm) return refuseOwned(verdict.ownerPid)
       if (judgedRaw === null || readFile(supervisorPath) !== judgedRaw) return refuseOwned(ownerNow())
-      return writeFile(supervisorPath, armBody()) ? 'armed' : 'unarmed'
+      return writeFile(supervisorPath, supervisorBody()) ? 'armed' : 'unarmed'
     }
     if (lock === 'held') return standDown(verdict.ownerPid)
     try {
@@ -3383,7 +3471,7 @@ export async function superviseClaude(args, opts = {}) {
       if (!again.arm) return refuseOwned(again.ownerPid)
       // Released meanwhile: created exclusively, as for no claim at all.
       if (judgedRaw === null) {
-        const made = createExclusive(supervisorPath, armBody())
+        const made = createExclusive(supervisorPath, supervisorBody())
         if (made === 'exists') return refuseOwned(ownerNow())
         return made === 'created' ? 'armed' : 'unarmed'
       }
@@ -3391,7 +3479,7 @@ export async function superviseClaude(args, opts = {}) {
       // what was judged stale: a launcher that armed meanwhile keeps its claim.
       if (!lockIsOurs()) return standDown(again.ownerPid)
       if (readFile(supervisorPath) !== judgedRaw) return refuseOwned(ownerNow())
-      return writeFile(supervisorPath, armBody()) ? 'armed' : 'unarmed'
+      return writeFile(supervisorPath, supervisorBody()) ? 'armed' : 'unarmed'
     } finally {
       if (lockIsOurs()) removeFile(takeoverLockPath)
     }
@@ -3404,7 +3492,7 @@ export async function superviseClaude(args, opts = {}) {
   if (claimed !== 'armed') return claimed
   // A marker left behind by a dead launcher is moot: this launch already
   // starts the newest installed code.
-  if (exists(markerPath)) removeFile(markerPath)
+  clear(markerPath, takenPath, readyPath, confirmedPath, showPath, screenPath)
   print(`[hoai] restart supervisor armed for assistant ${id}`)
   // If this launcher's own loop ever stops while it holds the claim and its
   // claude is gone, the watchdog releases the claim and ends it (agent 867).
@@ -3604,6 +3692,16 @@ export async function superviseClaude(args, opts = {}) {
   let brainLeft = {}
   let brainNow = null
   let translator = null
+  // The fresh session's launch, from the moment the owner's /new is taken until it has the terminal (startBeside).
+  let beside = null
+  // Bridges the old claude still talks through. They go when it has ended.
+  const oldBridges = []
+  const leaveTranslator = async () => {
+    const left = translator
+    translator = null
+    if (beside && left) oldBridges.push(left)
+    else await left?.close()
+  }
   const ownPairing = () => {
     const credentialsPath = String(env.BGOS_CREDENTIALS_PATH ?? '').trim()
     return credentialsPath
@@ -3657,8 +3755,7 @@ export async function superviseClaude(args, opts = {}) {
         // Keep the provider fingerprint so a subsequent offline start cannot fall back to the account.
         brainNow = null
         brainLeft = applyBrainEnv(env, { source: 'account' }, { launchEnv, previous: brainLeft })
-        await translator?.close()
-        translator = null
+        await leaveTranslator()
         print(`[hoai] brain: provider access lost (${read.reason}). Check the pairing and vault key before restarting.`)
         return { ok: false, fresh: false }
       }
@@ -3678,8 +3775,7 @@ export async function superviseClaude(args, opts = {}) {
       // Claude's own format (OpenRouter). claude gets a loopback address and a
       // local token; the key stays here, never in claude's environment.
       if (!translator || translator.fingerprint !== fingerprint || translator.key !== brain.key) {
-        await translator?.close()
-        translator = null
+        await leaveTranslator()
         const start = brain.format === 'openai' ? startTranslator : startRelay
         try {
           const started = await start({ upstreamBase: brain.baseUrl, upstreamKey: brain.key, log: print })
@@ -3690,9 +3786,8 @@ export async function superviseClaude(args, opts = {}) {
         }
       }
       local = { baseUrl: translator.url, authToken: translator.localToken }
-    } else if (translator) {
-      await translator.close()
-      translator = null
+    } else {
+      await leaveTranslator()
     }
     brainLeft = applyBrainEnv(env, brain, { launchEnv, local, previous: brainLeft })
     brainNow = brain
@@ -3767,7 +3862,7 @@ export async function superviseClaude(args, opts = {}) {
   // abandoned pin on disk: that one id is never taken back, because resuming
   // it is the one thing --new must not do. The deferred fresh-retry pin is
   // untouched: until it commits, the file still names the previous session.
-  const abandonedPin = startFresh && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
+  let abandonedPin = startFresh && !pinnedId ? String(readFile(sessionIdPath) ?? '').trim() : ''
   const rereadPin = () => {
     const onDisk = String(readFile(sessionIdPath) ?? '').trim()
     if (isSessionIdLike(onDisk) && onDisk !== abandonedPin) pinnedId = onDisk
@@ -3797,6 +3892,65 @@ export async function superviseClaude(args, opts = {}) {
   // crash loop is judged on.
   let keepAliveStreak = 0
   let exitTimes = []
+  // An owner's restart gives back an identity this launcher dropped, and asks again a CLI that did not know the flag:
+  // either may have been updated since.
+  const restartedByOwner = () => {
+    helperStarted = true
+    if (identityOff) {
+      identityOff = false
+      identityFastDeaths = 0
+    }
+    if (identityAnswer === 'unsupported') identityAnswer = null
+  }
+  // The owner's /new, taken. The old claude is left alone, and nothing of the fresh one counts until it has the
+  // terminal: not its pin, nor its arguments. Whatever stops it here takes the request away, and the old session's
+  // daemon then says that this session goes on.
+  const startBeside = () => {
+    const run = beside = { child: null, exited: null, gone: false, startedAt: now(), staleBeaconPid: null, pinnedId: '', args: [] }
+    quiet = stdinIsTTY
+    const prepare = async () => {
+      restartedByOwner()
+      readSelection(null, env.CLAUDE_CONFIG_DIR || null)
+      // The daemon published the fresh pin before the marker.
+      run.pinnedId = String(readFile(sessionIdPath) ?? '').trim()
+      if (!isSessionIdLike(run.pinnedId) || run.pinnedId === pinnedId || exists(sessionTranscriptPath(home, cwd, run.pinnedId, env.CLAUDE_CONFIG_DIR))) {
+        run.pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId })
+      }
+      if (!run.pinnedId || !(await applyBrain()).ok) return
+      await refreshIdentityFile()
+      run.args = relaunchClaudeArgs({
+        scriptDir, env, home, cwd, readFile, sessionArgs: sessionArgsFor(run.pinnedId, false), extraArgs: relaunchIdentityArgs(),
+      })
+      if (!run.args || stopSignal?.aborted || !exists(takenPath)) return
+      clear(showPath)
+      // What it draws is the owner's, so nobody else's to read. The mode of a file that is there stays.
+      writePrivate(screenPath, '')
+      run.startedAt = now()
+      run.staleBeaconPid = parseChannelBeacon(readFile(beaconPath))?.pid ?? null
+      run.exited = spawnSupervised(run.args, (child) => { run.child = child }, undefined, { show: showPath, screen: screenPath })
+      void run.exited.then(() => { run.gone = true })
+    }
+    run.prepared = prepare().catch((err) => print(`[hoai] /new: the fresh session could not be started (${err?.message ?? err})`))
+      .then(() => (run.child ? undefined : endBeside(run)))
+  }
+  const besideFile = () => [takenPath, readyPath, confirmedPath].find((path) => exists(path)) ?? null
+  // It did not come, or was called off. The pin names the session that stays: the old one, unless the fresh one ended
+  // after it had confirmed.
+  const endBeside = async (run) => {
+    if (run.ending) return run.ending
+    const confirmed = exists(confirmedPath)
+    clear(takenPath, readyPath)
+    if (run.child && !run.gone) endClaude(run.child)
+    return (run.ending = (async () => {
+      await run.exited
+      if (!confirmed && pinnedId && String(readFile(sessionIdPath) ?? '').trim() === run.pinnedId) writeFile(sessionIdPath, pinnedId)
+      clear(showPath, screenPath)
+      if (beside === run) beside = null
+      quiet = false
+    })())
+  }
+  // The fresh session's launch once the old claude has ended: the next lap of the loop is about it.
+  let handedOver = null
   try {
     while (true) {
       // A stop that came while this launch was prepared (the identity read
@@ -3813,9 +3967,13 @@ export async function superviseClaude(args, opts = {}) {
       // Set only by the restart marker (the app, a plugin update): hoai's own
       // health relaunch is no sign that the CLI underneath changed.
       let markerRestart = false
+      let ownerReset = false
       // False once this launch's claude has exited: a late helper exit or check is not about it.
       let live = true
-      const startedAt = now()
+      const cameBeside = handedOver
+      handedOver = null
+      if (!cameBeside) clear(confirmedPath, showPath, screenPath)
+      const startedAt = cameBeside?.startedAt ?? now()
       // Relaunch THIS claude because it is not proven healthy: the same relaunch a restart marker
       // gets (its own pinned session, a fresh fallback cycle), on a budget of its own so it can
       // never loop. Past the budget it is reported and claude is left as it is.
@@ -3843,10 +4001,11 @@ export async function superviseClaude(args, opts = {}) {
         }
       }
       // Read before the spawn: whatever daemon the beacon names now is not this launch's.
-      const staleBeaconPid = unattended ? (parseChannelBeacon(readFile(beaconPath))?.pid ?? null) : null
+      const staleBeaconPid = cameBeside ? cameBeside.staleBeaconPid : unattended ? (parseChannelBeacon(readFile(beaconPath))?.pid ?? null) : null
       // Every candidate claude reaches the account watch below, which is set up once this call has returned.
       let onChild = null
-      const exited = spawnSupervised(
+      if (cameBeside) childRef = cameBeside.child
+      const exited = cameBeside ? cameBeside.exited : spawnSupervised(
         currentArgs,
         (child) => {
           childRef = child
@@ -4049,17 +4208,45 @@ export async function superviseClaude(args, opts = {}) {
       }
       const poller = setInterval(() => {
         if (restartRequested || !childRef) return
+        if (beside) {
+          // Any other request waits until it is clear which of the two this agent's claude is.
+          if (!beside.child || beside.ending) return
+          const at = besideFile()
+          if (at === confirmedPath) {
+            // The fresh session has the channel and hears everything, so the old one may end.
+            restartRequested = true
+            markerRestart = true
+            try {
+              endClaude(childRef)
+            } catch {
+              // Already gone; its exit resolves the loop below.
+            }
+          } else if (beside.gone || at === null || (at === takenPath && now() - beside.startedAt > BESIDE_START_MS)) {
+            void endBeside(beside)
+          }
+          return
+        }
+        // The terminal is this claude's now, and its daemon may type into it (server.ts terminalIsOthers).
+        if (exists(confirmedPath) && !exists(showPath)) removeFile(confirmedPath)
         if (!exists(markerPath)) return
-        // A person pressed Save on a new brain: never counted against the cap,
-        // and never held back by it (review rvproviderfix3 F1).
-        const brainSaved = isBrainRestartMarker(readFile(markerPath))
-        if (exhausted && !brainSaved) {
+        const reason = restartReason(readFile(markerPath))
+        if (exhausted && reason === 'update') {
           // The cap is per rolling hour: the marker waits until the hour frees.
           if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
           exhausted = false
         }
-        removeFile(markerPath)
-        if (!brainSaved) {
+        // Written first, so the daemon never sees neither file while the old
+        // claude still runs.
+        if (reason === 'owner_reset') writeFile(takenPath, JSON.stringify({ reason }))
+        const removed = removeFile(markerPath)
+        // Unbudgeted owner actions must be consumable. A read-only marker
+        // would otherwise kill every successive child on its first poll. And
+        // a /new whose marker the daemon deleted first has been called off.
+        if (reason !== 'update' && (exists(markerPath) || (reason === 'owner_reset' && removed === false))) {
+          if (reason === 'owner_reset') removeFile(takenPath)
+          return
+        }
+        if (reason === 'update') {
           const decision = decideMarkerRelaunch(relaunchesAt, now())
           relaunchesAt = decision.recent
           if (!decision.allow) {
@@ -4072,12 +4259,27 @@ export async function superviseClaude(args, opts = {}) {
           }
           relaunchesAt.push(now())
         }
+        if (reason === 'owner_reset' && canBeside) {
+          if (pinTimer) {
+            // The session the owner talks to is up, so it is the agent's own one, also when the fresh one does not come.
+            clearTimer(pinTimer)
+            pinTimer = null
+            pinnedId = windowPin
+            windowPin = null
+            clear(pendingPinPath)
+          }
+          startBeside()
+          return
+        }
         restartRequested = true
         markerRestart = true
+        ownerReset = reason === 'owner_reset'
         print(
-          brainSaved
-            ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
-            : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
+          ownerReset
+            ? '[hoai] /new requested by the owner. Starting a fresh conversation...'
+            : reason === 'brain_changed'
+              ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
+              : '[hoai] restart requested by the daemon; restarting claude to pick up the update...',
         )
         try {
           endClaude(childRef)
@@ -4106,8 +4308,33 @@ export async function superviseClaude(args, opts = {}) {
         // Died inside its window: never the pin (a relaunch that carries it writes it again).
         removeFile(pendingPinPath)
       }
+      // An expect that came up beside another one leaves the terminal as it found it, which was that one's.
+      if (cameBeside && terminalMode) stty(terminalMode)
       // Asked to stop: whatever the exit, nothing is relaunched.
       if (stopSignal?.aborted) return code
+      await beside?.prepared
+      for (const left of oldBridges.splice(0)) void left.close()
+      if (beside && !beside.gone && !beside.ending && besideFile() !== null) {
+        // The fresh session has the channel, or takes it now that the old one is gone, however that one ended.
+        handedOver = beside
+        beside = null
+        pinnedId = handedOver.pinnedId
+        pendingPin = null
+        clear(pendingPinPath)
+        currentArgs = handedOver.args
+        freshTried = false
+        lastLaunchWasRelaunch = true
+        recordRecipe(currentArgs)
+      } else if (beside) {
+        await endBeside(beside)
+      }
+      quiet = false
+      for (const line of unsaid.splice(0)) say(line)
+      if (handedOver) {
+        print(`[hoai] /new: the fresh conversation has this terminal: claude ${currentArgs.join(' ')}`)
+        writeFile(showPath, '')
+        continue
+      }
       const elapsedMs = now() - startedAt
       // A launch that outlived the health window clears the identity flag's
       // fast deaths, however it ended: most runs of an always on agent end
@@ -4115,41 +4342,45 @@ export async function superviseClaude(args, opts = {}) {
       // the flag (plugin review 2).
       if (elapsedMs >= healthyMs) identityFastDeaths = 0
       if (restartRequested) {
-        // A restart someone asked for (the app, a plugin update) gives back
-        // an identity this launcher dropped, and asks again a CLI that did
-        // not know the flag: either may have been updated since. Only the
-        // marker: a health relaunch hoai makes itself keeps both as they are.
+        // Only the marker (the app, a plugin update): a health relaunch hoai
+        // makes itself keeps the identity and the CLI's answer as they are.
         const identityWasOff = markerRestart && identityOff
-        if (markerRestart) {
-          helperStarted = true
-          if (identityOff) {
-            identityOff = false
-            identityFastDeaths = 0
-          }
-          if (identityAnswer === 'unsupported') identityAnswer = null
-        }
+        if (markerRestart) restartedByOwner()
         // A daemon-driven update restart: relaunch THIS agent's OWN session
         // (resume it when its transcript exists, else create it again by
         // id; never --continue), and give this cycle a fresh fallback.
         const pinBefore = pinnedId
+        // The daemon called /new off while the old claude was ending: it took
+        // this file away and put the old pin back, so that session resumes.
+        if (ownerReset && !(exists(takenPath) && removeFile(takenPath) !== false)) ownerReset = false
         rereadPin()
         // Inside a fresh session's window the pin still names the session whose resume was just
         // rejected. An update, an unproven gate or a missing heartbeat is no verdict on the fresh
         // session, so it is the one relaunched, and its window starts again (board row 978da5db).
         // A pin the daemon rewrote meanwhile names the live session and wins, as everywhere.
-        let carried = windowPin && pinnedId === pinBefore ? windowPin : null
-        readSelection(carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
+        let carried = !ownerReset && windowPin && pinnedId === pinBefore ? windowPin : null
+        readSelection(ownerReset ? null : carried || pinnedId, env.CLAUDE_CONFIG_DIR || null)
         // The app's "Runs on" change arrives as this restart: a new brain is a new conversation.
         const brainAgain = await applyBrain()
         if (!brainAgain.ok) return EXIT_BRAIN_UNREADABLE
-        if (brainAgain.fresh) {
+        if (ownerReset) {
+          // The daemon published the fresh pin before the marker.
+          // A pending recovery timer can still write the old id before exit.
+          // In that case use --new's rule, even if the pin cannot be written.
+          if (!pinnedId || pinnedId === pinBefore || pinnedId === windowPin || sessionExistsNow()) {
+            abandonedPin = pinnedId
+            pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId })
+          }
+          pendingPin = null
+          if (exists(pendingPinPath)) removeFile(pendingPinPath)
+        } else if (brainAgain.fresh) {
           pinnedId = freshPinnedSessionId({ path: sessionIdPath, writeFile, generateId }) || pinnedId
           carried = null
           pendingPin = null
         }
         const sessionArgs = carried
           ? sessionArgsFor(carried, exists(sessionTranscriptPath(home, cwd, carried, env.CLAUDE_CONFIG_DIR)))
-          : sessionArgsFor(pinnedId, sessionExistsNow())
+          : sessionArgsFor(pinnedId, !ownerReset && sessionExistsNow())
         await refreshIdentityFile()
         if (stopSignal?.aborted) return code
         const identityArgs = relaunchIdentityArgs()
@@ -4305,9 +4536,7 @@ export async function superviseClaude(args, opts = {}) {
       // reading it meanwhile sees a holder between children, not an idle one.
       writeFile(
         supervisorPath,
-        supervisorFileBody(process.pid, new Date(now()).toISOString(), bootClock(), {
-          relaunchBy: new Date(now() + backoff.delayMs).toISOString(),
-        }),
+        supervisorBody({ relaunchBy: new Date(now() + backoff.delayMs).toISOString() }),
       )
       await sleep(backoff.delayMs)
       if (stopSignal?.aborted) return code
@@ -4337,15 +4566,18 @@ export async function superviseClaude(args, opts = {}) {
       // The daemon trusts a restart authority only while supervisor.json names
       // a live launcher with the relaunch capability. Re-written, not assumed:
       // something may have removed it while claude ran.
-      writeFile(supervisorPath, supervisorFileBody(process.pid, new Date(now()).toISOString(), bootClock()))
+      writeFile(supervisorPath, supervisorBody())
       recordRecipe(currentArgs)
       continue
     }
   } finally {
     watchdog?.stop()
+    // Never the only claude left with nobody to end it.
+    if (beside?.child && !beside.gone) endClaude(beside.child)
+    clear(takenPath, readyPath, confirmedPath, showPath, screenPath)
     releaseOwnClaim()
     // The translator lives only as long as its agent's launcher.
-    void translator?.close()
+    for (const left of [translator, ...oldBridges]) void left?.close()
   }
 }
 
