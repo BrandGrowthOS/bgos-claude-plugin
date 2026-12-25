@@ -245,6 +245,23 @@ test('refused: named with the screen, claude is left up, and the heartbeat check
   await h.end()
 })
 
+test('with an owner\'s own longer MCP_TIMEOUT hoai names its first look early, but never over a question left to a person', async () => {
+  const h = harness({ env: { MCP_TIMEOUT: '600000' } })
+  await until(() => h.watches.length === 1, 'the watch')
+  h.watches[0]!.finish(result('refused', 'account', 'other_login'))
+  await until(() => h.status() !== '', 'the status')
+  const named = h.status()
+  h.fireHeartbeatCheck()
+  await settle()
+  assert.equal(h.status(), named)
+  await h.end()
+  const plain = harness({ env: { MCP_TIMEOUT: '600000' } })
+  await until(() => plain.claudes.length === 1, 'the launch')
+  plain.fireHeartbeatCheck()
+  assert.match(plain.status(), /outcome=no-channel-heartbeat .*next=/, 'with nothing else to say it is named')
+  await plain.end()
+})
+
 test('once the channel does come up after a refusal, a person answered: the next launch is judged as ever', async () => {
   const h = harness()
   await until(() => h.watches.length === 1, 'the watch')

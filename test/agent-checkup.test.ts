@@ -713,6 +713,48 @@ test('a restart gate that says no is a skipped step with its reason and state', 
   assert.equal(exhausted.actions[0].state, 'failed')
 })
 
+test('a dead connector is restarted by limits of its own when the observer gives them', () => {
+  const spent = { daemonAlive: false, attempts: MAX_ATTEMPTS_PER_TARGET, lastRestartAtMs: NOW - MIN }
+  const go = { allowed: true, state: 'waiting_idle', reason: null }
+  assert.deepEqual(steps(checkupPass(obs({ ...spent, deafBudget: go })).actions), ['restart:planned', 'verify:planned'])
+  const held = checkupPass(obs({ daemonAlive: false, deafBudget: { allowed: false, state: 'waiting_idle', reason: 'restart_rate_limited' } })).actions
+  assert.deepEqual(steps(held), ['restart:skipped'])
+  // Any other cause keeps the usual limits: those of a dead connector are not for it.
+  const wedged = checkupPass(
+    obs({
+      messagesDeliveredAtMs: NOW - 30 * MIN,
+      lastTranscriptActivityAtMs: NOW - 40 * MIN,
+      attempts: MAX_ATTEMPTS_PER_TARGET,
+      deafBudget: go,
+    }),
+  ).actions
+  assert.deepEqual(steps(wedged), ['restart:skipped'])
+})
+
+test('Fix on a deaf agent whose three restarts are used up waits for a quiet session: a person may be typing in it by hand', () => {
+  const go = { allowed: true, state: 'waiting_idle', reason: null }
+  const deaf = { daemonAlive: false, claudeStartedAtMs: NOW - 6 * MIN, deafBudget: go, lastRestartAtMs: NOW - 120 * MIN }
+  const busy = checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, activityMs: [NOW - 1 * MIN] })).actions
+  assert.deepEqual(steps(busy), ['restart:skipped'])
+  assert.equal(busy[0].reason, 'recent_activity')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, activityMs: [NOW - 60 * MIN] })).actions), true, 'once it is quiet')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: 2, activityMs: [NOW - 1 * MIN] })).actions), true, 'before the three: nobody hears it')
+})
+
+test('the chat a claude is in now counts for a dead connector only: past the three it holds the restart as the pinned one does, and an update never waits for it', () => {
+  const go = { allowed: true, state: 'waiting_idle', reason: null }
+  const deaf = { daemonAlive: false, claudeStartedAtMs: NOW - 6 * MIN, deafBudget: go, lastRestartAtMs: NOW - 120 * MIN, activityMs: [NOW - 60 * MIN] }
+  const typing = checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 60 * MIN, NOW - 1 * MIN] })).actions
+  assert.deepEqual(steps(typing), ['restart:skipped'])
+  assert.equal(typing[0].reason, 'recent_activity')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 60 * MIN] })).actions), true, 'once it is quiet')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: 2, chatActivityMs: [NOW - 1 * MIN] })).actions), true, 'before the three: nobody hears it')
+  const shared = checkupPass(obs({ ...deaf, attempts: 0, deafRestarts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 1 * MIN] })).actions
+  assert.deepEqual([steps(shared), shared[0].reason], [['restart:skipped'], 'recent_activity'], 'the sweep made the three')
+  const behind = { runningVersion: '0.73.0', installedVersion: '0.74.0', activityMs: [NOW - 60 * MIN] }
+  assert.equal(plannedRestart(checkupPass(obs({ ...behind, chatActivityMs: [NOW - 1 * MIN] })).actions), true, 'its connector is up: the daemon says what it is doing')
+})
+
 test('a restart exactly at the rate limit edge is allowed', () => {
   const pass = checkupPass(obs({ daemonAlive: false, lastRestartAtMs: NOW - RESTART_MIN_INTERVAL_MS }))
   assert.equal(plannedRestart(pass.actions), true)

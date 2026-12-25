@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.86
+
+After a computer restarts, every HOAI agent on it comes back by itself, even when the plugin is slow to start the first time. Claude Code gave the plugin 30 seconds, which is often too short right after a restart, and then left it out of every agent on that computer for 15 minutes. An agent started again in that time could not hear you, and HOAI tried only once more.
+
+An agent HOAI starts now gives the plugin 2 minutes. When Claude Code has left the plugin out, HOAI undoes that before it starts an agent, and leaves everything else Claude Code remembers exactly as it was. A start that runs out of even those 2 minutes is started again 3 minutes after it began, so the agent hears you within about 5 minutes of the computer starting. An agent that still does not hear you at all is started again by itself: after 10, 20 and 40 minutes, then about once an hour, until it does. The first tries, three as a rule, do not wait for anyone, even if someone is typing in the agent's own window. After those, HOAI and its Helper wait until nothing new has been written there for 30 minutes, also after `/clear`, `/cd` or `/resume`. An agent that heard you and then went silent is started again by the Helper, up to three times. A restart made before the computer restarted no longer makes the Helper wait half an hour after it. While HOAI has the next try in hand, the Helper leaves it to HOAI, so the tries do not start over and the agent is not started more often. When plugin files are missing, which no restart brings back, HOAI says which ones after its third try. From then on the Helper adds no tries of its own, and HOAI starts the agent again once they are there.
+
+Restart and Fix do the same. When Claude Code still leaves the plugin out and HOAI cannot undo that, they say so in plain words and say how long to wait, and a restart asked for in that time waits until it can work. Restarts asked for by the app or an update stay at most 3 an hour. Restart also waits longer for an agent that is only slow.
+
+The Helper's log now says once which agents on the computer it does not bring back after a restart, because the server does not name them as kept running.
+
 ## 0.92.85
 
 Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.

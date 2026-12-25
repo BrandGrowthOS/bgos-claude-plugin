@@ -24,6 +24,10 @@ import { fileURLToPath } from 'node:url'
 import { MARKER_POLL_MS, MAX_RELAUNCHES_PER_WINDOW, RELAUNCH_HEALTHY_MS, RELAUNCH_WINDOW_MS } from '../bin/hoai-core.mjs'
 import { WIN32_JSC_THREAD_OPTIONS } from '../bin/bgos-launch.mjs'
 
+const CONFIG = 'C:\\agents\\claude-config'
+const NOTE = `${CONFIG}\\mcp-needs-auth-cache.json`
+/** Claude Code leaves the HOAI plugin out for 15 minutes from then on. */
+const skipped = (atMs: number) => JSON.stringify({ 'plugin:hoai:bgos': { timestamp: atMs, id: 'f00d' } })
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MISSING =
   'lib/marker-takeover.mjs is missing: no daemon code reads restart-requested.json (0.67.x only writes it, server.ts writeMarker), ' +
@@ -541,4 +545,96 @@ test('controller: a daemon that boots after a takeover never acts on what is lef
   late.run(120_000)
   assert.equal(late.spawns.length, 0)
   assert.ok(late.logs.some((l) => l.startsWith('restart takeover: stale marker on disk')), late.logs.join('\n'))
+})
+
+// -- a marker the launcher holds ----------------------------------------------------------------------
+//
+// While Claude Code leaves the HOAI plugin out (one slow start, 15 minutes, every session on the computer) a
+// restart only brings up a session that cannot hear. The launcher then leaves the marker on disk until that ends
+// (bin/hoai-core.mjs), and the takeover must not read that as a launcher that stopped answering. Both halves
+// together: test/hoai-core.backboot.test.ts.
+
+test('a marker held while Claude Code leaves the plugin out is not stranded: the launcher\'s 15 seconds start when that ends', () => {
+  const t = controller({ configDir: CONFIG })
+  const from = t.clock.now
+  t.disk.put(NOTE, skipped(from), from)
+  t.write()
+  t.run(15 * 60_000 - 500)
+  assert.equal(t.spawns.length, 0, t.logs.join('\n'))
+  t.run(10_000)
+  assert.equal(t.spawns.length, 0, 'the launcher polls every 3 s and has its five polls')
+  t.run(10_000)
+  assert.equal(t.spawns.length, 1, 'a launcher that still leaves it is stuck, as ever')
+  assert.equal(t.logs.filter((l) => /leaves the HOAI plugin out/.test(l)).length, 1, t.logs.join('\n'))
+})
+
+test('the same once the note is gone early: 15 seconds from then', () => {
+  const t = controller({ configDir: CONFIG })
+  t.disk.put(NOTE, skipped(t.clock.now))
+  t.write()
+  t.run(3 * 60_000)
+  t.disk.put(NOTE, '{}')
+  t.run(14_000)
+  assert.equal(t.spawns.length, 0, t.logs.join('\n'))
+  t.run(3_000)
+  assert.equal(t.spawns.length, 1)
+})
+
+test('a computer that slept through the end of the hold: the launcher has its 15 seconds after it woke', () => {
+  const t = controller({ configDir: CONFIG })
+  t.disk.put(NOTE, skipped(t.clock.now))
+  t.write()
+  t.run(5 * 60_000)
+  t.clock.now += 8 * 3_600_000
+  t.run(14_000)
+  assert.equal(t.spawns.length, 0, t.logs.join('\n'))
+  t.run(3_000)
+  assert.equal(t.spawns.length, 1)
+})
+
+test('a marker refused by the launcher while Claude Code leaves the plugin out: the takeover waits too', () => {
+  const t = controller({ configDir: CONFIG })
+  const from = t.clock.now
+  t.disk.put(NOTE, skipped(from), from)
+  t.write()
+  t.run(2_000)
+  t.disk.files.delete(MARKER)
+  t.run(14 * 60_000)
+  assert.equal(t.spawns.length, 0, 'its restart would come up deaf as well')
+  t.run(60_000 + 12_000)
+  assert.equal(t.spawns.length, 1, t.logs.join('\n'))
+  assert.match(t.spawns[0]!.argv.join(' '), /--kind swallowed/)
+})
+
+test('a request taken back while it was held is not a refusal: nobody acts on it when the hold ends', () => {
+  const t = controller({ configDir: CONFIG })
+  t.disk.put(NOTE, skipped(t.clock.now))
+  t.write()
+  t.run(3.5 * 60_000)
+  t.disk.files.delete(MARKER)
+  t.run(30 * 60_000)
+  assert.equal(t.spawns.length, 0, t.logs.join('\n'))
+  assert.ok(t.logs.some((l) => /not a refusal/.test(l)), t.logs.join('\n'))
+})
+
+test('a refusal right after the hold ended is one: counted from the end of the hold', () => {
+  const t = controller({ configDir: CONFIG })
+  t.disk.put(NOTE, skipped(t.clock.now))
+  t.write()
+  t.run(15 * 60_000 + 2_000)
+  t.disk.files.delete(MARKER)
+  t.run(12_000)
+  assert.equal(t.spawns.length, 1, t.logs.join('\n'))
+})
+
+test('no note, or another server\'s: the 15 seconds as ever', () => {
+  for (const note of [null, '{"claude.ai Mail":{"timestamp":1,"id":"a"}}']) {
+    const t = controller({ configDir: CONFIG })
+    if (note) t.disk.put(NOTE, note)
+    t.write()
+    t.run(14_000)
+    assert.equal(t.spawns.length, 0)
+    t.run(2_000)
+    assert.equal(t.spawns.length, 1, t.logs.join('\n'))
+  }
 })
