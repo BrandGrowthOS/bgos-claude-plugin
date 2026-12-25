@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.87
+
+An agent's own browser now asks you before it presses "Place your order", "Confirm order", "Book now", "Complete booking", "Confirm booking" or a PayPal button on a site you only answered Always allow. It knew "Place order", but not these, so it pressed them without a question. HOAI's desktop browser already asked.
+
+A site you trust still pays with no question in this browser, as before. Words that buy nothing, such as "Order history", "Booking details", "Sort order" and "Reorder columns", still do not ask.
+
 ## 0.92.86
 
 After a computer restarts, every HOAI agent on it comes back by itself, even when the plugin is slow to start the first time. Claude Code gave the plugin 30 seconds, which is often too short right after a restart, and then left it out of every agent on that computer for 15 minutes. An agent started again in that time could not hear you, and HOAI tried only once more.
