@@ -983,6 +983,7 @@ the provider's address and key reach only that agent's `claude` process (see
 | `loop_open` | Track a promise made in words. Name what you are waiting for and give a check date and time with its UTC offset. |
 | `watch_service` | List watches for services that sign Standard Webhooks deliveries. Start, pause, resume or stop a watch only on the owner's own turn (v0.92.58+) |
 | `trigger_event_read` | Read the outside data that woke the agent for a service watch (v0.92.58+) |
+| `email_sort` | Sort one email while the agent watches its email for the owner: `reply`, `time_sensitive` or `notify` post one short line now; `routine`, `receipt`, `booking`, `newsletter`, `notice` and `spam` wait for one morning summary; `fraud` goes to the trash and blocks the sender. Listed only while the server says it sorts email |
 | `vault_items` | List the vault items this agent may use, metadata only (v0.86.1+) |
 | `vault_request_login` | Open the owner's secure Add a login form for a name, website and optional username (v0.86.1+) |
 | `vault_fill_prepare` | Sign a one-use fill request for a saved login, to pass unchanged to `hoai_vault_fill` on the HOAI desktop (v0.86.1+) |
