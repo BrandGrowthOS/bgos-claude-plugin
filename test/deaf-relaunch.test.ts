@@ -185,7 +185,12 @@ test('whoever knows which claudes are the agent\'s asks for those by number: no 
   const theirs = (over = {}) => ({ '/c/sessions/70001.json': sessionBody({ pid: 70_001, sessionId: OTHER, startedAt: T0 + MIN, ...over }) })
   assert.deepEqual(activity({ ...theirs(), ...own }, mtimes, { pids: [88_534] }), [T0 + 9 * MIN], 'one that started before it')
   assert.deepEqual(activity({ ...theirs(), ...own }, mtimes, { pids: [88_534, 70_001] }), [T0 + 20 * MIN, T0 + 9 * MIN], 'all of the agent\'s')
-  assert.deepEqual(activity({ ...theirs({ cwd: '/Users/owner/elsewhere' }), ...own }, mtimes, { pids: [70_001, 88_534] }), [T0 + 9 * MIN], 'one that works in another folder is nobody in this chat')
+  const elsewhere = { ...theirs({ cwd: '/Users/owner/elsewhere' }), ...own }
+  assert.deepEqual(activity(elsewhere, mtimes, { pids: [88_534] }), [T0 + 9 * MIN], 'somebody else\'s in another folder')
+  const folders: unknown[] = []
+  const at = (id: string, folder: string) => (folders.push(folder), `/c/t/${id}.jsonl`)
+  assert.deepEqual(activity(elsewhere, mtimes, { pinnedId: null, pids: [70_001, 88_534], transcriptPath: at }), [T0 + 20 * MIN, T0 + 9 * MIN], 'the agent\'s own counts in whatever folder it works')
+  assert.deepEqual(folders, ['/Users/owner/elsewhere', '/Users/owner/agents/1'], 'and its chat is looked for under that folder')
   assert.deepEqual(activity(own, mtimes, { pids: [88_534], listDir: () => { throw new Error('EPERM') } }), [T0 + 9 * MIN], 'the folder is not even listed for it')
 })
 

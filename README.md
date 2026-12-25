@@ -469,7 +469,9 @@ it began, once its own connect must be over, not at the 4 minutes. hoai's relaun
 while the entry stood counts against no limit (up to 3 in a row). The watcher
 counts every restart it makes, but does not wait out its half hour for a
 restart made before the computer started, or for a claude that never got to try
-the plugin; after its three it tries once an hour. When the entry cannot be
+the plugin; after its three it tries once an hour, or not at all where nothing says
+which chat the agent is in (Claude Code names none for its claude, and no live hoai
+runs it): nobody can tell there whether somebody types. When the entry cannot be
 taken out nothing is restarted into it: it is waited out, a restart asked for
 meanwhile waits too (on Windows the daemon's own takeover of an unanswered
 restart waits with it), and Restart and Fix say so. The first tries come even

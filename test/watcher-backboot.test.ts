@@ -28,8 +28,8 @@ import { CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { runWatcher } from '../lib/watcher-core.mjs'
-import { KEEPALIVE_ENDPOINT, claudeChatActivity, keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
-import { LAUNCH_ENV, launchStatusLine, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
+import { KEEPALIVE_ENDPOINT, agentChatActivity, claudeChatActivity, keepAliveStatePath, runKeepAliveSweep, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
+import { LAUNCH_ENV, keepaliveMarkerBody, launchStatusLine, superviseClaude, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
 const SEC = 1_000
@@ -71,8 +71,16 @@ const CONNECT_LIMIT = 2 * MIN
  * lies there under that number then is from a claude long gone.
  * `helperConfig`: a Claude folder of the Helper's own, which is not the agent's.
  * `folders`: `lsof` answers, so a claude with no live daemon can be told by its folder, and an update judged by its start.
+ * `pins`: every agent's folder has its `.bgos-agent-id`. Without one, on a computer with more agents, the inventory drops the
+ * agent's launch record; `.mcp.json` names the agent, and only a loaded job that runs there still tells the Helper its folder.
+ * `login`: the Claude folder of a saved login the agents run on. The Helper itself stays on the default one.
+ * `authority` 'script': a keep-alive script of the owner's own starts the agent again, and no job names its folder.
+ * `recorded`: hoai starts the agents, and writes down how. Such a script may start claude itself, and then nobody does:
+ * false, or 'before': hoai did once, in another Claude folder.
  */
-function computer({ ids = ['912'], authority = 'service' as 'service' | 'launcher', plugin = (() => SEC) as (at: number) => number, now = T0, real = false, reach = (() => 5 * SEC) as (at: number) => number, limit = CONNECT_LIMIT, installed = false, names = true, helperConfig = null as string | null, folders = false } = {}) {
+function computer({ ids = ['912'], authority = 'service' as 'service' | 'launcher' | 'script', plugin = (() => SEC) as (at: number) => number, now = T0, real = false, reach = (() => 5 * SEC) as (at: number) => number, limit = CONNECT_LIMIT, installed = false, names = true, helperConfig = null as string | null, folders = false, pins = true, login = null as string | null, recorded = true as boolean | 'before' } = {}) {
+  const claudeDir = login ?? CONFIG
+  const cache = `${claudeDir}/mcp-needs-auth-cache.json`
   const launcherPid = (id: string) => (real ? process.pid : Number(`4${id}`))
   const files: Record<string, string> = {
     [`${CONFIG}/plugins/installed_plugins.json`]: JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.92.73', installPath: ROOT, lastUpdated: '2026-11-20T06:00:00.000Z' }] } }),
@@ -80,18 +88,19 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     ...Object.fromEntries(CHANNEL_CORE_FILES.map((rel) => [`${ROOT}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n'])),
     [`${HOME}/.bgos-agent/watcher/credentials.json`]: JSON.stringify({ pairingId: 77, token: 'bgp_' + 'x'.repeat(32), backendUrl: 'https://api.example.test', machineId: MACHINE_ID }),
   }
-  if (helperConfig) files[`${helperConfig}/plugins/installed_plugins.json`] = files[`${CONFIG}/plugins/installed_plugins.json`]!
+  for (const dir of [helperConfig, login]) if (dir) files[`${dir}/plugins/installed_plugins.json`] = files[`${CONFIG}/plugins/installed_plugins.json`]!
   const dirs: string[] = []
   for (const id of ids) {
     const cwd = `${HOME}/agents/${id}`
     const state = `${HOME}/.bgos-agent/${id}`
     dirs.push(cwd)
     files[`${HOME}/.bgos-agent/credentials-${id}.json`] = '{"pairingToken":"secret"}'
-    files[`${state}/launch.json`] = JSON.stringify(buildLaunchRecipe({ assistantId: id, cwd, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null }))
+    if (recorded) files[`${state}/launch.json`] = JSON.stringify(buildLaunchRecipe({ assistantId: id, cwd, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null, claudeConfigDir: recorded === 'before' ? `${HOME}/.bgos-agent/accounts/before` : login }))
     files[`${state}/session-id`] = `${pinOf(id)}\n`
-    files[`${cwd}/.bgos-agent-id`] = `${id}\n`
+    if (pins) files[`${cwd}/.bgos-agent-id`] = `${id}\n`
+    else files[`${cwd}/.mcp.json`] = JSON.stringify({ mcpServers: { bgos: { command: 'x', env: { BGOS_ASSISTANT_ID: id } } } })
     if (installed || authority === 'service' || real) {
-      files[`${HOME}/Library/LaunchAgents/ai.bgos.agent.${id}.plist`] = '<plist/>'
+      files[`${HOME}/Library/LaunchAgents/ai.bgos.agent.${id}.plist`] = `<plist>ai.bgos.agent.${id}</plist>`
       files[`${state}/supervisor-generation`] = '2\n'
     }
     if (authority === 'launcher') files[`${state}/supervisor.json`] = supervisorFileBody(launcherPid(id), 'x')
@@ -109,10 +118,10 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
   const listed = { ids: ids.map(Number) }
   const rename = fs.rename
   fs.rename = (from, to) => {
-    if (to === CACHE && clock.now < held.until) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    if (to === cache && clock.now < held.until) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
     rename(from, to)
   }
-  const cached = () => JSON.parse(fs.readFile(CACHE) ?? '{}')
+  const cached = () => JSON.parse(fs.readFile(cache) ?? '{}')
   const claudes = new Map<string, Claude>()
   /** Every restart that reached the agent, by the time it was made. */
   const restarts: Array<{ id: string; at: number }> = []
@@ -123,14 +132,15 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     const c = claudes.get(id)
     if (!c) return
     const says = names ? { sessionId: c.session, startedAt: c.startedAt + 485 } : { sessionId: pinOf(id), startedAt: c.startedAt - 24 * HOUR }
-    fs.writeFile(`${CONFIG}/sessions/${c.pid}.json`, JSON.stringify({ pid: c.pid, cwd: `${HOME}/agents/${id}`, version: '2.1.355', kind: 'interactive', ...says }))
+    fs.writeFile(`${claudeDir}/sessions/${c.pid}.json`, JSON.stringify({ pid: c.pid, cwd: `${HOME}/agents/${id}`, version: '2.1.355', kind: 'interactive', ...says }))
   }
   const start = (id: string, at = clock.now, hears: boolean | null = null) => {
     claudes.set(id, { pid: ++pid, startedAt: at, dialAt: at + reach(at), answerAt: null, hears, session: pinOf(id) })
     nameSession(id)
+    if (authority === 'script') fs.writeFile(`${HOME}/.bgos-agent/${id}/keepalive.json`, keepaliveMarkerBody({ pid: launcherPid(id), claudePid: pid, tmuxSession: null, startedAt: new Date(at).toISOString() }))
   }
-  const transcriptOf = (session: string, id = '912') => transcriptPathFor({ configDir: CONFIG, cwd: `${HOME}/agents/${id}`, sessionId: session })
-  /** Somebody writes in the chat its claude is in now. */
+  const transcriptOf = (session: string, id = '912') => transcriptPathFor({ configDir: claudeDir, cwd: `${HOME}/agents/${id}`, sessionId: session })
+  /** Somebody writes in the chat its claude is in now. Before the first of it Claude Code has no file for that chat. */
   const type = (id = '912') => {
     const path = transcriptOf(claudes.get(id)!.session, id)
     fs.writeFile(path, '{}\n')
@@ -162,7 +172,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
       if (claude.hears === null && claude.answerAt !== null && clock.now >= claude.answerAt) {
         const { [CONNECT_FAILURE_KEY]: _mine, ...rest } = cached()
         claude.hears = claude.answerAt - claude.dialAt <= limit
-        fs.writeFile(CACHE, JSON.stringify(claude.hears ? rest : { ...rest, ...failure(claude.answerAt) }))
+        fs.writeFile(cache, JSON.stringify(claude.hears ? rest : { ...rest, ...failure(claude.answerAt) }))
       }
       if (claude.hears) {
         fs.writeFile(beaconPath(id), JSON.stringify({ beaconAt: clock.now, pid: claude.pid + 1 }))
@@ -202,7 +212,7 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     const stop = new AbortController()
     const cwd = `${HOME}/agents/${id}`
     const done = superviseClaude(['--dangerously-load-development-channels', 'plugin:hoai@hoai'], {
-      platform: 'darwin', env: { ...LAUNCH_ENV, MCP_TIMEOUT: String(limit), PATH: '/usr/bin', ...(authority === 'service' ? { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id } : {}) }, keepAlive: authority === 'launcher' && !attended, home: HOME, cwd, scriptDir: `${ROOT}/bin`,
+      platform: 'darwin', env: { ...LAUNCH_ENV, MCP_TIMEOUT: String(limit), PATH: '/usr/bin', ...(login ? { CLAUDE_CONFIG_DIR: login } : {}), ...(authority === 'service' ? { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id } : {}) }, keepAlive: authority === 'launcher' && !attended, home: HOME, cwd, scriptDir: `${ROOT}/bin`,
       hasExpect: true, stdinIsTTY: attended, signal: stop.signal,
       readFile: fs.readFile, exists: fs.exists, listDir: fs.listDir, connectCacheFs: fs,
       writeFile: (p: string, t: string) => { fs.writeFile(p, t); fs.touch(p, clock.now); return true },
@@ -247,7 +257,8 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     }
     for (const [id, c] of claudes) {
       if (authority === 'launcher') lines.push(psLine(launcherPid(id), 1, `node ${ROOT}/bin/hoai-core.mjs`, c.startedAt - SEC))
-      lines.push(psLine(c.pid, authority === 'launcher' || service.current ? launcherPid(id) : 1, `claude --resume ${pinOf(id)}`, c.startedAt))
+      if (authority === 'script') lines.push(psLine(launcherPid(id), 1, '/bin/bash /Users/person/keep-agent.sh', T0 - HOUR))
+      lines.push(psLine(c.pid, authority !== 'service' || service.current ? launcherPid(id) : 1, `claude --resume ${pinOf(id)}`, c.startedAt))
       if (c.hears) lines.push(psLine(c.pid + 1, c.pid, `node ${ROOT}/bin/bgos-launch.mjs ${ROOT}/server.ts`, c.startedAt + SEC))
     }
     return lines.join('\n')
@@ -279,10 +290,34 @@ function computer({ ids = ['912'], authority = 'service' as 'service' | 'launche
     }
     return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
   }
-  const alive = (n: number) => (service.current !== null && n === launcherPid(ids[0]!)) || [...claudes].some(([id, c]) => n === c.pid || (c.hears === true && n === c.pid + 1) || (authority === 'launcher' && n === launcherPid(id)))
+  const alive = (n: number) => (service.current !== null && n === launcherPid(ids[0]!)) || [...claudes].some(([id, c]) => n === c.pid || (c.hears === true && n === c.pid + 1) || (authority !== 'service' && n === launcherPid(id)))
+  /** What the inventory asks: the loaded jobs with their folders (only where no pin file says them), and a keep-alive script's processes. */
+  const execSync = (file: string, args: string[]) => {
+    const ok = (stdout: string) => ({ code: 0, stdout })
+    const jobs = pins || authority === 'script' ? [] : ids.map((id) => ({ Label: `ai.bgos.agent.${id}`, WorkingDirectory: `${HOME}/agents/${id}`, ProgramArguments: ['/bin/bash', `${HOME}/.bgos-agent/${id}/run.sh`] }))
+    if (file === 'launchctl' && args[0] === 'list' && jobs.length) return ok(`PID\tStatus\tLabel\n${jobs.map((job) => `123\t0\t${job.Label}\n`).join('')}`)
+    const asked = file === 'plutil' ? jobs.find((job) => args.at(-1)!.endsWith(`/${job.Label}.plist`)) : null
+    if (asked) return ok(JSON.stringify(asked))
+    if (authority === 'script' && file === 'ps' && args[0] === '-A') {
+      const age = (at: number) => { const s = Math.max(0, Math.floor((clock.now - at) / SEC)); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` }
+      return ok([...claudes].map(([id, c]) => `${launcherPid(id)} 1 501 ${age(T0 - HOUR)}\n${c.pid} ${launcherPid(id)} 501 ${age(c.startedAt)}\n`).join(''))
+    }
+    if (authority === 'script' && file === 'ps') return ok('claude\n')
+    // `ps -o lstart=` of one pid: Fix signals a script's claude only when it is still the one it found.
+    const born = file === 'env' && args.includes('lstart=') ? [...claudes].map(([id, c]) => (Number(args.at(-1)) === c.pid ? c.startedAt : Number(args.at(-1)) === launcherPid(id) ? T0 - HOUR : null)).find((at) => at !== null) : null
+    if (authority === 'script' && born) return ok(`${lstart(born)}\n`)
+    return { code: 1, stdout: '' }
+  }
+  /** The script starts its claude again when that one is ended. */
+  const kill = (n: number) => {
+    const ended = authority === 'script' ? [...claudes].find(([, c]) => c.pid === n) : null
+    if (!ended) return
+    restarts.push({ id: ended[0], at: clock.now })
+    start(ended[0])
+  }
   const logs: string[] = []
   const common = {
-    home: HOME, env: { PATH: '/usr/bin', ...(helperConfig ? { CLAUDE_CONFIG_DIR: helperConfig } : {}) }, platform: 'darwin', fs, exec, execSync: () => ({ code: 1, stdout: '' }), spawnDetached: () => ({ pid: 1 }), kill: () => {},
+    home: HOME, env: { PATH: '/usr/bin', ...(helperConfig ? { CLAUDE_CONFIG_DIR: helperConfig } : {}) }, platform: 'darwin', fs, exec, execSync, spawnDetached: () => ({ pid: 1 }), kill,
     now: () => clock.now, sleep: pass, pidAlive: alive, nodePath: '/usr/local/bin/node', uid: 501, hasTmux: true, hasScript: true, hasCommand: () => false,
     bootedAtMs: () => power.bootedAt,
   }
@@ -378,6 +413,8 @@ test('three restarts used up is not the end: another one every hour, unless a pl
   assert.equal(budget({ ...spent, now: T0 + HOUR }).allowed, true)
   assert.equal(budget({ ...spent, attempts: 40, now: T0 + HOUR }).allowed, true)
   assert.equal(budget({ ...spent, now: T0 + 5 * HOUR, missing: ['server.ts'] }).reason, 'attempts_exhausted', 'no restart brings a missing file back')
+  assert.equal(budget({ ...spent, now: T0 + 5 * HOUR, unseen: true }).reason, 'attempts_exhausted', 'nobody can tell whether somebody types in it')
+  assert.equal(budget({ attempts: 2, lastRestartAtMs: T0, now: T0 + 30 * MIN, unseen: true }).allowed, true, 'which changes nothing within the three')
 })
 
 test('a restart from before the computer started holds nothing after it, but it still counts: three in a row, then one an hour', () => {
@@ -645,11 +682,85 @@ test('the chat a claude of the agent is in now, as the Helper reads it: on Windo
     assert.deepEqual(ask({ [file]: names(T0 + 485) }, times), [T0 + 9 * MIN])
     assert.deepEqual(ask({ [file]: names(T0 - 2 * SEC) }, times), [T0 + 9 * MIN], 'the process list rounds a start')
     assert.deepEqual(ask({ [file]: names(T0 + 485) }, times, { startedAtMs: null }), [T0 + 9 * MIN], 'a start nobody could read')
+    const theirs = { [`${configDir}${sep}sessions${sep}7002.json`]: JSON.stringify({ pid: 7002, sessionId: old, cwd, startedAt: T0 - 30 * SEC }) }
+    assert.deepEqual(ask({ ...theirs, [file]: names(T0 + 485) }, times), [T0 + 9 * MIN], 'somebody else\'s claude in the folder, started moments before')
     assert.equal(Math.max(...ask({ [file]: names(T0 - HOUR) }, times)), T0 + 20 * MIN, 'left by an earlier claude: the newest of the folder')
     assert.equal(Math.max(...ask({}, [...times.slice(0, 2), [old, T0 + HOUR + 6 * MIN]])), T0 + 9 * MIN, 'an old chat dated far ahead holds nothing')
     assert.equal(Math.max(...ask({}, [...times.slice(0, 2), [old, T0 + HOUR + 4 * MIN]])), T0 + HOUR + 4 * MIN, 'a little ahead is a clock that is a little off')
     assert.deepEqual(ask({}, times, { cwd: null }), [], 'no folder, nothing to look at')
+    assert.deepEqual(ask({ ...theirs, [file]: names(T0 + 485) }, times, { cwd: null }), [T0 + 9 * MIN], 'the folder is not known: Claude Code names it for this very process')
   }
+})
+
+test('where an agent\'s chats are looked for: what its launch record says, also when its row has none, never by the record of another agent, and it says when nobody can tell', () => {
+  const [state, job] = [`${HOME}/.bgos-agent/912`, `${HOME}/link-to-912`]
+  const [cwd, helper] = [`${HOME}/agents/912`, `${HOME}/helper-claude`]
+  const recipe = (over = {}) => buildLaunchRecipe({ assistantId: '912', cwd, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: null, startedAt: 'x', pid: null, claudeConfigDir: LOGIN, ...over })
+  const chats: Array<[string, string, number]> = [[LOGIN, cwd, 9], [LOGIN, job, 8], [CONFIG, cwd, 7], [helper, cwd, 6], [helper, job, 5]]
+  const ask = (row: Record<string, unknown>, record: unknown, named: Record<string, unknown> | null = null, pids = [7001]) => {
+    const fs = memoryFs({
+      ...(record ? { [`${state}/launch.json`]: JSON.stringify(record) } : {}),
+      ...(named ? { [`${named.in ?? helper}/sessions/7001.json`]: JSON.stringify({ pid: 7001, sessionId: pinOf('912'), startedAt: T0, ...named }) } : {}),
+    })
+    for (const [configDir, folder, minute] of chats) {
+      const path = transcriptPathFor({ configDir, cwd: folder, sessionId: pinOf('912') })
+      fs.writeFile(path, '{}\n')
+      fs.touch(path, T0 + minute * MIN)
+    }
+    const { activityMs, sure } = agentChatActivity({ assistantId: '912', home: HOME, stateDir: state, cwd: null, recipe: null, ...row }, { env: { CLAUDE_CONFIG_DIR: helper }, fs, pids, startedAtMs: T0, now: T0 + HOUR })
+    return [...activityMs.map((ms) => ms && (ms - T0) / MIN), sure]
+  }
+  // hoai runs it (its launcher lives), and Claude Code names no chat: the launch record is that hoai's.
+  const live = { launcherLive: true }
+  assert.deepEqual(ask({ ...live, cwd, recipe: recipe() }, null), [9, true], 'the row has its record')
+  assert.deepEqual(ask({ ...live, cwd }, recipe()), [9, true], 'a row with a folder and no record')
+  assert.deepEqual(ask(live, recipe()), [9, true], 'a row with neither')
+  assert.deepEqual(ask({ ...live, cwd: job }, recipe()), [8, 9, true], 'a job that spells the folder in another way: both')
+  assert.deepEqual(ask({ ...live, cwd }, recipe({ claudeConfigDir: null })), [7, true], 'started with no Claude folder of its own: the default one, not the Helper\'s')
+  assert.deepEqual(ask({ ...live, cwd }, recipe({ assistantId: '913' })), [6, false], 'the record of another agent says nothing about this one')
+  // No hoai runs it: the record may be from before something else started it.
+  assert.deepEqual(ask({ cwd, recipe: recipe() }, null), [9, false])
+  assert.deepEqual(ask({ cwd }, recipe()), [9, false])
+  assert.deepEqual(ask({ cwd }, null), [6, false], 'never started by hoai: the Helper\'s own, for want of a better one')
+  assert.deepEqual(ask({}, null), [false], 'nobody knows its folder')
+  // Claude Code names the chat of this very process: no folder and no record is needed, nor believed.
+  assert.deepEqual(ask({}, null, { cwd: job }), [5, true])
+  assert.deepEqual(ask({ cwd, recipe: recipe() }, null, { cwd: job }), [5, true], 'an old record, which names another Claude folder')
+  assert.deepEqual(ask({ cwd, recipe: recipe() }, null, { in: CONFIG, cwd }), [7, true], 'named in neither of those two, but in the default Claude folder')
+  assert.deepEqual(ask({}, null, { cwd: job, startedAt: T0 - HOUR }), [false], 'left by an earlier claude')
+  assert.deepEqual(ask({}, null, { cwd: job }, [7001, 7002]), [5, false], 'one of two is named: the other may be the one somebody types in')
+  assert.deepEqual(ask({ ...live, cwd }, recipe(), { cwd: job }, [7001, 7002]), [5, 9, true], 'and the chats of the agent\'s folder count for that one')
+  assert.deepEqual(ask({ cwd }, null, { cwd: job }, [7001, 7002]), [5, 6, false], 'also when the first is named in the very Claude folder the other is looked for in')
+  assert.deepEqual(ask({ ...live, cwd }, recipe(), { cwd: job, sessionId: 'c1ea0000-0000-4000-8000-000000000009' }), [null, true], 'the chat it names was never written: nobody typed in it')
+  assert.deepEqual(ask({}, null, { cwd: `${HOME}/agents/912-worktree` }), [6, true], 'the chat it names is kept under another folder: the newest there is')
+  assert.deepEqual(ask({ ...live, declaredLauncher: true, cwd }, recipe()), [9, false], 'a launcher the agent\'s daemon speaks for writes no launch record')
+  assert.deepEqual(ask({ ...live, cwd }, recipe(), { cwd: job, startedAt: T0 }, []), [9, true], 'no process could be read: the agent\'s folder')
+  assert.deepEqual(ask({ cwd }, recipe(), { cwd: job, startedAt: T0 }, []), [9, false])
+  chats.push([helper, job, 12 * 60])
+  assert.deepEqual(ask({}, null, { cwd: job }), [null, true], 'the chat it names is dated far ahead: no sign of anybody')
+  const here = memoryFs({ 'sessions/7001.json': JSON.stringify({ pid: 7001, sessionId: pinOf('912'), cwd, startedAt: T0 }) })
+  const nowhere = { assistantId: '912', cwd: null, recipe: null }
+  assert.deepEqual(agentChatActivity(nowhere, { env: {}, fs: here, pids: [7001], startedAtMs: T0, now: T0 + HOUR }), { activityMs: [], sure: false }, 'nor even its home: not looked for beside the Helper itself')
+  here.writeFile(transcriptPathFor({ configDir: '', cwd, sessionId: pinOf('912') }), '{}\n')
+  assert.deepEqual(agentChatActivity({ ...nowhere, ...live, cwd, recipe: recipe({ claudeConfigDir: null }) }, { env: {}, fs: here, pids: [7002], startedAtMs: T0, now: T0 + HOUR }), { activityMs: [], sure: false }, 'its folder is known, but no Claude folder: nobody can tell')
+})
+
+test('the Helper follows a chat that is kept under another folder: past its three it leaves alone who types there, and tries again once it is quiet', async () => {
+  // They took up a chat with /resume that was begun in another folder, and Claude Code goes on writing it there.
+  const pc = computer({ plugin: () => NEVER })
+  pc.start('912')
+  for (let minute = 0; minute < 6 * 60; minute++) {
+    if (pc.claudes.get('912')!.session === pinOf('912')) pc.clear()
+    const elsewhere = pc.transcriptOf(pc.claudes.get('912')!.session, 'elsewhere')
+    pc.fs.writeFile(elsewhere, '{}\n')
+    pc.fs.touch(elsewhere, pc.clock.now)
+    await pc.sweeps(MIN)
+  }
+  const at = pc.restarts.map((r) => Math.round((r.at - T0) / MIN))
+  assert.equal(at.length, 3, `ended under the person at minute ${at.join(', ')}`)
+  assert.match(String(pc.record().reason), /recent_activity/)
+  await pc.sweeps(31 * MIN)
+  assert.equal(pc.restarts.length, 4, 'once it is quiet')
 })
 
 test('Fix past the three restarts goes by the chat somebody is in after /clear too', async () => {
@@ -683,6 +794,83 @@ test('the chat somebody is in after /clear is looked for in THIS agent\'s Claude
     if (how === 'Fix') await pc.fix()
     assert.equal(pc.restarts.length, 0, `${how}: ${pc.record().reason}`)
   }
+})
+
+/** The Claude folder of a saved login, which its launcher gave the agent; the Helper stays on the default one. */
+const LOGIN = `${HOME}/.bgos-agent/accounts/work`
+/** An agent the inventory drops the launch record of: its folder has no pin file, and it is not alone on the computer. */
+const UNPINNED = { ids: ['912', '913'], pins: false, folders: true, plugin: () => NEVER }
+for (const [who, how] of [
+  ['a service runs it, on a saved login', { login: LOGIN }],
+  ['a keep-alive script of the owner runs it, and nothing names its folder', { authority: 'script' as const }],
+  ['a keep-alive script of the owner runs it, on a saved login', { authority: 'script' as const, login: LOGIN }],
+  ['a keep-alive script of the owner starts claude itself, so nothing says how it was started', { authority: 'script' as const, recorded: false }],
+  ['a keep-alive script of the owner starts claude itself, beside an old launch record', { authority: 'script' as const, recorded: 'before' as const }],
+  ['a job of the owner starts claude itself, beside an old launch record', { recorded: 'before' as const }],
+  ['a job of the owner starts claude itself, beside an old launch record the inventory keeps', { recorded: 'before' as const, pins: true }],
+] as const) for (const cleared of [true, false]) test(`an agent ${'pins' in how ? 'with its pin file' : 'whose folder has no pin file, beside another agent'} (${who}): past its three the Helper leaves alone who types ${cleared ? 'after /clear' : 'in the pinned chat'}`, async () => {
+  const pc = computer({ ...UNPINNED, ...how })
+  pc.listed.ids = [912]
+  pc.start('912')
+  for (let minute = 0; minute < 6 * 60; minute++) {
+    if (cleared && pc.claudes.get('912')!.session === pinOf('912')) pc.clear()
+    pc.type()
+    await pc.sweeps(MIN)
+  }
+  const at = pc.restarts.map((r) => Math.round((r.at - T0) / MIN))
+  assert.equal(at.length, 3, `ended under the person at minute ${at.join(', ')}`)
+  assert.match(String(pc.record().reason), /recent_activity/)
+  for (let held = 0; held < 18; held++) {
+    for (let minute = 0; minute < 10; minute++) { pc.type(); pc.advance(MIN) }
+    await pc.aloneFix(true)
+  }
+  assert.equal(pc.restarts.length, 3, 'nor does a check up it starts alone')
+  await pc.sweeps(45 * MIN)
+  assert.equal(pc.restarts.length, 4, 'nobody types any more: started again')
+})
+
+for (const [why, how] of [
+  ['no launch record', { authority: 'script' as const, recorded: false }],
+  ['the launch record is an old one', { authority: 'script' as const, recorded: 'before' as const }],
+  ['a job of the owner starts it, and the launch record is an old one', { recorded: 'before' as const }],
+] as const) test(`where nobody can tell whether somebody types in a deaf agent, the Helper by itself stops after its three, as before; the owner\'s Fix does not (${why})`, async () => {
+  // Something of the owner's own starts claude, in a Claude folder nobody knows: no chat to be seen.
+  const pc = computer({ ...UNPINNED, ...how, login: LOGIN })
+  pc.listed.ids = [912]
+  pc.start('912')
+  for (let minute = 0; minute < 6 * 60; minute++) {
+    pc.type()
+    await pc.sweeps(MIN)
+  }
+  const at = pc.restarts.map((r) => Math.round((r.at - T0) / MIN))
+  assert.equal(at.length, 3, `ended under the person at minute ${at.join(', ')}`)
+  assert.match(String(pc.record().reason), /attempts_exhausted/)
+  pc.type()
+  await pc.aloneFix(true)
+  assert.equal(pc.restarts.length, 3, 'nor does a check up it starts alone')
+  const pressed = await pc.fix()
+  assert.equal(pc.restarts.length, 4, `somebody pressed: ${JSON.stringify(pressed.actions)}`)
+  pc.advance(30 * MIN)
+  pc.setRecord({ ...pc.record(), target: 'checkup', attempts: 3, lastRestartAt: new Date(pc.clock.now - 2 * HOUR).toISOString() })
+  const again = await pc.fix()
+  assert.equal(pc.restarts.length, 5, `and again, past three presses too: ${JSON.stringify(again.actions)}`)
+})
+
+for (const [who, how] of [
+  ['on a saved login', { login: LOGIN }],
+  ['its launch record is an old one, which names another', { authority: 'script' as const, recorded: 'before' as const }],
+] as const) test(`a failed connect Claude Code remembers is looked for, and taken away, in the Claude folder an agent without a pin file runs with (${who})`, async () => {
+  const pc = computer({ ...UNPINNED, ...how, plugin: () => SEC })
+  pc.listed.ids = [912]
+  pc.fs.writeFile(`${'login' in how ? how.login : CONFIG}/mcp-needs-auth-cache.json`, JSON.stringify(failure(T0)))
+  pc.start('912', T0 + MIN)
+  pc.held.until = T0 + 12 * MIN
+  await pc.sweeps(10 * MIN)
+  assert.equal(pc.restarts.length, 0, `restarted into it: ${pc.record().reason}`)
+  assert.match(String(pc.record().reason), new RegExp(PLUGIN_SKIPPED_HOLD))
+  await pc.sweeps(10 * MIN)
+  assert.equal(pc.restarts.length, 1)
+  assert.equal(pc.hears(), true)
 })
 
 /** A deaf agent whose launcher names no try, after the Helper's own three; `typed`: minutes with somebody in the chat they cleared to. */
@@ -739,6 +927,19 @@ test('past the three a check up the Helper starts alone keeps the hour between t
   pc.advance(25 * MIN)
   await pc.aloneFix(true)
   assert.equal(pc.restarts.length, 5)
+})
+
+test('a check up the Helper starts alone goes on from the three that the Helper before this update counted, and starts no new three', async () => {
+  const { pc, typed } = await pastTheThree()
+  const { deafRestarts, ...older } = pc.record()
+  assert.equal(deafRestarts, 3)
+  pc.setRecord(older)
+  pc.advance(65 * MIN)
+  await pc.aloneFix(true)
+  assert.equal(pc.restarts.length, 4, 'quiet for an hour')
+  assert.equal(pc.record().deafRestarts, 4)
+  await typed(3 * 60)
+  assert.equal(pc.restarts.length, 4, String(pc.record().reason))
 })
 
 for (const by of ['this Helper', 'the Helper before this update'] as const) test(`an update that lands on a deaf agent past the three restarts it once, and starts no new three: they were counted by ${by}`, async () => {
@@ -999,6 +1200,29 @@ test('the failure is looked for where THIS agent keeps its Claude settings, not 
   await restartAgent(agent as any, { platform: 'darwin', fs, now: () => T0 + MIN, env: {}, uid: 501 } as any)
   assert.equal(fs.readFile(`${own}/mcp-needs-auth-cache.json`), '{}')
   assert.deepEqual(JSON.parse(fs.readFile(CACHE)!), failure(T0))
+})
+
+test('where the failed connect of an agent is remembered: in the Claude folder its launch record names, and in the Helper\'s too when that record may be an old one', () => {
+  const [state, own, helper] = [`${HOME}/.bgos-agent/912`, `${HOME}/other-claude`, `${HOME}/helper-claude`]
+  const recipe = buildLaunchRecipe({ assistantId: '912', cwd: `${HOME}/agents/912`, argv: [], installMethod: 'marketplace', pluginRoot: ROOT, node: null, startedAt: 'x', pid: null, claudeConfigDir: own })
+  const cacheOf = (dir: string) => `${dir}/mcp-needs-auth-cache.json`
+  const look = (row: Record<string, unknown>, notes: Record<string, number>, blocked: string | null = null) => {
+    const files = memoryFs({ [`${state}/launch.json`]: JSON.stringify(recipe), ...Object.fromEntries(Object.entries(notes).map(([dir, at]) => [cacheOf(dir), JSON.stringify(failure(at))])) })
+    const fs = { ...files, rename: (from: string, to: string) => { if (blocked && to === cacheOf(blocked)) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); files.rename(from, to) } }
+    const [agent, ask] = [{ assistantId: '912', home: HOME, stateDir: state, recipe: null, ...row }, { fs, now: T0 + 3 * MIN, env: { CLAUDE_CONFIG_DIR: helper } }]
+    const at = restarts.agentConnectFailure(agent, ask as never)?.atMs ?? null
+    return [at === null ? null : (at - T0) / MIN, restarts.pluginSkipped(agent, ask as never) !== null]
+  }
+  const both = { [own]: T0, [helper]: T0 + 2 * MIN }
+  assert.deepEqual(look({ recipe }, both, helper), [0, false], 'the inventory keeps its record')
+  assert.deepEqual(look({ launcherLive: true }, both, helper), [0, false], 'the hoai that wrote the record lives')
+  assert.deepEqual(look({}, both, helper), [2, true], 'neither: the newest of both, and one that stays holds the restart')
+  assert.deepEqual(look({ launcherLive: true, declaredLauncher: true }, both, helper), [2, true], 'a launcher the agent\'s daemon speaks for writes no launch record')
+  assert.deepEqual(look({}, both, own), [2, true])
+  assert.deepEqual(look({}, { [own]: T0 + 2 * MIN, [helper]: T0 }), [2, false], 'both can be taken away')
+  assert.deepEqual(look({}, { [own]: T0 }), [0, false])
+  assert.deepEqual(look({}, { [helper]: T0 }), [0, false])
+  assert.deepEqual(look({}, {}), [null, false])
 })
 
 // -- the real launcher and the real Helper, on one clock --------------------------------------------
