@@ -10,9 +10,12 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8').replace(/\r\n/g, '\n')
@@ -98,6 +101,49 @@ test('a subagent still working keeps the turn in flight for both authorities, so
   const arm = server.indexOf('  function armIdleUpdate(): void {')
   const deps = server.slice(arm, server.indexOf('\n  }\n', arm))
   assert.match(deps, /safeState: \(\) => \(\{\n\s+turnInFlight: hookTurnLive \|\| hookTurn\.carried\.size > 0,/)
+})
+
+test('a stopped jobs notice that could not be sent is tried again by the same daemon, then its record is spent', async () => {
+  const m = await deadline()
+  const home = scratchDir('stopped-jobs-notice')
+  const record = join(home, m.STOPPED_JOBS_FILE_NAME)
+  writeFileSync(record, JSON.stringify(m.buildStoppedJobs({ assistantId: '42', from: 'a', target: 'b', now: Date.now(), jobs: [{ command: 'node watcher.js' }] })))
+  const cards: string[] = []
+  const logs: string[] = []
+  const timers: Array<{ run: () => void; ms: number }> = []
+  let refuse = true
+  const daemon: Record<string, unknown> = {
+    ...m, readTextOrNull: (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : null), rmSync,
+    pathJoin: join, homedir: () => home, agentStateDir: () => home, ASSISTANT_ID: '42', lockHeld: true,
+    setTimeout: (run: () => void, ms: number) => { timers.push({ run, ms }); return { unref() {} } },
+    channelNotify: async (build: () => { content: string }) => {
+      if (refuse) throw new Error('not now')
+      cards.push(build().content)
+    },
+    log: (line: string) => { logs.push(line) },
+  }
+  const server = read('server.ts')
+  const start = server.indexOf('\nlet stoppedJobsTold = false\n')
+  assert.ok(start > 0)
+  const js = ts.transpileModule(server.slice(start, server.indexOf('\n}\n', start) + 3), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
+  // eslint-disable-next-line no-new-func
+  const tell = new Function('daemon', `with (daemon) {\n${js}\nreturn tellStoppedJobs\n}`)(daemon) as () => void
+  const settle = () => new Promise((done) => setImmediate(done))
+
+  tell()
+  await settle()
+  assert.equal(existsSync(record), true, 'a notice that was refused keeps its record')
+  assert.equal(logs.filter((line) => /the stopped jobs notice was not delivered/.test(line)).length, 1)
+  assert.deepEqual(timers.map((timer) => timer.ms), [30_000], 'and is tried again, not left for the next start of the plugin')
+  refuse = false
+  timers.shift()!.run()
+  await settle()
+  assert.equal(cards.length, 1)
+  assert.match(cards[0]!, /node watcher\.js/)
+  assert.equal(existsSync(record), false, 'spent once told')
+  tell()
+  await settle()
+  assert.deepEqual([cards.length, timers.length], [1, 0], 'told once')
 })
 
 test('the daemon tells its agent which jobs stopped once its message delivery is live, and wires the deadline\'s facts into its idle update', () => {

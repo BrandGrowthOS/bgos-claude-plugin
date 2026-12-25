@@ -408,6 +408,12 @@ export interface FirstPollRow {
    * for an owner turn and dropped on exit) leaves this false and comes back.
    */
   emailHanded?: boolean
+  /**
+   * Set on a scheduled fire (lib/private-turn.mjs scheduledFireOf): the task it
+   * belongs to, null when it names none, and what the agent's own record knows
+   * of its run. Restart recovery reads it (fireLeftOut); nothing else does.
+   */
+  fire?: { task: string | null; run: 'over' | 'open' | 'before' | null }
 }
 
 /**
@@ -558,6 +564,21 @@ export const RESTART_RECOVERY_WINDOW_MS = 24 * 60 * 60_000
  *   - A CAP, so a chat where nothing was ever answered cannot dump its history
  *     into the agent's context on every boot.
  *
+ * A SCHEDULED FIRE THAT ALREADY RAN IS LEFT OUT (feedback 6d1dfdb9, 2026-12-22).
+ * A reply is an agent row right above a PERSON's row, so the agent's own answer
+ * to a scheduled wake never stopped the scan nor counted for the wake: every
+ * restart handed the newest 10 answered wakes of every chat back, each a full
+ * prompt with every hook, and one agent sat behind a run of them for hours. They
+ * also filled the cap, over a question a person was still owed. The server sent
+ * each of them once; it was this scan that asked again. So the agent's own
+ * record decides, and a fire left out takes no place in the cap:
+ *   - its run is over: a turn that carried it ran to its end;
+ *   - it was recorded by a version that did not keep that, and the agent wrote
+ *     in this chat after it;
+ *   - a newer fire of the same task is here. One run stands for the ones before
+ *     it, as the server folds the runs an agent was away for into one.
+ * A fire that was cut off, and one the record does not know, still comes back.
+ *
  * Rows must be ordered oldest to newest by id; returned ids keep that order.
  */
 export function selectRestartRecoveryIds(opts: {
@@ -567,15 +588,31 @@ export function selectRestartRecoveryIds(opts: {
   maxForward: number
   nowMs: number
   windowMs?: number
+  /** Told each fire this leaves out that would have come back, newest first. */
+  onFireLeftOut?: (id: number) => void
 }): number[] {
   const { rows, lastSeen, maxForward, nowMs } = opts
   const windowMs = opts.windowMs ?? RESTART_RECOVERY_WINDOW_MS
   if (lastSeen <= 0 || maxForward <= 0) return []
+  const inWindow = (m: FirstPollRow) => m.sentDateMs !== null && nowMs - m.sentDateMs <= windowMs
+
+  // Newest row first, like the scan: what is newer than the row being looked at.
+  const newerTasks = new Set<string>()
+  let agentWroteSince = false
+  const fireLeftOut = ({ task, run }: NonNullable<FirstPollRow['fire']>): boolean => {
+    const newerFire = task !== null && newerTasks.has(task)
+    if (task !== null) newerTasks.add(task)
+    return newerFire || run === 'over' || (run === 'before' && agentWroteSince)
+  }
 
   const collected: FirstPollRow[] = []
   for (let i = rows.length - 1; i >= 0; i--) {
     const m = rows[i]!
     if (m.pendingEmptySystem) continue
+    if (m.fire && fireLeftOut(m.fire)) {
+      if (m.id <= lastSeen && inWindow(m)) opts.onFireLeftOut?.(m.id)
+      continue
+    }
     // An email a session was handed is read and never answered, so it would
     // come back on every boot. Only one in the saved handed list is skipped:
     // the cursor moves before the card is written, so an email held and dropped
@@ -597,12 +634,11 @@ export function selectRestartRecoveryIds(opts: {
         break
       }
       // Proactive assistant row, not an answer. Keep scanning backward.
+      agentWroteSince = true
     }
   }
   collected.reverse()
-  return collected
-    .filter((m) => m.sentDateMs !== null && nowMs - m.sentDateMs <= windowMs)
-    .map((m) => m.id)
+  return collected.filter(inWindow).map((m) => m.id)
 }
 
 // ── Button-click transition detection (single-announce contract) ─────────────
