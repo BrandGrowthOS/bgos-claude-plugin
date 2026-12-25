@@ -396,6 +396,7 @@ export const OWN_MCP_TOOLS = [
   'vault_items',
   'vault_request_login',
   'vault_fill_prepare',
+  'vault_key_call',
   'make_assigned_image',
   'apps_list',
   'apps_tools',

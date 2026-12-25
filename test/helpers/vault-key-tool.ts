@@ -136,7 +136,7 @@ test('the helper guard covers the tool in all three copies of its matcher, like 
     .find((matcher: string | undefined) => matcher?.includes('vault_'));
   for (const [label, text] of [['lib/private-turn.mjs', PRIVATE_TOOL_MATCHER], ['lib/claude-preseed.mjs', preseeded], ['hooks/hooks.json', registered]]) {
     const matcher = new RegExp(text);
-    for (const name of ['make_assigned_image', 'vault_items', 'vault_request_login', 'vault_fill_prepare', 'apps_run', 'email_send', 'reply']) {
+    for (const name of ['make_assigned_image', 'vault_items', 'vault_request_login', 'vault_fill_prepare', 'vault_key_call', 'apps_run', 'email_send', 'reply']) {
       assert.equal(matcher.test('mcp__plugin_hoai_bgos__' + name), true, `${label}: ${name}`);
     }
   }
