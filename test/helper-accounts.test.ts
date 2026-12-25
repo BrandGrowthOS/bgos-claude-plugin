@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID, type UUID } from 'node:crypto'
 import * as accounts from '../lib/helper-accounts.mjs'
@@ -33,7 +34,7 @@ function fixture(t: any, sessionAfterRestart?: UUID) {
     userId: 'user_fixture',
     accountId: null as string | null,
     sessionId: randomUUID(),
-    startedAtMs: now - 3600_000,
+    startedAtMs: (now - 3600_000) as number | null,
     cwd: 'project',
     ready: true,
     stopped: false,
@@ -51,12 +52,14 @@ function fixture(t: any, sessionAfterRestart?: UUID) {
       measured.push({ id: account.id, after: opts?.after })
       return { readAt: clockRef.at, ...(readings.get(account.id) ?? { signedIn: false, usage: null }) }
     },
+    // Its last start was on the login it runs on now (lib/helper-account-watcher.mjs lastStartOf).
+    inventory: async (): Promise<any[]> => [{ ...row, lastStart: row.startedAtMs === null ? null : { accountId: row.accountId, linked: false } }],
   }
   const deps = {
     home,
     credentials,
     now: () => clockRef.at,
-    inventory: async () => [{ ...row }],
+    inventory: () => port.inventory(),
     // A reading is taken now unless a test says when (readAt).
     measure: (account: any, model?: unknown, opts?: { after?: number }) => port.measure(account, model, opts),
     ownAccount: async () => ({ readAt: clockRef.at, ...own }),
@@ -1255,6 +1258,419 @@ test('m7 (r4): at a second limit on another seat, a login on the FIRST limit\'s 
   await f.hitLimit(now + 90_000)
   await f.watcher.tick()
   assert.deepEqual(f.restarts.map((r: any) => r.choice), [s2, s3], 'the account kept for limit 1 does not stand in for limit 2')
+})
+
+// -- An agent keeps the login it last started on: a changed computer default is for new starts only ------
+
+const targetsOf = (f: any) => readAccountRegistry(f.deps.home)!.targets
+const keptOn = (choice: string | null) => ({ assistantId: 41, pairingId: 13, choice, kept: true })
+
+test('a new default leaves an agent that already ran on its own login', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  f.sign(a, 1, 1, 1)
+  await f.assign('now', a)
+  assert.deepEqual(targetsOf(f)['41'], keptOn(null))
+  assert.equal(targetsOf(f).computer.choice, a)
+  assert.equal(f.restarts.length, 0)
+})
+
+test('a second default leaves an agent on the first one', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  f.row.startedAtMs = null
+  await f.assign('now', a)
+  // Its first start took the default.
+  Object.assign(f.row, { accountId: a, startedAtMs: now })
+  await f.assign('now', b)
+  assert.deepEqual(targetsOf(f)['41'], keptOn(a))
+  assert.equal(targetsOf(f).computer.choice, b)
+  assert.equal(f.restarts.length, 0)
+})
+
+test('a look keeps an agent before any default changes', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  f.row.accountId = a
+  await f.watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], keptOn(a))
+  // The registry's own writes are one line, so this copy stays as it is only while nothing writes it.
+  const spaced = JSON.stringify(JSON.parse(readFileSync(registryOf(f), 'utf8')), null, 2)
+  writeFileSync(registryOf(f), spaced)
+  await f.watcher.tick()
+  assert.equal(readFileSync(registryOf(f), 'utf8'), spaced, 'a look with nothing new writes nothing')
+})
+
+test('an agent that never started has no note and takes the default', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  f.sign(a, 1, 1, 1)
+  f.row.startedAtMs = null
+  await f.watcher.tick()
+  await f.assign('now', a)
+  await f.watcher.tick()
+  assert.equal(targetsOf(f)['41'], undefined)
+  assert.equal(targetsOf(f).computer.choice, a)
+  // Control: the first look after it started writes the note.
+  Object.assign(f.row, { accountId: a, startedAtMs: now })
+  await f.watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], keptOn(a))
+})
+
+test('a move by the owner is no longer kept', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  f.row.accountId = a
+  const moves: Array<[string, string, object]> = [
+    ['a running agent restarts on it', b, { stopped: false }],
+    ['a stopped agent takes it at its next start', b, { stopped: true }],
+    ['the login it is already on, chosen now', a, { stopped: false }],
+  ]
+  for (const [name, choice, state] of moves) {
+    editRegistry(f, (registry) => { registry.targets = {} })
+    Object.assign(f.row, { accountId: a, ...state })
+    await f.watcher.tick()
+    assert.deepEqual(targetsOf(f)['41'], keptOn(a), name)
+    await f.assign('now', choice, 41)
+    assert.equal(targetsOf(f)['41'].choice, choice, name)
+    assert.equal('kept' in targetsOf(f)['41'], false, name)
+  }
+  assert.deepEqual(f.restarts.map((r: any) => r.choice), [b])
+})
+
+test('a move that never started leaves the note as it was', async (t) => {
+  const f = fixture(t)
+  const b = await f.add('B')
+  f.sign(b, 1, 1, 1)
+  await f.watcher.tick()
+  const note = () => {
+    const { choice, kept, status } = targetsOf(f)['41']
+    return { choice, kept, status }
+  }
+  // Refused before the restart is asked for: a turn is running.
+  f.row.ready = false
+  await f.assign('now', b, 41)
+  assert.deepEqual(note(), { choice: null, kept: true, status: 'failed' })
+  // Refused by the restart itself, after the move was written down.
+  f.row.ready = true
+  const refusing = createHelperAccounts({
+    ...f.deps,
+    restart: async (_row: any, _choice: string | null, { publish }: any) => {
+      publish()
+      return { started: false, reason: 'restart_failed' }
+    },
+  } as any)
+  await refusing.run(randomUUID(), {
+    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'user_fixture', requestedBy: 'owner',
+    targets: [{ assistantId: 41, pairingId: 13 }], accountCommand: { action: 'assign', mode: 'now', accountId: b, assistantId: 41 },
+  })
+  assert.deepEqual(note(), { choice: null, kept: true, status: 'failed' })
+})
+
+test('a rule set by the owner survives the note', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 10, 10, 10)
+  f.sign(b, 10, 10, 10)
+  f.week(a, 10)
+  f.week(b, 60)
+  f.row.accountId = a
+  await f.assign('auto', undefined, 41)
+  const { rule, armed, rpcId } = targetsOf(f)['41']
+  assert.equal(rule.mode, 'auto')
+  assert.equal('choice' in targetsOf(f)['41'], false, 'Auto stayed where it was, so it chose nothing')
+  await f.assign('now', b)
+  const kept = targetsOf(f)['41']
+  assert.deepEqual({ rule: kept.rule, armed: kept.armed, rpcId: kept.rpcId }, { rule, armed, rpcId })
+  assert.deepEqual([kept.choice, kept.kept], [a, true])
+  // The rule still acts, and what it picks is a choice.
+  await f.hitLimit(now + 10_000)
+  f.setNow(now + 11_000)
+  await f.watcher.tick()
+  assert.deepEqual(f.restarts.map((r: any) => r.choice), [b])
+  assert.equal(targetsOf(f)['41'].choice, b)
+  assert.equal('kept' in targetsOf(f)['41'], false)
+})
+
+test('agents that cannot be listed refuse the default change', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  await f.assign('now', a)
+  const list = f.port.inventory
+  f.port.inventory = async () => { throw new Error('inventory_unavailable') }
+  // As lib/watcher-core.mjs handleFrame: run, and on a throw recordFailure under the job's own id.
+  const rpcId = randomUUID()
+  const job = {
+    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'user_fixture', requestedBy: 'owner', targets: [],
+    accountCommand: { action: 'assign', mode: 'now', accountId: b },
+  }
+  const error = await f.watcher.run(rpcId, job).then(() => null, (thrown: Error) => thrown)
+  assert.equal(error?.message, 'inventory_unavailable')
+  f.watcher.recordFailure(rpcId, job, error)
+  f.port.inventory = list
+  const snap = await f.watcher.snapshot()
+  assert.equal(snap.defaultAccountId, a)
+  assert.deepEqual(snap.refusedRpcIds, [rpcId])
+})
+
+test('an agent connected again gets a note of its new pairing, with nothing of the old one', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  await f.assign('limit', b, 41)
+  await f.assign('now', a)
+  assert.equal(targetsOf(f)['41'].rule.mode, 'limit')
+  Object.assign(f.row, { pairingId: 14, accountId: a, startedAtMs: now + 1000 })
+  await f.watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], { ...keptOn(a), pairingId: 14 })
+})
+
+test('a move still open under the old pairing is finished before the note replaces it', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  f.sign(a, 1, 1, 1)
+  const rpcId = randomUUID()
+  editRegistry(f, (state) => {
+    state.targets['41'] = { rpcId, assistantId: 41, pairingId: 13, choice: a, transition: { desired: a, previous: null, pin: f.row.sessionId } }
+  })
+  f.row.pairingId = 14
+  await f.watcher.tick()
+  const snap = await f.watcher.snapshot()
+  assert.deepEqual([snap.status, snap.statusRpcId], ['failed', rpcId], 'the open move got its end')
+  await f.watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], { ...keptOn(null), pairingId: 14 })
+})
+
+test('a rule pressed right after an agent is connected again takes no login from the old pairing', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  // The press comes before any look at the new pairing.
+  for (const [mode, accountId] of [['auto', undefined], ['limit', a]] as const) {
+    editRegistry(f, (state) => { state.targets = { computer: { choice: b }, 41: { ...keptOn(a), originalDir: 'own-folder' } } })
+    Object.assign(f.row, { pairingId: 14, accountId: b, startedAtMs: null })
+    await f.job({ action: 'assign', mode, assistantId: 41, ...(accountId ? { accountId } : {}) }, { targets: [{ assistantId: 41, pairingId: 14 }] })
+    const pressed = targetsOf(f)['41']
+    assert.equal(pressed.rule.mode, mode)
+    assert.deepEqual([pressed.pairingId, 'choice' in pressed, 'kept' in pressed], [14, false, false], mode)
+    // The folder of its own login is a fact of the computer: the launcher reads the owner's guardrails there.
+    assert.equal(pressed.originalDir, 'own-folder', mode)
+    f.row.startedAtMs = now
+    await f.watcher.tick()
+    assert.deepEqual([targetsOf(f)['41'].choice, targetsOf(f)['41'].kept], [b, true], mode)
+  }
+})
+
+test('the note of a new pairing keeps the folder of the agent\'s own login', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  editRegistry(f, (state) => {
+    state.targets['41'] = { rpcId: randomUUID(), assistantId: 41, pairingId: 13, choice: a, originalDir: 'own-folder' }
+  })
+  Object.assign(f.row, { pairingId: 14, accountId: a })
+  await f.watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], { ...keptOn(a), pairingId: 14, originalDir: 'own-folder' })
+})
+
+test('a look never replaces the owner\'s choice with the login the agent runs on', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(b, 1, 1, 1)
+  const chosen = { assistantId: 41, pairingId: 13, choice: a }
+  editRegistry(f, (state) => { state.targets['41'] = chosen })
+  f.row.accountId = b
+  await f.watcher.tick()
+  await f.assign('now', b)
+  assert.deepEqual(targetsOf(f)['41'], chosen)
+})
+
+test('the new default and the notes are one write: a Helper that stops between two never leaves the default alone', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('A')
+  f.sign(a, 1, 1, 1)
+  const rename = fs.renameSync
+  const written: Array<[unknown, unknown]> = []
+  const spy = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    rename(from, to)
+    const { computer, 41: agent } = targetsOf(f)
+    written.push([computer?.choice, agent?.choice])
+  })
+  syncBuiltinESMExports()
+  try {
+    await f.assign('now', a)
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(written, [[undefined, undefined], [a, null]])
+})
+
+test('every snapshot says it keeps agents', async (t) => {
+  const f = fixture(t)
+  assert.equal(readAccountRegistry(f.deps.home), null)
+  assert.equal((await f.watcher.snapshot()).keepsAgents, true, 'with no registry')
+  await f.add('A')
+  assert.equal((await f.watcher.snapshot()).keepsAgents, true, 'with a registry')
+})
+
+/** A computer whose default is A, with B saved and signed in too. `setDefault` presses a new default on a Helper
+ *  that names `loose` as the agents that run now and cannot be noted. */
+async function onDefaultA(t: any) {
+  const f = fixture(t)
+  const a = await f.add('A'),
+    b = await f.add('B')
+  f.sign(a, 1, 1, 1)
+  f.sign(b, 1, 1, 1)
+  await f.assign('now', a)
+  const setDefault = async (accountId: string, loose: () => number[]) => {
+    const rpcId = randomUUID()
+    const watcher = createHelperAccounts({ ...f.deps, unnoted: loose } as any)
+    await watcher.run(rpcId, {
+      op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 23, ownerUserId: 'user_fixture', requestedBy: 'owner', targets: [],
+      accountCommand: { action: 'assign', mode: 'now', accountId },
+    })
+    return { rpcId, snapshot: await watcher.snapshot() }
+  }
+  return { ...f, a, b, setDefault }
+}
+
+test('a default change is refused while a running agent cannot be noted', async (t) => {
+  const f = await onDefaultA(t)
+  const { rpcId, snapshot } = await f.setDefault(f.b, () => [42])
+  assert.equal(targetsOf(f).computer.choice, f.a)
+  assert.equal(snapshot.defaultAccountId, f.a)
+  assert.equal(snapshot.status, 'failed')
+  assert.equal(snapshot.statusRpcId, rpcId)
+  // The login is fine: the reason names what is not, and what helps.
+  assert.equal(snapshot.statusReason, 'Switch cancelled because an agent that is running on this computer cannot be checked. Restart your agents there, then try again.')
+  // The same press goes through once that agent can be read.
+  assert.equal((await f.setDefault(f.b, () => [])).snapshot.defaultAccountId, f.b)
+})
+
+test('a first default that is refused leaves the computer with none', async (t) => {
+  const f = await onDefaultA(t)
+  editRegistry(f, (state) => { state.targets = {} })
+  const { rpcId, snapshot } = await f.setDefault(f.b, () => [42])
+  assert.equal('choice' in targetsOf(f).computer, false)
+  assert.deepEqual([snapshot.defaultAccountId, snapshot.status, snapshot.statusRpcId], [null, 'failed', rpcId])
+})
+
+test('a stopped agent that cannot be read does not block a default change', async (t) => {
+  const f = await onDefaultA(t)
+  Object.assign(f.row, { stopped: true, startedAtMs: null })
+  editRegistry(f, (state) => { delete state.targets['41'] })
+  assert.equal((await f.setDefault(f.b, () => [])).snapshot.defaultAccountId, f.b)
+  assert.equal(targetsOf(f)['41'], undefined)
+})
+
+test('an agent that already has a login of its own, chosen or kept, blocks no default change when its start cannot be read', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.startedAtMs = null
+  for (const settled of [{ assistantId: 41, pairingId: 13, choice: f.a }, keptOn(f.a), { assistantId: 41, pairingId: 13, kept: true }]) {
+    editRegistry(f, (state) => { state.targets = { computer: { choice: f.a }, 41: settled } })
+    assert.equal((await f.setDefault(f.b, () => [41])).snapshot.defaultAccountId, f.b)
+    assert.deepEqual(targetsOf(f)['41'], settled)
+  }
+  // Control: what it had under an earlier pairing no longer holds it, so it blocks again.
+  editRegistry(f, (state) => { state.targets = { computer: { choice: f.a }, 41: { ...keptOn(f.a), pairingId: 12 } } })
+  assert.equal((await f.setDefault(f.b, () => [41])).snapshot.defaultAccountId, f.a)
+})
+
+/** The same computer after it was connected again: its Helper is pairing 24 now, the registry still says 23. */
+function connectedAgain(f: any) {
+  const watcher = createHelperAccounts({ ...f.deps, credentials: { ...f.deps.credentials, pairingId: 24 } })
+  const job = (accountCommand: any, targets: any[] = []) => watcher.run(randomUUID(), {
+    op: 'helper_accounts', machineId: 'machine-12345', watcherPairingId: 24, ownerUserId: 'user_fixture', requestedBy: 'owner', targets, accountCommand,
+  })
+  return { watcher, job }
+}
+
+test('a computer connected again keeps each agent on the login it last started on', async (t) => {
+  const f = await onDefaultA(t)
+  // Whatever the first job is: the Restore of the saved logins, a new login, or a rule for one agent.
+  const jobs: Array<[any, any[]?]> = [
+    [{ action: 'rebind' }],
+    [{ action: 'add', label: 'C' }],
+    [{ action: 'assign', mode: 'limit', accountId: f.b, assistantId: 41 }, [{ assistantId: 41, pairingId: 13 }]],
+  ]
+  for (const [command, targets] of jobs) {
+    editRegistry(f, (state) => {
+      state.pairingId = 23
+      state.targets = { computer: { choice: f.a }, 41: keptOn(f.a) }
+    })
+    f.row.accountId = f.a
+    await connectedAgain(f).job(command, targets)
+    assert.equal(readAccountRegistry(f.deps.home)!.pairingId, 24, command.action)
+    const { assistantId, pairingId, choice, kept } = targetsOf(f)['41']
+    assert.deepEqual({ assistantId, pairingId, choice, kept }, keptOn(f.a), command.action)
+    if (command.action === 'rebind') assert.deepEqual(targetsOf(f)['41'], keptOn(f.a))
+    assert.equal(targetsOf(f).computer, undefined, 'the default itself is set again by its owner')
+  }
+})
+
+test('after that, a new default leaves those agents where they are', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.accountId = f.a
+  const { job } = connectedAgain(f)
+  await job({ action: 'rebind' })
+  await job({ action: 'assign', mode: 'now', accountId: f.b })
+  assert.equal(targetsOf(f).computer.choice, f.b)
+  assert.deepEqual(targetsOf(f)['41'], keptOn(f.a))
+  assert.equal(f.restarts.length, 0)
+})
+
+test('connected again, a rebind still works when the agents cannot be listed', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.accountId = f.a
+  const list = f.port.inventory
+  f.port.inventory = async () => { throw new Error('inventory_unavailable') }
+  const { watcher, job } = connectedAgain(f)
+  await job({ action: 'rebind' })
+  assert.equal(watcher.lastStatus(), 'saved')
+  assert.deepEqual(targetsOf(f), {})
+  f.port.inventory = list
+  await watcher.tick()
+  assert.deepEqual(targetsOf(f)['41'], keptOn(f.a))
+})
+
+test('connected again, only a default change is refused when the agents cannot be listed', async (t) => {
+  const f = await onDefaultA(t)
+  const before = readFileSync(registryOf(f), 'utf8')
+  f.port.inventory = async () => { throw new Error('inventory_unavailable') }
+  const { job } = connectedAgain(f)
+  await assert.rejects(job({ action: 'assign', mode: 'now', accountId: f.b }), /inventory_unavailable/)
+  assert.equal(readFileSync(registryOf(f), 'utf8'), before)
+  await job({ action: 'add', label: 'C' })
+  assert.deepEqual(readAccountRegistry(f.deps.home)!.accounts.map((a: any) => a.label), ['A', 'B', 'C'])
+})
+
+test('connected again, an agent keeps the folder of its own login, and nothing else of the old pairing', async (t) => {
+  const f = await onDefaultA(t)
+  f.row.accountId = f.a
+  editRegistry(f, (state) => {
+    state.targets['41'] = {
+      rpcId: randomUUID(), assistantId: 41, pairingId: 13, choice: f.a, originalDir: 'own-folder',
+      rule: { mode: 'auto', pressedAt: now }, armed: true, status: 'waiting_for_limit',
+    }
+  })
+  await connectedAgain(f).job({ action: 'rebind' })
+  // On its saved login it still runs with the guardrails its owner set in that folder (lib/helper-account-launch.mjs).
+  assert.deepEqual(targetsOf(f), { 41: { ...keptOn(f.a), originalDir: 'own-folder' } })
 })
 
 test('a saved address names the same server with or without /api/v1, and never another one', () => {

@@ -79,8 +79,8 @@ const LIVE = '\\r\\n\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
 // ignore-key: the channels gate, and every key is IGNORED, with no repaint and never a live footer
 // (the early key race: a key landing on a UI instance that is then replaced; review rvgatefix1
 // finding 1). slow-live: the key is honoured, but the live footer only follows 17 s later, past
-// the block's own 12 s. ignore-digit: as ignore-key, painted with no selection marker, so the block
-// presses the wanted option's number instead of Enter.
+// the block's own 12 s. no-marker: the channels gate painted with no selection marker, which was never
+// recorded: the block sends nothing.
 // gatefix3 (review rvgatefix2): slow-paint paints the channels gate 15 s after start (a cold start
 // after a reboot); live-reworded honours the key and goes live with a footer that carries none of
 // today's live words; screen-after-key honours the key and paints an update notice instead.
@@ -88,18 +88,20 @@ const LIVE = '\\r\\n\\x1b[6Gbypass\\x1b[13Gpermissions\\x1b[25Gon\\r\\n'
 // or 14 s after start.
 // gatefix4 (review rvgatefix3): made:<name> paints a MADE start up screen with no footer at once
 // (login-reworded: the recorded 2.1.346 login screen with its heading reworded; menu: a plain
-// numbered menu), and menu-after-key paints that menu after the dev channels key. slow-paint-init
+// numbered menu; old-chat-priced: the question about an old chat with a price in its words), and
+// menu-after-key paints that menu after the dev channels key. slow-paint-init
 // and slow-paint-title are slow-paint whose first bytes are escapes that are not CSI: the init
 // real 2.1.346 writes before its first screen (save cursor, scroll region, restore cursor, show
 // cursor), or a window title ended by ST and a tmux passthrough.
 // gatefix5 (review rvgatefix4 finding 1): menu-after-key-wrapped paints that menu after the key
 // with a tmux passthrough before it and a window title ended by ST after it.
-const ignores = mode === 'ignore-key' || mode === 'ignore-digit'
+const ignores = mode === 'ignore-key' || mode === 'no-marker'
 const CHANNELS_MODES = ['slow-live', 'slow-paint', 'live-reworded', 'screen-after-key', 'menu-after-key', 'menu-after-key-wrapped', 'slow-paint-init', 'slow-paint-title']
 const gate = GATES[mode] ?? (ignores || CHANNELS_MODES.includes(mode) ? GATES.channels : undefined)
 const LIVE_REWORDED = '\\x1b[2J\\x1b[H Claude Code\\r\\n \\u276f \\r\\n  \\u23f5\\u23f5 skip permissions mode (shift+tab to cycle)\\r\\n'
 const UPDATED = "\\x1b[2J\\x1b[H Claude Code has been updated to 2.2.0\\r\\n What's new: faster start up\\r\\n Press Enter to continue\\r\\n"
 const MENU = '\\x1b[2J\\x1b[H Claude Code needs one choice before it starts\\r\\n\\r\\n\\x1b[2G' + M + '\\x1b[4G1. Keep the old settings\\r\\n\\x1b[4G2. Start from new settings\\r\\n'
+const PRICED = '\\x1b[2J\\x1b[H Resume this conversation?\\r\\n\\r\\n This conversation has been inactive for 3d and is 21k tokens long.\\r\\n Resuming it will be billed as extra usage, about $4.\\r\\n\\r\\n ' + M + ' 1. Resume\\r\\n   2. Start a new conversation\\r\\n\\r\\n enter to confirm \\u00b7 esc to resume\\r\\n'
 const WRAPPED_MENU = '\\x1bPtmux;\\x1b\\x1b]0;claude\\x07\\x1b\\\\' + MENU + '\\x1b]0;claude\\x1b\\\\'
 // update: the update notice is the first screen of the launch
 if (mode === 'update') process.stdout.write(UPDATED)
@@ -113,13 +115,13 @@ const recorded = /^(paint|late|made):(.+)$/.exec(String(mode))
 let fixture = null, row = 0, entered = false
 if (recorded) {
   const paints = JSON.parse(require('node:fs').readFileSync(process.env.HOAI_SIM_PAINTS, 'utf8')).paints
-  const made = { 'login-reworded': () => paints['login-2.1.346'].screen.replace('Select login method:', 'Choose how to sign in:'), menu: () => MENU }
+  const made = { 'login-reworded': () => paints['login-2.1.346'].screen.replace('Select login method:', 'Choose how to sign in:'), menu: () => MENU, 'old-chat-priced': () => PRICED }
   if (recorded[1] !== 'made') fixture = paints[recorded[2]]
   const screen = recorded[1] === 'made' ? made[recorded[2]]() : fixture.screen
   setTimeout(() => process.stdout.write(screen), recorded[1] === 'late' ? 14000 : 0)
   if (fixture?.notice && !fixture.enterAt) setTimeout(() => process.stdout.write(fixture.notice), fixture.noticeAfterLiveMs)
 }
-const mark = mode === 'ignore-digit' ? ' ' : M
+const mark = mode === 'no-marker' ? ' ' : M
 let shown = 0, real = 0
 const lines = () => gate.opts.map((o, i) => ' ' + (i === shown ? mark : ' ') + ' ' + o).join('\\r\\n')
 if (process.stdin.isTTY) process.stdin.setRawMode(true)
@@ -141,7 +143,8 @@ process.stdin.on('data', (d) => {
   if (gate && text.includes('\\x1b[B')) {
     shown = (shown + 1) % gate.opts.length
     if (!gate.deafMs || Date.now() - born > gate.deafMs) real = shown
-    process.stdout.write('\\x1b[2A' + lines() + '\\r\\n')
+    // back over the options and the footer under them, as a terminal shows it
+    process.stdout.write('\\x1b[' + (gate.opts.length + 1) + 'A' + lines() + '\\r\\n Enter to confirm\\r\\n')
   }
   if (text.includes('\\r')) {
     const next = mode === 'live-reworded' ? LIVE_REWORDED : mode === 'screen-after-key' ? UPDATED : mode === 'menu-after-key' ? MENU : mode === 'menu-after-key-wrapped' ? WRAPPED_MENU : LIVE
@@ -197,10 +200,10 @@ function generate(
   return { dir, script }
 }
 
-function runExpect(state: string, mode: string, simEnv: Record<string, string> = {}): Promise<{ status: number | null; launchStatus: string }> {
+function runExpect(state: string, mode: string, simEnv: Record<string, string> = {}): Promise<{ status: number | null; launchStatus: string; out: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(expectBin!, ['-f', join(state, 'supervised.exp')], {
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'ignore'],
       env: {
         ...process.env,
         HOAI_SIM_MODE: mode,
@@ -210,10 +213,12 @@ function runExpect(state: string, mode: string, simEnv: Record<string, string> =
         ...simEnv,
       },
     })
+    let out = ''
+    child.stdout.setEncoding('utf8').on('data', (text: string) => (out += text))
     child.on('error', reject)
-    child.on('exit', (status) => {
+    child.on('close', (status) => {
       const file = join(state, 'launch-status')
-      resolve({ status, launchStatus: existsSync(file) ? readFileSync(file, 'utf8').trim() : '' })
+      resolve({ status, launchStatus: existsSync(file) ? readFileSync(file, 'utf8').trim() : '', out })
     })
   })
 }
@@ -331,6 +336,26 @@ test('behaviour: the THIRD unanswered launch in a row is gate-held, so run.sh st
   assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '3')
 })
 
+test('behaviour: the question about an old chat with a price in its words gets no key, and every launch says so in the log in plain words', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const [first, third, other] = [generate(), generate(undefined, { gateTries: 2 }), generate()]
+  const [run, held, unknown] = await Promise.all([runExpect(first.dir, 'made:old-chat-priced'), runExpect(third.dir, 'made:old-chat-priced'), runExpect(other.dir, 'unknown')])
+  const says = 'Claude Code asks whether to go on with this agent\'s old chat, in words HOAI does not answer by itself. It may cost money, so HOAI pressed nothing.'
+  assert.match(run.launchStatus, /outcome=gate-unreadable:conversation answered=\[\] screen="Resume this conversation\?[^"]* billed as extra usage, about \$4\.[^"]*" tries=1 killed=\d+/)
+  assert.match(held.launchStatus, /outcome=gate-held:conversation why=gate-unreadable:conversation answered=\[\] screen="[^"]*about \$4\.[^"]*" tries=3 killed=\d+/)
+  for (const [ran, { dir }] of [[run, first], [held, third]] as const) {
+    assert.equal(ran.status, EXIT_SUPERVISED_GATE)
+    assert.equal(existsSync(join(dir, 'sim.keys')), false, 'no key')
+    // hoai.err is what run.sh reads back into the agent's log; the pane is that log where there is no tmux.
+    assert.equal(readFileSync(join(dir, 'hoai.err'), 'utf8').replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} /, ''), `${says}\n`)
+    assert.equal(ran.out.split(`[hoai] ${says}`).length, 2, 'said once')
+  }
+  // Any other screen it cannot answer is no question about an old chat, and nothing says it may cost money.
+  assert.match(unknown.launchStatus, /outcome=gate-unreadable:unknown/)
+  assert.equal(existsSync(join(other.dir, 'hoai.err')), false)
+  assert.doesNotMatch(unknown.out, /old chat|cost money/)
+})
+
 test('behaviour: the "Started as another account" screen stops the agent on the FIRST launch and names the screen: a relaunch would show it again, and only the owner may choose', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
   const { dir } = generate()
@@ -348,23 +373,24 @@ test('behaviour: the "Started as another account" screen stops the agent on the 
 // not counted, not ended, nobody told. Now a key sent to a gate with no live footer after it means
 // that gate is still the screen: it gets the wait, then it is gate-unreadable with ITS words.
 
-test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends gate-unreadable with the gate\'s words, counted, and its claude ended', SLOW, async (t) => {
+test('behaviour: a gate whose key claude IGNORES (no repaint, never live) ends gate-unreadable with the gate\'s words, counted, and its claude ended; so does one with no marker, which gets no key', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
-  // Enter on the marked option, and (no marker painted) the wanted option's own number.
-  const enter = generate()
-  const digit = generate()
+  const pressed = generate()
+  const unread = generate()
   const started = Date.now()
-  const [byEnter, byDigit] = await Promise.all([runExpect(enter.dir, 'ignore-key'), runExpect(digit.dir, 'ignore-digit')])
-  for (const [run, dir, key] of [[byEnter, enter.dir, '0d'], [byDigit, digit.dir, '31']] as const) {
+  const [ignored, unmarked] = await Promise.all([runExpect(pressed.dir, 'ignore-key'), runExpect(unread.dir, 'no-marker')])
+  for (const [run, dir, said, key] of [[ignored, pressed.dir, 'why=key-ignored:channels answered=[channels]', '0d'], [unmarked, unread.dir, 'answered=[]', '']] as const) {
     assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
     // gatefix3 (review rvgatefix2 finding 5): the ignored key has a verdict of its own, so run.sh's
     // "HOAI pressed" line can never be chosen for a screen no key went to.
-    assert.match(run.launchStatus, /outcome=gate-unreadable:channels why=key-ignored:channels answered=\[channels\] screen="[^"]*1\. I am using this for local development[^"]*2\. Exit[^"]*" tries=1 killed=\d+/)
+    assert.ok(run.launchStatus.includes(` outcome=gate-unreadable:channels ${said} `), run.launchStatus)
+    assert.match(run.launchStatus, / screen="[^"]*1\. I am using this for local development[^"]*2\. Exit[^"]*" tries=1 killed=\d+/)
     const pid = Number(readFileSync(join(dir, 'sim.pid'), 'utf8'))
     assert.equal(Number(/killed=(\d+)/.exec(run.launchStatus)![1]), pid, 'the pid ended is the one spawned for this launch')
     assert.equal(pidAlive(pid), false, 'that claude is gone')
     assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '1', 'the launch is counted, so the next one settles longer')
-    assert.equal(readFileSync(join(dir, 'sim.keys'), 'utf8'), key, 'one key on the option it read, and not one byte after it')
+    const keys = join(dir, 'sim.keys')
+    assert.equal(existsSync(keys) ? readFileSync(keys, 'utf8') : '', key, 'one key on the option it read, and not one byte after it; none where no marker was read')
   }
   // The simulator would sit on its gate for 45 s: the supervisor ended it.
   assert.ok(Date.now() - started < 30_000, `ended by the supervisor (${Date.now() - started} ms)`)

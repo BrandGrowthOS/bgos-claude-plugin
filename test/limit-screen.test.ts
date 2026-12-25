@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 
 import {
   LIMIT_ENTER_MIN_INTERVAL_MS,
+  LIMIT_TO_TITLE_MAX_ROWS,
   UNSAFE_DIALOG_REASONS,
   accountAtLimitFrom,
   createReadLog,
@@ -146,6 +147,18 @@ test('anything dialog like below the footer (another choice list, another footer
   const second = ['╭──────────────────────────╮', '│ Do you trust this folder? │', '│ ❯ 1. Yes                  │', '│   2. No                   │', '│ Enter to confirm          │', '╰──────────────────────────╯']
   assert.deepEqual(pick(readLimitScreen([picker(), ...second].join('\n'))), [false, 'below_footer'])
   assert.deepEqual(pick(readLimitScreen([picker(), '  Esc to cancel'].join('\n'))), [false, 'below_footer'])
+})
+
+test('a row the Windows console did not hand over (U+FFFD alone) between the limit line and the footer is a row nobody read: no key, and the owner is told', () => {
+  const rows = picker().split('\n')
+  const footer = rows.findIndex((row) => row.includes('Enter to confirm'))
+  const withUnread = (at: number) => [...rows.slice(0, at), '\ufffd', ...rows.slice(at)].join('\n')
+  for (let at = 1; at <= footer; at++) assert.deepEqual(pick(readLimitScreen(withUnread(at))), [false, 'row_unread'], `before row ${at}`)
+  assert.ok(UNSAFE_DIALOG_REASONS.includes('row_unread'), 'the owner is told')
+  // Above the limit line it is the chat's, and under the footer a status line may hold a sign that cannot be handed over.
+  for (const at of [0, footer + 1, rows.length]) assert.equal(readLimitScreen(withUnread(at)).ok, true, `before row ${at}`)
+  // A sign in a row that was read is no such row.
+  assert.equal(readLimitScreen(picker().replace('Wait here, then', 'Wait here \ufffd then')).ok, true)
 })
 
 test('two limit dialogs on one screen are never pressed: the newest copy could hide the real one (pointer on "Add funds")', () => {
@@ -511,4 +524,18 @@ test('the picker at the foot of the pane is still refused when anything is writt
   // The pointer rule holds at the foot of the pane too: never an Enter on another choice.
   const moved = limitScreen('week-picker-far').replace('❯ 1. Stop', '  1. Stop').replace('  3. Upgrade', '❯ 3. Upgrade')
   assert.deepEqual(pick(readLimitScreen(moved)), [false, 'selection_elsewhere'])
+})
+
+test('the picker at the foot of the pane and a row the Windows console did not hand over (U+FFFD alone): no key anywhere between the limit line and the footer, and the owner is told', () => {
+  const rows = limitScreen('week-picker-far').split('\n')
+  const limit = rows.findIndex((row) => row.includes("You've hit your weekly limit"))
+  const title = rows.findIndex((row) => row.includes('What do you want to do?'))
+  const footer = rows.findIndex((row) => /enter to confirm/i.test(row))
+  assert.ok(title - limit > LIMIT_TO_TITLE_MAX_ROWS && footer > title, 'the recorded picker is far under its limit line')
+  const withUnread = (at: number) => readLimitScreen([...rows.slice(0, at), '\ufffd', ...rows.slice(at + 1)].join('\n'))
+  // Above the title nobody can say that nothing is written between the two: that row is not an empty one.
+  for (let at = limit + 1; at < title; at++) assert.deepEqual(pick(withUnread(at)), [false, 'limit_line_far'], `row ${at}`)
+  for (let at = title + 1; at < footer; at++) assert.deepEqual(pick(withUnread(at)), [false, 'row_unread'], `row ${at}`)
+  for (const reason of ['limit_line_far', 'row_unread']) assert.ok(UNSAFE_DIALOG_REASONS.includes(reason), 'the owner is told')
+  assert.equal(readLimitScreen(rows.join('\n')).ok, true, 'the same screen, every row read, is pressed')
 })

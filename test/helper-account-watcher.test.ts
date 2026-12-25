@@ -314,6 +314,100 @@ test('the watcher sees an agent whose saved address carries /api/v1, and never a
   assert.deepEqual((await watcher.snapshot()).agents.map((a: any) => a.assistantId), [11, 12])
 })
 
+/** One computer with one running agent, 11, and a saved login. `press` sets that login as the default and says
+ *  whether it was taken: it is refused while an agent that runs now cannot be noted. */
+async function defaultRig(t: any) {
+  const home = mkdtempSync(join(tmpdir(), 'account-unnoted-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const credentials = { machineId: 'machine12345', pairingId: 9, backendUrl: 'https://api.fixture.test' }
+  const own = join(home, '.bgos-agent', 'credentials-11.json'),
+    shared = join(home, '.bgos-agent', 'credentials.json'),
+    record = join(home, '.bgos-agent', '11', 'launch.json')
+  const pairing = { userId: 'user_fixture', assistantId: 11, pairingId: 19, backendUrl: `${credentials.backendUrl}/api/v1` }
+  const startedAt = Date.now() - 60_000
+  const recipe: any = buildLaunchRecipe({
+    assistantId: 11, cwd: home, argv: [], claudeConfigDir: null, startedAt: new Date(startedAt).toISOString(), node: process.execPath, pluginRoot: home,
+  } as any)
+  const write = (path: string, value: unknown) => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value))
+  }
+  const row: any = {}
+  const watcher = createAccountWatcher({ home, credentials, now: () => Date.now(), env: {}, fs: nodeFs(), pidAlive: () => false } as any, {
+    list: () => [row], probe: async () => true,
+  } as any)
+  const run = async (accountCommand: any) => {
+    const rpcId = randomUUID()
+    await watcher.run(rpcId, { op: 'helper_accounts', requestedBy: 'owner', ...credentials, watcherPairingId: 9, ownerUserId: 'user_fixture', targets: [], accountCommand })
+    return rpcId
+  }
+  await run({ action: 'add', label: 'Spare' })
+  const [{ id }] = (await watcher.snapshot()).accounts
+  const registry = join(home, '.bgos-agent', 'helper-accounts', 'registry.json')
+  const press = async (change: () => void) => {
+    // The agent as it should be, and a computer with no default and no notes, before each change.
+    Object.assign(row, {
+      assistantId: '11', stateDir: dirname(record), pluginStateDir: dirname(record), cwd: home, sessionId: null,
+      credentialsPath: own, recipe, launcherLive: true,
+    })
+    rmSync(shared, { force: true })
+    write(own, pairing)
+    write(record, recipe)
+    write(registry, { ...JSON.parse(readFileSync(registry, 'utf8')), targets: {} })
+    change()
+    const rpcId = await run({ action: 'assign', mode: 'now', accountId: id })
+    const snap = await watcher.snapshot()
+    assert.equal(snap.statusRpcId, rpcId)
+    if (snap.defaultAccountId === id) return 'taken'
+    assert.equal(snap.statusReason, 'Switch cancelled because an agent that is running on this computer cannot be checked. Restart your agents there, then try again.')
+    return 'refused'
+  }
+  const unread = (raw: unknown) => {
+    row.recipe = null
+    if (raw === undefined) rmSync(record)
+    else write(record, raw)
+  }
+  return { row, own, shared, record, pairing, recipe, startedAt, write, unread, press }
+}
+
+test('unnoted names a live agent whose pairing file or start time cannot be read', async (t) => {
+  const r = await defaultRig(t)
+  assert.equal(await r.press(() => {}), 'taken', 'control: an agent that can be read')
+  const cases: Array<[string, () => void]> = [
+    ['a torn pairing file', () => r.write(r.own, '{"userId":')],
+    ['an empty pairing file', () => r.write(r.own, '')],
+    ['a pairing file that is no record', () => r.write(r.own, 'null')],
+    ['a pairing file nothing can open', () => { rmSync(r.own); mkdirSync(r.own) }],
+    ['a torn pairing file beside a shared one, which its launcher does not read then', () => { r.write(r.own, '{'); r.write(r.shared, r.pairing) }],
+    ['a torn shared file, where it has none of its own', () => { rmSync(r.own); r.write(r.shared, '{') }],
+    ['no launch record', () => r.unread(undefined)],
+    ['a torn launch record', () => r.unread('{')],
+    ['a launch record with no start time', () => r.unread({ ...r.recipe, startedAt: null })],
+    ['a launch record of another agent', () => r.unread({ ...r.recipe, assistantId: '12' })],
+    ['a launcher nobody could check', () => { r.unread(undefined); r.row.launcherLive = undefined }],
+  ]
+  for (const [name, change] of cases) {
+    assert.equal(await r.press(change), 'refused', name)
+    rmSync(r.own, { recursive: true, force: true })
+  }
+})
+
+test('unnoted leaves out a stopped agent, another backend\'s agent, another owner\'s agent and one connected again since its start', async (t) => {
+  const r = await defaultRig(t)
+  const cases: Array<[string, () => void]> = [
+    ['stopped, no launch record', () => { r.unread(undefined); r.row.launcherLive = false }],
+    ['stopped, a torn pairing file', () => { r.write(r.own, '{'); r.row.launcherLive = false }],
+    ['another backend', () => { r.unread(undefined); r.write(r.own, { ...r.pairing, backendUrl: 'https://another.fixture.test' }) }],
+    ['another owner', () => { r.unread(undefined); r.write(r.own, { ...r.pairing, userId: 'someone_else' }) }],
+    ['connected again since its start', () => r.write(r.own, { ...r.pairing, pairedAt: new Date(r.startedAt + 1000).toISOString() })],
+    // Its launcher finds no pairing of this agent in the file it reads, so it never gives it the default.
+    ['a pairing file with no pairing number', () => { r.unread(undefined); r.write(r.own, { ...r.pairing, pairingId: undefined }) }],
+    ['an agent whose key is in its own folder', () => { r.unread(undefined); rmSync(r.own) }],
+    ['the shared file of another agent', () => { r.unread(undefined); rmSync(r.own); r.write(r.shared, { ...r.pairing, assistantId: 12 }) }],
+  ]
+  for (const [name, change] of cases) assert.equal(await r.press(change), 'taken', name)
+})
+
 test('a pressed switch waits for the session to be quiet, not for the daemon to stop polling', () => {
   const at = Date.now()
   const state = { turnInFlight: false, turnSignal: 'hooks', pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, threadWork: 0 }
@@ -1249,6 +1343,11 @@ for (const mode of ['auto', 'limit']) for (const when of ['standing', 'new press
 
     atSecond(r, 120)
     await computer(r.b)
+    // A Helper from before agents kept their login changed this default: it wrote no note.
+    const older = readAccountRegistry(r.home)
+    delete older.targets[11].choice
+    delete older.targets[11].kept
+    r.write(join(dirname(r.profileA), 'registry.json'), JSON.stringify(older))
     assert.equal(r.target().choice, undefined)
     preferProfile(r)
     resumePin(r, r.pin)

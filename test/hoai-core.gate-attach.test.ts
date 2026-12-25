@@ -510,7 +510,8 @@ test('the helper appends without refusing readers (append-only, sharing ReadWrit
 test('the helper exits 0 only when attached AND accepted are both on record', () => {
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
   assert.match(src, /\$attachedNoted = Note "attached"/)
-  assert.match(src, /if \(\$attachedNoted -and \(Note "accepted"\)\) \{ exit 0 \}/)
+  // Then it watches for the question about an old chat, which has no exit of its own (test/win32-old-chat-question.test.ts).
+  assert.match(src, /if \(\$attachedNoted -and \(Note "accepted"\)\) \{ AnswerOldChat; exit 0 \}/)
   assert.equal(src.match(/\bexit 0\b/g)?.length, 1, 'no other way to exit 0')
 })
 

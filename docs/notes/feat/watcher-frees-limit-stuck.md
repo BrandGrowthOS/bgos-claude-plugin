@@ -117,11 +117,14 @@ Usage is "back" only by one of two proofs, never a guess:
   again (or, when Claude gave no reset with the refusal, that it cannot tell when); never asked to resend.
 
 Then, and only then, the screen is read; it must show ALL of: the NEWEST `You've hit your ... limit` line, the
-`What do you want to do?` title at most 6 rows under it, the `Stop and wait for limit to reset` option carrying
-the ONLY pointer in the dialog, then the `Enter to confirm` footer, and nothing dialog like after the footer (no
-choice row, no title, no `Enter to` / `Esc to` hint; the composer and the status line pass). So a full quote of
+`What do you want to do?` title at most 6 rows under it (or further down, at the foot of a short chat, with only
+empty rows between), the `Stop and wait for limit to reset` option carrying the ONLY pointer in the dialog, then
+the `Enter to confirm` footer, and nothing dialog like after the footer (no choice row, no title, no `Enter to` /
+`Esc to` hint; the composer and the status line pass). So a full quote of
 the dialog in an agent's reply, footer and all, is not the picker. And one dialog only: a second title or footer
 anywhere on the screen refuses it (`two_dialogs`), since a newer copy could hide the real picker and its pointer.
+And every row between the limit line and the footer was read: a Windows console may hand over nothing for a row
+that holds a rare sign (the reader gives U+FFFD for it), and what nobody read is never pressed on (`row_unread`).
 Anything else is "unclear": no key, the owner is told.
 
 At most one Enter per hour per agent, spent on disk BEFORE the key in two records, each written whole (a temp
