@@ -4,7 +4,7 @@
     "policy.js": {
       "source": "BGOS: frontend/electron-app/agent-browser/policy.js",
       "sha256": "36845120cea901b32515df579e61011a0e92274443c52c234eb29dbe2772b606",
-      "aheadOfSource": "Plugin 0.86.2 reads activating keys in every chord position. The BGOS policy must take that key rule, never this whole file. Plugin 0.92.86 takes the English order, booking and PayPal words of the BGOS money line by text. This is not a re-vendor: BGOS main has more rules (Arabic money words, amounts, the pay guard, and a payment that asks on a trusted site too) that this copy does not have."
+      "aheadOfSource": "Plugin 0.86.2 reads activating keys in every chord position. The BGOS policy must take that key rule, never this whole file. Plugin 0.92.87 takes the English order, booking and PayPal words of the BGOS money line by text. This is not a re-vendor: BGOS main has more rules (Arabic money words, amounts, the pay guard, and a payment that asks on a trusted site too) that this copy does not have."
     },
     "settings.js": {
       "source": "BGOS: frontend/electron-app/agent-browser/settings.js",
