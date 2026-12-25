@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.88
+
+On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". The browser now checks the whole button label and asks you before pressing it. Your choice to trust a site still works as before.
+
 ## 0.92.87
 
 An agent's own browser now asks you before it presses "Place your order", "Confirm order", "Book now", "Complete booking", "Confirm booking" or a PayPal button on a site you only answered Always allow. It knew "Place order", but not these, so it pressed them without a question. HOAI's desktop browser already asked.
