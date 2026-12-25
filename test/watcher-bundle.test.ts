@@ -98,6 +98,9 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/watcher-limit.mjs',
     'lib/limit-keys.mjs',
     'lib/limit-screen.mjs',
+    // restartlimit1: the pass's second login proof, and the restart shared with the owner's Restart.
+    'lib/limit-wake-record.mjs',
+    'lib/agent-relaunch.mjs',
     'bin/win32-limit-screen.ps1',
     // The account watch: a running agent on Claude Code's "This session belongs to another account".
     'lib/watcher-account.mjs',

@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## Unreleased
+
+An agent stopped on the Claude usage limit now comes back by itself once the Claude login on its computer changes, also when its limit screen cannot be answered. The Helper used to press one Enter on that screen, and where it could not read the choices it pressed nothing and asked you to restart the agent. It now restarts the agent on the new login itself. Several agents stopped at once are each taken in turn. Each limit gets one restart, and up to two more, at least half an hour apart, only if the agent did not come back. A restart that failed is tried again under the same rule, also when Claude refused the agent once more meanwhile, and you are asked to tap Restart once for that stop, not at every refusal. If the agent then worked again and is stopped once more, that is a new stop, and you are told of it too. One case is not tried again: where the Helper did press Enter, Claude answered with the same limit, and the restart after that failed, the Helper waits for the limit to reset. A login you change days later counts again at the next limit. A restart ends background jobs that agent was running.
+
+The limit screen is read in a tall window too. In a short chat Claude Code draws it far below the line that names the limit, and HOAI refused it there. The weekly limit shows this screen with Claude Code's default settings, which the note for 0.92.63 got wrong: only the five hour limit waits by itself.
+
+Restart in the app now waits longer for the agent's answer before it says the agent did not come back. An agent that is still catching up, or that stopped on the limit again, is reported as that, with the time the limit resets, and not as "Still down".
+
+An agent restarted during a usage limit also gets its card to carry on, which was lost with the old session.
+
 ## 0.92.85
 
 Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.
