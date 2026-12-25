@@ -703,8 +703,15 @@ const treesKept = new Map<string, ts.SourceFile>()
 const nodesKept = new WeakMap<ts.SourceFile, ts.Node[]>()
 /** Each tree's const names, listed on the first lookup and kept with the tree (see constInitsOf). */
 const constInitsKept = new WeakMap<ts.SourceFile, Map<string, ts.Expression>>()
-/** How many times the module guard walked a whole tree; the speed case holds it down. */
-let treeWalks = 0
+/** The trees whose root counts its reads already (see countRootReads). */
+const rootsCounted = new WeakSet<ts.SourceFile>()
+/**
+ * What the speed case counts, at the root of every tree the guard parses (see
+ * countRootReads), so no walk has to count itself: `walks` is every time a
+ * root's children were asked for, `passes` every time a root's kind was read,
+ * which a pass over a tree or over its kept node list does at least once.
+ */
+const rootReads = { walks: 0, passes: 0 }
 
 /** Whether the source walk reads a file at this path from the root: a source file outside test/ and node_modules. */
 function walkReads(rel: string): boolean {
@@ -945,6 +952,7 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
         kept?.text === text
           ? kept
           : ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      countRootReads(sf)
       if (!kept) treesKept.set(rel, sf)
       parsed.set(rel, sf)
     }
@@ -1156,6 +1164,23 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
 }
 
 /**
+ * Makes a parsed tree count the reads of its own root into rootReads. A walk
+ * from the root has to ask it for its children, by ts.forEachChild (which reads
+ * `statements`) or by getChildren, whoever wrote the walk and wherever it is.
+ * Not seen: a walk that starts below the root, or a tree not handed out by parse.
+ */
+function countRootReads(sf: ts.SourceFile): void {
+  if (rootsCounted.has(sf)) return
+  rootsCounted.add(sf)
+  const { kind, statements, getChildren } = sf
+  Object.defineProperties(sf, {
+    kind: { get: () => (rootReads.passes++, kind) },
+    statements: { get: () => (rootReads.walks++, statements) },
+    getChildren: { value: (from?: ts.SourceFile) => (rootReads.walks++, getChildren.call(sf, from)) },
+  })
+}
+
+/**
  * Every node of one file in source order, a parent before its children. The
  * guard's rules read this list, so each rule still sees every node of every
  * file for every mutant, and only a tree not seen before is walked.
@@ -1163,7 +1188,6 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
 function nodesOf(sf: ts.SourceFile): ts.Node[] {
   const kept = nodesKept.get(sf)
   if (kept) return kept
-  treeWalks++
   const nodes: ts.Node[] = []
   const visit = (n: ts.Node): void => {
     nodes.push(n)
@@ -1517,16 +1541,30 @@ test('(j) a const name folds to its first const declaration in the file, and a l
   assert.equal(named("{ let foldedStem = 'other' }\n{ const foldedStem = 'held' }\n"), true, 'a let before it is passed over')
 })
 
-test('speed: a judged mutant walks only the tree of the file it changes, never an unchanged one again', () => {
-  // One walk of a whole file per const name looked up was about 6800 walks and
+test('speed: a judged mutant walks only the tree it changes, once, and more code in it costs no more passes', () => {
+  // Walking a whole file for each const name looked up was about 6800 walks and
   // 5 s for each judged mutant, and this file passed the 270 s idle limit of a
-  // Windows runner. A count, not a clock, so a slow machine cannot fail it.
+  // Windows runner. The roots of the trees count (see countRootReads), so a walk
+  // is seen wherever it is written, not only in nodesOf. Counts, not a clock, so
+  // a slow machine cannot fail it.
   const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
-  const judge = (server: string): string[] => heldStoreModuleProblems({ ...walkedSources({}), 'server.ts': server })
-  assert.deepEqual(judge(src), [])
-  const before = treeWalks
-  assert.deepEqual(judge(src + 'void 0\n'), [])
-  assert.equal(treeWalks - before, 1, 'only the changed server.ts is walked')
+  const cost = (added: string): { walks: number; passes: number } => {
+    const before = { ...rootReads }
+    const server = `${src}\n{\n${added}}\n`
+    assert.deepEqual(heldStoreModuleProblems({ ...walkedSources({}), 'server.ts': server }), [])
+    return { walks: rootReads.walks - before.walks, passes: rootReads.passes - before.passes }
+  }
+  cost('') // The first call may parse and walk every file; the calls after it may not.
+  const small = cost('void 0\n')
+  assert.equal(small.walks, 1, 'only the changed server.ts is walked, and once')
+  // 200 more consts, each looked up by name in a sum, a template, a join and a key.
+  let more = ''
+  for (let i = 0; i < 200; i++) {
+    const n = `speedName${i}`
+    more += `const ${n} = 'speed${i}'\nvoid [${n} + '-a']\nvoid \`\${${n}}-b\`\nvoid [${n}, 'c'].join('-')\nvoid ({} as any)[${n}]\n`
+  }
+  // A lookup that goes through a tree again, or through its kept node list, adds a pass for each name.
+  assert.deepEqual(cost(more), small, 'looking up more names takes no more walks and no more passes')
 })
 
 test('stuckfix11 (b): a lib file that reaches the store by a # specifier is refused itself, not only through package.json', () => {
