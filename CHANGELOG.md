@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.86
+
+An agent's own browser now asks you before it presses "Place your order", "Confirm order", "Book now", "Complete booking", "Confirm booking" or a PayPal button on a site you only answered Always allow. It knew "Place order", but not these, so it pressed them without a question. HOAI's desktop browser already asked.
+
+A site you trust still pays with no question in this browser, as before. Words that buy nothing, such as "Order history", "Booking details", "Sort order" and "Reorder columns", still do not ask.
+
 ## 0.92.85
 
 Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.
