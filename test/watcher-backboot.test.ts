@@ -942,6 +942,19 @@ test('a check up the Helper starts alone goes on from the three that the Helper 
   assert.equal(pc.restarts.length, 4, String(pc.record().reason))
 })
 
+test('and it ends no session somebody types in for that: right after this update too, the three counted before it are used up', async () => {
+  const { pc } = await pastTheThree()
+  const { deafRestarts, ...older } = pc.record()
+  assert.equal(deafRestarts, 3)
+  pc.setRecord(older)
+  for (let minute = 0; minute < 65; minute++) {
+    pc.type()
+    pc.advance(MIN)
+  }
+  await pc.aloneFix(true)
+  assert.equal(pc.restarts.length, 3, String(pc.record().reason))
+})
+
 for (const by of ['this Helper', 'the Helper before this update'] as const) test(`an update that lands on a deaf agent past the three restarts it once, and starts no new three: they were counted by ${by}`, async () => {
   const { pc, typed } = await pastTheThree({ folders: true })
   if (by !== 'this Helper') {

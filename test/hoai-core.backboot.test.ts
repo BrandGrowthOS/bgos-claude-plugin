@@ -113,6 +113,9 @@ class ModelClaude extends EventEmitter {
   }
 }
 
+/** How far the number of what claude runs under is from claude's own. */
+const OVER = 10_000
+
 interface AgentOpts {
   id?: string
   /** How long the plugin takes to answer, by the time it is started. */
@@ -122,11 +125,13 @@ interface AgentOpts {
   /** From claude's start to its first look at the plugin. */
   dialAfter?: number
   route?: 'task' | 'service' | 'terminal'
+  /** What hoai starts in claude's place, with a number of its own: claude runs under it. */
+  under?: 'expect' | 'cmd.exe'
   env?: Record<string, string>
   more?: Record<string, unknown>
 }
 
-function agent(pc: ReturnType<typeof computer>, { id = '888', plugin = () => 2 * SEC, sweepFor = 0, dialAfter = 5 * SEC, route = pc.platform === 'win32' ? 'task' : 'service', env = {}, more = {} }: AgentOpts = {}) {
+function agent(pc: ReturnType<typeof computer>, { id = '888', plugin = () => 2 * SEC, sweepFor = 0, dialAfter = 5 * SEC, route = pc.platform === 'win32' ? 'task' : 'service', under, env = {}, more = {} }: AgentOpts = {}) {
   const cwd = pc.at('agents', id)
   const stateDir = pc.at('.bgos-agent', id)
   const beaconPath = pc.at('.bgos-plugin-state', id, 'channel-beacon.json')
@@ -164,7 +169,11 @@ function agent(pc: ReturnType<typeof computer>, { id = '888', plugin = () => 2 *
         beat()
       }, Math.min(takes, limit))
     }, dialAfter)
-    return Object.assign(claude, { kill: () => { claude.end(pc.clock.now); return true } })
+    const kill = () => { claude.end(pc.clock.now); return true }
+    if (!under) return Object.assign(claude, { kill })
+    const over = Object.assign(new EventEmitter(), { pid: claude.pid + OVER, spawnfile: under, kill })
+    claude.on('exit', (code, signal) => over.emit('exit', code, signal))
+    return over
   }
   const supervised = route === 'terminal' ? {} : { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: id }
   const done = superviseClaude(ARGS, {
@@ -566,6 +575,127 @@ for (const [what, names] of [['Claude Code says which session it runs', true], [
     await pc.end()
   })
 }
+
+/**
+ * `/cd`, and `/resume` of a chat another worktree has, as a real Claude Code does them (measured: 2.1.358, `/cd` also with
+ * 2.1.353): the chat goes on in the other folder's store, and `sessions/<pid>.json` names that folder and that chat.
+ * `/cd` takes the file along, with its id. Beside it another agent of the computer works all the time, started later.
+ */
+const ELSEWHERE = [
+  ['/cd', '00000888-8888-4888-8888-888888888888'],
+  ['/clear and then /cd', 'aaaaaaaa-0000-4000-8000-000000000001'],
+  ['/resume of a chat another worktree has', 'cccccccc-0000-4000-8000-000000000001'],
+] as const
+const RUNS = [
+  ['its service on a Mac, which runs claude under expect', 'darwin', 'service', 'expect'],
+  ['a task that starts claude itself', 'darwin', 'task', undefined],
+  ['its Windows task', 'win32', 'task', undefined],
+  ['its Windows task, with a claude installed by npm, which runs under cmd.exe', 'win32', 'task', 'cmd.exe'],
+] as const
+
+function movedChat([platform, route, under]: readonly [Platform, 'task' | 'service', 'expect' | 'cmd.exe' | undefined], more: Record<string, unknown> = {}) {
+  const pc = computer(platform)
+  const own = pc.at('agents', '888')
+  const other = pc.at('worktrees', '888-two')
+  const written = new Map<string, number>()
+  const a = agent(pc, { plugin: () => 10 * HOUR, route, under, more: {
+    mtimeMs: (p: string) => written.get(p) ?? null,
+    listDir: (dir: string) => [...new Set([...pc.files.keys(), ...written.keys()].filter((p) => p.startsWith(dir + pc.sep)).map((p) => p.slice(dir.length + 1).split(pc.sep)[0]!))],
+    // The process table: read on a Mac, never on Windows, where that takes a PowerShell. There hoai knows the claude under the shim from its start.
+    holderChildren: (pid: number) => (platform === 'win32' ? assert.fail('no process list on Windows') : a.claudes.filter((c) => c.endedAt === null && c.pid + OVER === pid).map((c) => ({ pid: c.pid, zombie: false, name: 'claude', startedAtMs: null }))),
+    shimClaude: async (pid: number) => pid - OVER,
+    watchAccountScreen: () => ({ done: new Promise(() => {}), stop: () => {} }),
+    ...more,
+  } })
+  // An old copy of that chat lies in the agent's own folder: the folder Claude Code names is the one it is written in.
+  written.set(core.sessionTranscriptPath(pc.home, own, 'cccccccc-0000-4000-8000-000000000001'), T0 - HOUR)
+  const at = (pid: number) => pc.at('.claude', 'sessions', `${pid}.json`)
+  /** One minute: which chat the agent's claude is in, and whether somebody types in it. The other agent always works. */
+  const minute = async (session: string, typing: boolean) => {
+    const claude = a.claudes.at(-1)!
+    for (const old of a.claudes) pc.files.delete(at(old.pid))
+    pc.files.set(at(claude.pid), JSON.stringify({ pid: claude.pid, sessionId: session, cwd: other, startedAt: claude.startedAt + 485 }))
+    // Left by an earlier claude, under the number that what hoai started has now.
+    if (under) pc.files.set(at(claude.pid + OVER), JSON.stringify({ pid: claude.pid + OVER, sessionId: 'eeeeeeee-0000-4000-8000-000000000001', cwd: own, startedAt: T0 - HOUR }))
+    pc.files.set(at(77), JSON.stringify({ pid: 77, sessionId: 'dddddddd-0000-4000-8000-000000000001', cwd: pc.at('agents', '999'), startedAt: claude.startedAt + 200 }))
+    written.set(core.sessionTranscriptPath(pc.home, pc.at('agents', '999'), 'dddddddd-0000-4000-8000-000000000001'), pc.clock.now)
+    const chat = core.sessionTranscriptPath(pc.home, other, session)
+    if (typing || !written.has(chat)) written.set(chat, pc.clock.now)
+    await pc.run(MIN)
+  }
+  /** After /cd and a relaunch: the agent is back in its folder with an empty chat, and its owner works on in the old one, in a terminal over there. */
+  const elsewhereMinute = async () => {
+    const claude = a.claudes.at(-1)!
+    const session = '00000888-8888-4888-8888-888888888888'
+    for (const old of a.claudes) pc.files.delete(at(old.pid))
+    pc.files.set(at(claude.pid), JSON.stringify({ pid: claude.pid, sessionId: session, cwd: own, startedAt: claude.startedAt + 485 }))
+    pc.files.set(at(78), JSON.stringify({ pid: 78, sessionId: session, cwd: other, startedAt: T0 - MIN }))
+    written.set(core.sessionTranscriptPath(pc.home, other, session), pc.clock.now)
+    await pc.run(MIN)
+  }
+  return { pc, a, minute, elsewhereMinute, startedAt: () => a.claudes.map((c) => (c.startedAt - T0) / MIN) }
+}
+
+for (const [who, ...run] of RUNS) for (const [what, session] of ELSEWHERE) {
+  test(`somebody types on in a deaf session after ${what}: it is not cut off past the third relaunch, and is started again once it is quiet: ${who}`, async () => {
+    const { pc, minute, startedAt } = movedChat(run)
+    await pc.settle()
+    for (let i = 0; i < 6 * 60; i++) await minute(session, true)
+    const lastWord = pc.clock.now - MIN
+    assert.deepEqual(startedAt(), [0, 3, 16, 39], 'the old code ended it at 82, 145, 208, 271 and 334 min too')
+    for (let i = 0; i < 40; i++) await minute(session, false)
+    assert.equal(startedAt()[4]! * MIN + T0 - lastWord, 30 * MIN, 'once it has been quiet for 30 minutes')
+    await pc.end()
+  })
+}
+
+test('the claude under the Windows shim could not be found when it started: the agent\'s own chat is still followed through /cd, and no process list is read for it', async () => {
+  // Also with a second claude its owner opened in the agent's folder, and left: the first there since the start, so it is taken for the agent's.
+  for (const second of [false, true]) {
+    const { pc, a, minute, startedAt } = movedChat(['win32', 'task', 'cmd.exe'], { shimClaude: async () => null })
+    await pc.settle()
+    for (let i = 0; i < 4 * 60; i++) {
+      if (second) pc.files.set(pc.at('.claude', 'sessions', '79.json'), JSON.stringify({ pid: 79, sessionId: 'ffffffff-0000-4000-8000-000000000001', cwd: pc.at('agents', '888'), startedAt: a.claudes.at(-1)!.startedAt + MIN }))
+      await minute('00000888-8888-4888-8888-888888888888', true)
+    }
+    assert.deepEqual(startedAt(), [0, 3, 16, 39], String(second))
+    await pc.end()
+  }
+})
+
+for (const [who, ...run] of RUNS) test(`a deaf session left in another folder, with nobody typing in it: started again about hourly, however busy another agent of the computer is: ${who}`, async () => {
+  const { pc, minute, startedAt } = movedChat(run)
+  await pc.settle()
+  for (let i = 0; i < 6 * 60; i++) await minute('00000888-8888-4888-8888-888888888888', false)
+  assert.deepEqual(startedAt(), [0, 3, 16, 39, 82, 145, 208, 271, 334])
+  await pc.end()
+})
+
+for (const [who, ...run] of RUNS) {
+  test(`somebody works on, in a terminal of their own, in the chat /cd took along: the deaf agent, back in its folder, is still started again about hourly: ${who}`, async () => {
+    const { pc, elsewhereMinute, startedAt } = movedChat(run)
+    await pc.settle()
+    for (let i = 0; i < 6 * 60; i++) await elsewhereMinute()
+    assert.deepEqual(startedAt(), [0, 3, 16, 39, 82, 145, 208, 271, 334])
+    await pc.end()
+  })
+}
+
+test('a process list that cannot be read once claude was found is no sign that nobody types', async () => {
+  const lists: number[] = []
+  const { pc, a, minute, startedAt } = movedChat(['darwin', 'service', 'expect'], {
+    holderChildren: (pid: number) => {
+      const claude = a.claudes.at(-1)!
+      lists.push(claude.startedAt)
+      return pc.clock.now - claude.startedAt < 10 * MIN ? [{ pid: pid - OVER, zombie: false, name: 'claude', startedAtMs: null }] : null
+    },
+  })
+  await pc.settle()
+  for (let i = 0; i < 4 * 60; i++) await minute('cccccccc-0000-4000-8000-000000000001', true)
+  assert.deepEqual(startedAt(), [0, 3, 16, 39])
+  assert.equal(lists.filter((at) => at === a.claudes.at(-1)!.startedAt).length, 1, 'and it is read once for each start')
+  await pc.end()
+})
 
 test('a scheduled claude -p in the agent\'s folder is nobody typing: the deaf session beside it is still started again', async () => {
   const pc = computer('darwin')

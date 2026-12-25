@@ -481,9 +481,11 @@ its sweep's and those of a check up nobody pressed counted together. After those
 neither ends by itself a session for being deaf that was written to during the last
 30 minutes: they wait until it has been quiet that long (the watcher 10 minutes,
 where the agent's daemon still reports its turns). A Fix the owner presses is not
-held by the watcher's three and does not use them up. Both follow the session through `/clear` and `/resume` by Claude Code's own
-`sessions/<pid>.json`, and by the folder's newest transcript where a Claude Code
-writes none. hoai also stops while plugin files the channel needs are
+held by the watcher's three and does not use them up. Both follow the session through `/clear`, `/cd` and `/resume`,
+in whatever folder its chat goes on, by Claude Code's own `sessions/<pid>.json`. Where a Claude Code writes none, the
+agent folder's transcripts count. Where hoai cannot tell which claude is its own (an npm install on Windows whose
+claude it did not find), it goes by the first one to start in the agent's folder. In both cases hoai also reads the
+pinned chat wherever `/cd` took it. hoai also stops while plugin files the channel needs are
 missing from the installed plugin (launch-status `held=plugin-files-missing`),
 until they are back, in the same folder or a newer version's; `next` is then its
 next look, and the watcher adds no restarts of its own (`plugin_files_missing`).

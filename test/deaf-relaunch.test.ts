@@ -4,6 +4,8 @@
  *
  * Run: npx tsx --test test/deaf-relaunch.test.ts
  */
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,9 +13,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { fileMtimeMs, sessionTranscriptPath } from '../bin/hoai-core.mjs'
-import { sessionActivityMs } from '../lib/claude-preseed.mjs'
-import { CONNECT_LIMIT_MS, DEAF_RETRY_WAITS_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, MAX_FREE_RELAUNCHES, QUIET_MS, UNGUARDED_TRIES, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
+import { namedSession, sessionActivityMs } from '../lib/claude-preseed.mjs'
+import { CONNECT_LIMIT_MS, DEAF_RETRY_WAITS_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, MAX_FREE_RELAUNCHES, QUIET_MS, UNGUARDED_TRIES, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, launchedClaudePids, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
 import { CHANNEL_CORE_FILES } from '../lib/keepalive-plan.mjs'
+import { readChildProcesses } from '../lib/launcher-liveness.mjs'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -141,8 +144,8 @@ const OTHER = '61ce5d13-e31b-4de3-8272-ad02e3390bf9'
 const sessionBody = (over: Record<string, unknown> = {}) => JSON.stringify({ pid: 88534, sessionId: PIN, cwd: '/Users/owner/agents/1', startedAt: T0 + 485, procStart: '4635115', version: '2.1.355', peerProtocol: 1, kind: 'interactive', entrypoint: 'cli', name: 'x', ...over })
 const activity = (files: Record<string, string>, mtimes: Record<string, number>, over: Record<string, unknown> = {}) => {
   return sessionActivityMs({
-    cwd: '/Users/owner/agents/1', pinnedId: PIN, startedAt: T0, sessionsDir: '/c/sessions', transcriptsDir: '/c/t', transcriptPath: (id: string) => `/c/t/${id}.jsonl`,
-    listDir: (dir: string) => [...Object.keys(files), ...Object.keys(mtimes)].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)),
+    cwd: '/Users/owner/agents/1', pinnedId: PIN, startedAt: T0, sessionsDir: '/c/sessions', transcriptsDir: '/c/t', projectsDir: '/c', transcriptPath: (id: string) => `/c/t/${id}.jsonl`,
+    listDir: (dir: string) => [...new Set([...Object.keys(files), ...Object.keys(mtimes)].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1).split('/')[0]!))],
     readFile: (p: string) => files[p] ?? null,
     mtimeMs: (p: string) => mtimes[p] ?? null,
     ...over,
@@ -218,7 +221,7 @@ test('the same on the real disk, with the launcher\'s own paths', () => {
     }
     const look = () =>
       sessionActivityMs({
-        cwd, pinnedId: PIN, startedAt: T0, sessionsDir, transcriptsDir, transcriptPath: at, mtimeMs: fileMtimeMs,
+        cwd, pinnedId: PIN, startedAt: T0, sessionsDir, transcriptsDir, projectsDir: join(transcriptsDir, '..'), transcriptPath: at, mtimeMs: fileMtimeMs,
         listDir: (p: string) => readdirSync(p),
         readFile: (p: string) => readFileSync(p, 'utf8'),
       })
@@ -227,6 +230,77 @@ test('the same on the real disk, with the launcher\'s own paths', () => {
     assert.deepEqual(look(), [T0 + MIN, T0 + 9 * MIN])
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a chat that is not under its own folder is looked for under the others: /cd takes the file along, and nobody may know which claude is the agent\'s', () => {
+  const moved = { [`/c/two/${PIN}.jsonl`]: T0 + 9 * MIN, [`/c/three/${PIN}.jsonl`]: T0 + 2 * MIN, [`/c/three/${OTHER}.jsonl`]: T0 + 20 * MIN }
+  assert.deepEqual(activity({}, moved), [T0 + 9 * MIN], 'the newest where more than one folder has it; no other chat')
+  assert.deepEqual(activity({}, { ...moved, [`/c/t/${PIN}.jsonl`]: T0 + MIN }), [T0 + MIN], 'only one that is not under its own folder')
+  const named = { '/c/sessions/88534.json': sessionBody({ sessionId: OTHER, cwd: '/Users/owner/elsewhere' }) }
+  assert.deepEqual(activity(named, moved, { pids: [88_534] }), [T0 + 9 * MIN, T0 + 20 * MIN], 'and the chat its claude is in')
+  assert.deepEqual(activity(named, moved, { pids: [88_534], listDir: () => { throw new Error('EPERM') } }), [], 'folders that cannot be read say nothing')
+})
+
+test('a copy of the chat that another claude is in is that one\'s, not the agent\'s: its owner goes on over there with the chat /cd took along', () => {
+  const mine = { '/c/sessions/88534.json': sessionBody({ sessionId: PIN }) }
+  const theirs = { '/c/sessions/777.json': sessionBody({ pid: 777, sessionId: PIN, cwd: '/Users/owner/two', startedAt: T0 - MIN }) }
+  const there = { [`/c/two/${PIN}.jsonl`]: T0 + 20 * MIN, [`/c/two/${OTHER}.jsonl`]: T0 + 21 * MIN }
+  const look = (files: Record<string, string>, pids: number[] | null) =>
+    activity(files, there, { pids, transcriptPath: (id: string, folder: string) => `/c/${folder === '/Users/owner/two' ? 'two' : 't'}/${id}.jsonl` })
+  assert.deepEqual(look(mine, [88_534]), [T0 + 20 * MIN], 'nobody else names it: it may be the agent\'s')
+  assert.deepEqual(look({ ...mine, ...theirs }, [88_534]), [], 'another claude does')
+  assert.deepEqual(look({ ...mine, ...theirs }, null), [T0 + 20 * MIN], 'told only by its folder, the agent\'s may be somebody\'s second one there, and its own the other: it counts')
+  assert.deepEqual(look(theirs, [88_534]), [T0 + 20 * MIN], 'the agent\'s is named nowhere at this look: it counts')
+  const moved = { '/c/sessions/88534.json': sessionBody({ sessionId: PIN, cwd: '/Users/owner/two' }) }
+  assert.deepEqual(look({ ...moved, ...theirs }, [88_534]), [T0 + 20 * MIN], 'both are in it over there')
+  // Only the agent's own chat is left behind so. One it took up with /resume counts wherever it is, also beside a file a killed claude left.
+  const took = { '/c/sessions/88534.json': sessionBody({ sessionId: OTHER }), '/c/sessions/777.json': sessionBody({ pid: 777, sessionId: OTHER, cwd: '/Users/owner/two', startedAt: T0 - MIN }) }
+  assert.deepEqual(look(took, [88_534]), [T0 + 20 * MIN, T0 + 21 * MIN])
+})
+
+/** A process tree by its parents, and the numbers Claude Code names a chat for. */
+const under = (tree: Record<number, number[] | null>, named: number[], pid: number | null = 100) =>
+  launchedClaudePids({ pid, childrenOf: (one: number) => (one in tree ? tree[one]?.map((child) => ({ pid: child })) ?? null : []), isNamed: (one: number) => named.includes(one) })
+
+test('the claude of a launch is what hoai started or, under expect or a wrapper, the nearest one down that Claude Code names a chat for', () => {
+  assert.deepEqual(under({}, [100]), [100], 'claude itself')
+  assert.deepEqual(under({ 100: [200] }, [200]), [200], 'under expect')
+  assert.deepEqual(under({ 100: [200], 200: [300] }, [300]), [300], 'under a wrapper, under expect')
+  assert.deepEqual(under({ 100: [200], 200: [300] }, [200, 300]), [200], 'a claude the agent started is not its own')
+  assert.deepEqual(under({ 100: [200], 200: [300], 300: [400] }, [400]), null, 'nor is one further down')
+  assert.equal(under({ 100: [200] }, []), null, 'an older Claude Code names none')
+  assert.equal(under({ 100: null }, [200]), null, 'children nobody can read')
+  assert.equal(under({}, [100], null), null, 'nothing was started')
+})
+
+test('the same with real processes: the claude under the process hoai started is found by its own number, and not the one it started itself', async (t) => {
+  if (process.platform === 'win32') return t.skip('a child list takes a PowerShell on Windows: the launcher reads none there')
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-under-'))
+  // Every one starts the next and stays; the second is claude, the third a claude the agent runs. Each claude says who it is.
+  writeFileSync(join(dir, 'one.mjs'), `
+    import { spawn } from 'node:child_process'
+    import { writeFileSync } from 'node:fs'
+    const deep = Number(process.argv[2])
+    if (deep > 0) writeFileSync(${JSON.stringify(dir)} + '/' + process.pid + '.json', JSON.stringify({ pid: process.pid, sessionId: '${PIN}', cwd: '/w/' + deep, startedAt: Date.now() }))
+    if (deep < 2) spawn(process.execPath, [process.argv[1], String(deep + 1)], { stdio: ['pipe', 'inherit', 'inherit'] })
+    else console.log('up')
+    process.stdin.on('end', () => process.exit(0)).resume()
+  `)
+  const startedAt = Date.now()
+  const top = spawn(process.execPath, [join(dir, 'one.mjs'), '0'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  try {
+    await once(top.stdout!, 'data')
+    const read = (pid: number) => namedSession({ pid, startedAt, sessionsDir: dir, readFile: (p: string) => { try { return readFileSync(p, 'utf8') } catch { return null } } })
+    const pids = launchedClaudePids({ pid: top.pid, childrenOf: (pid: number) => readChildProcesses({ pid }), isNamed: (pid: number) => read(pid) !== null })
+    assert.equal(pids?.length, 1)
+    assert.notEqual(pids![0], top.pid)
+    assert.equal(read(pids![0]!)!.cwd, '/w/1')
+  } finally {
+    const ended = once(top, 'exit')
+    top.stdin!.end()
+    await ended
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 

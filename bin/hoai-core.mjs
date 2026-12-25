@@ -131,12 +131,13 @@ import {
   preseedClaudeTrust,
   readConnectFailure,
   retireCloneHooks,
+  namedSession,
   sessionActivityMs,
 } from '../lib/claude-preseed.mjs'
 import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
 import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount, win32ShimClaude } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
-import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
+import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, launchedClaudePids, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
 import { parseInstalledPluginRecord, parsePairingLock } from '../lib/keepalive-plan.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
@@ -3932,6 +3933,8 @@ export async function superviseClaude(args, opts = {}) {
       let upSince = null
       /** @type {{ done: Promise<any>, stop: () => void } | null} */
       let accountWatch = null
+      /** This launch's own claude, kept once it is found: a process list that fails later must not read as nobody typing. */
+      let claudePids = null
       // Keys for this launch's claude only: none once it ended, or once hoai was asked to start it again.
       const current = (child) => live && !restartRequested && childRef === child && child.exitCode == null && child.signalCode == null
       const watchAccount = (child, claudePid) => {
@@ -3991,7 +3994,10 @@ export async function superviseClaude(args, opts = {}) {
         shimClaude(child.pid, () => current(child)).then(
           (pid) => {
             if (!current(child)) return
-            if (Number.isInteger(pid) && pid > 0) return watchAccount(child, pid)
+            if (Number.isInteger(pid) && pid > 0) {
+              claudePids = [pid]
+              return watchAccount(child, pid)
+            }
             print("[hoai] could not watch this console for Claude Code's account question (no_claude)")
           },
           () => {},
@@ -4076,13 +4082,23 @@ export async function superviseClaude(args, opts = {}) {
           const budget = decideMarkerRelaunch(healthRelaunchesAt, now(), MAX_HEALTH_RELAUNCHES_PER_WINDOW)
           // Past its first relaunches somebody may be typing in this session by hand: when it was last written to.
           const claudeDir = claudeConfigDir({ env, home })
+          const sessionsDir = joinDir(claudeDir, 'sessions')
+          const projectsDir = joinDir(claudeDir, 'projects')
+          claudePids ??= launchedClaudePids({
+            pid: childRef?.pid,
+            // On Windows that takes a PowerShell: there the one under the npm shim is known from its start.
+            childrenOf: platform === 'win32' ? () => null : holderChildren,
+            isNamed: (pid) => namedSession({ pid, startedAt, sessionsDir, readFile }) !== null,
+          })
           const activityMs = sessionActivityMs({
             cwd,
             pinnedId,
             startedAt,
-            sessionsDir: joinDir(claudeDir, 'sessions'),
-            transcriptsDir: joinDir(joinDir(claudeDir, 'projects'), mungeSessionCwd(cwd)),
-            transcriptPath: (sessionId) => sessionTranscriptPath(home, cwd, sessionId, env.CLAUDE_CONFIG_DIR),
+            pids: claudePids,
+            sessionsDir,
+            transcriptsDir: joinDir(projectsDir, mungeSessionCwd(cwd)),
+            projectsDir,
+            transcriptPath: (sessionId, folder) => sessionTranscriptPath(home, folder, sessionId, env.CLAUDE_CONFIG_DIR),
             listDir,
             readFile,
             mtimeMs,
