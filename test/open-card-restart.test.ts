@@ -87,7 +87,10 @@ function daemon(dir: string, read: (path: string) => Promise<unknown>, opts: Dae
     updateDrainMode: false, lockHeld: true, __lock: opts.lock ?? { held: true },
     humanMessageEdits: { isChatDeleted: () => false },
     lanesOnForThisAgent: opts.lanesOn ?? false, chatOwnership: { isOthers: () => opts.others ?? false }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
+    holdLaneRow: (_kind: string, _chat: string, _id: number, raw: unknown) => !ownerLaneVerdict(raw).deliver || !!(opts.lanesOn && opts.others),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
+    // Every announce check goes through announceRefusedIn; these chats are not known private ones.
+    announceRefusedIn: () => ownerAnnounceRefused({ lanesOn: opts.lanesOn ?? false, chatIsOthers: opts.others ?? false }),
     routeGroupStreamTap: () => opts.groupTap ?? false, routeGroupPollTaps: () => undefined,
     groupLanesOn: () => opts.groupLanes ?? false,
     monitoredChatIds: opts.monitored ?? [],
@@ -108,7 +111,7 @@ function daemon(dir: string, read: (path: string) => Promise<unknown>, opts: Dae
   const js = ts.transpileModule([
     'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
-    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere', 'rehydrateOpenCards', 'watchOpenCards',
+    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'rehydrateOpenCards', 'watchOpenCards',
   ].map(declaration).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
     // A lock that can change while a read is in flight (review of #417 round 4, N1).
     .replace(/\blockHeld\b/g, '__lock.held')

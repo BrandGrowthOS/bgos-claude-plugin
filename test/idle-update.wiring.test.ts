@@ -349,7 +349,7 @@ test('a re-arm forgets the proof and its validators: what another holder deliver
   const body = server.slice(at, server.indexOf('\n}\n', at))
   assert.match(body, /deliveryProof\.reset\(\)/)
   assert.match(body, /bgosEtagCache\.invalidate\(`delivery:\$\{chatId\}`\)/)
-  assert.match(server, /channelArmed = true\n\s*connectedSince = Date\.now\(\)\n\s*channelEverArmed = true\n\s*resetDeliveryProof\(\)/)
+  assert.match(server, /channelArmed = true\n\s*connectedSince = Date\.now\(\)\n\s*resumeLaneChecks\(\)\n\s*channelEverArmed = true\n\s*resetDeliveryProof\(\)/)
 })
 
 test('the proof reads nothing outside the moments it can mean something, and drops a read that crossed a stand down', () => {

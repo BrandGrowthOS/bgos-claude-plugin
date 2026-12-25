@@ -10,7 +10,7 @@
  *     token: its only credential is the lane session it mints with the single
  *     use ticket the owner's daemon left in the lane's state folder;
  *   - it never takes the agent's pairing lock, so a recipient's process can
- *     never become the agent's active daemon (design 4.2 step 4);
+ *     never become the agent's active daemon;
  *   - it serves one tool, `reply`, and confines every local path that tool is
  *     handed to the lane's working folder (realpath, so no symlink escapes);
  *   - it delivers a turn ONLY when the backend stamped it for this lane
@@ -35,6 +35,7 @@ import {
   LANE_NOTICES,
 } from './lane-core.mjs'
 import { buildInboundChannel } from './inbound-channel.js'
+import { LANE_VAULT_WAITING_SENTENCE } from './lane-browser.ts'
 
 /** What a lane daemon knows about itself, from its environment. */
 export interface LaneDaemonConfig {
@@ -156,7 +157,7 @@ export function normaliseLaneDelivery(raw: unknown): LaneDelivery | null {
  */
 export function laneDeliveryGate(
   raw: unknown,
-  lane: { userId: string; assistantId: string },
+  lane: { userId: string; assistantId: string; isOwner?: (author: string) => boolean },
 ): { deliver: true; delivery: LaneDelivery } | { deliver: false; reason: string } {
   const verdict = personLaneVerdict(raw, lane)
   if (!verdict.deliver) return { deliver: false, reason: `lane_misroute ${verdict.reason} stamp=${verdict.stamp ?? 'none'}` }
@@ -265,8 +266,7 @@ export function selectLaneBacklog(
 
 /**
  * The lane's inbox state, persisted in its own state folder
- * (`~/.bgos-plugin-state/<id>/lanes/<userId>/cursor.json`, design 4.2 "Crash
- * mid turn"). `cursor` only moves on the poll (rows come back in order there;
+ * (`~/.bgos-plugin-state/<id>/lanes/<laneUserKey>/cursor.json`). `cursor` only moves on the poll (rows come back in order there;
  * a socket frame can arrive ahead of an earlier row), `delivered` remembers
  * what Claude was handed so a relaunch never hands it twice, and `pending` is
  * what was handed and not yet answered, which a relaunch re-offers.
@@ -463,6 +463,26 @@ export const LANE_HISTORY_AFTER_LIMIT = 50
  */
 export const LANE_NOTICE_SENTENCES: readonly string[] = Object.freeze(Object.values(LANE_NOTICES as Record<string, string>))
 
+/**
+ * The agent rows that answer nothing at a boot's history check: the fixed
+ * notices, and the one sentence a fill that waits for the owner posts
+ * (lib/lane-browser.ts), which comes before the turn's real answer.
+ */
+export const LANE_ANSWER_NOT_SENTENCES: readonly string[] = Object.freeze([...LANE_NOTICE_SENTENCES, LANE_VAULT_WAITING_SENTENCE])
+
+/**
+ * One run at a time: a call while one is in flight shares its answer (the
+ * lane session's mint spends a single use ticket, so two at once would end a
+ * lane on its first launch). A later call runs again.
+ */
+export function singleFlight<T>(run: () => Promise<T>): () => Promise<T> {
+  let inFlight: Promise<T> | null = null
+  return () => {
+    if (!inFlight) inFlight = run().finally(() => { inFlight = null })
+    return inFlight
+  }
+}
+
 /** The history page for exactly one message of a chat. */
 export function laneHistoryPathFor(d: { chatId: string; messageId: number }): string {
   return `chats/${encodeURIComponent(d.chatId)}/messages?afterId=${d.messageId - 1}&beforeId=${d.messageId + 1}&limit=1`
@@ -656,7 +676,7 @@ export const LANE_TOOLS = Object.freeze([LANE_REPLY_TOOL])
  */
 export function checkLaneReply(
   args: unknown,
-  deps: { workDir: string; realpath: (p: string) => string; deliveredChats: ReadonlySet<string>; platform?: string },
+  deps: { workDir: string; realpath: (p: string) => string; deliveredChats: ReadonlySet<string>; platform?: string; probeCase?: boolean },
 ): { ok: true; chatId: string; text: string; paths: string[] } | { ok: false, message: string } {
   const a = (args ?? {}) as Record<string, unknown>
   const chatId = String(a.chat_id ?? '')
@@ -671,7 +691,7 @@ export function checkLaneReply(
   for (const f of files) {
     const path = (f as Record<string, unknown>)?.path
     if ((f as Record<string, unknown>)?.url !== undefined) return { ok: false, message: 'Only files inside your working folder can be attached.' }
-    const confined = confineLanePath(String(path ?? ''), { workDir: deps.workDir, realpath: deps.realpath, platform: deps.platform })
+    const confined = confineLanePath(String(path ?? ''), { workDir: deps.workDir, realpath: deps.realpath, platform: deps.platform, probeCase: deps.probeCase === true })
     if (!confined.ok) return { ok: false, message: 'Only files inside your working folder can be attached.' }
     paths.push(confined.path)
   }

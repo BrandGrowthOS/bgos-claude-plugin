@@ -47,7 +47,7 @@ const test = (name: string, fn: () => unknown) => nodeTest(name, { skip: SKIP_ON
 
 const ROOT = join(import.meta.dirname, '..')
 const ASSISTANT_ID = '1076'
-const USER_ID = 'user_ana'
+const USER_ID = 'user_reader'
 const CHAT_ID = 77
 const STAMP = personLaneStamp(USER_ID)
 
@@ -777,13 +777,15 @@ test('a settled reaction wakes only its stamped lane and leaves the message curs
       messageId: floor,
       reactionId: String(floor),
       senderRelationship: 'shared_recipient',
-      reactorUserId: String(floor),
+      reactorUserId: USER_ID,
       emoji: '👍',
       name: 'Reader',
       preview: 'Ready?',
     }
     backend.io.emit('inbound_reaction', { ...frame, lane: STAMP, messageId: floor - 1, preview: 'Before' })
     backend.io.emit('inbound_reaction', { ...frame, lane: 'owner', preview: 'Owner session' })
+    backend.io.emit('inbound_reaction', { ...frame, lane: STAMP, reactorUserId: 'user_other', preview: 'Different person' })
+    backend.io.emit('inbound_reaction', { ...frame, lane: STAMP })
     backend.io.emit('inbound_reaction', { ...frame, lane: STAMP })
     await waitFor(() => rig.channel.some((card) => card.content.includes('Ready?')), 'the reaction in this lane')
     assert.deepEqual(rig.channel.map(({ content, messageId }) => [content, messageId]), [

@@ -36,7 +36,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   VaultError,
+  anchorOwnerAccount,
   confirmHostPin,
+  clearFillTrust,
+  fetchOwnerAccount,
+  ownerAccountCode,
+  readOwnerAnchor,
   hostPinStatus,
   loadOrCreateHostKey,
   provisionSigningIdentity,
@@ -51,12 +56,13 @@ const NEED_TERMINAL =
   'hoai vault-host must run in a terminal on this agent machine. The host fingerprint is shown only there, never in a pipe, a log or chat.\n'
 
 export function parseArgs(argv) {
-  const out = { command: 'setup', assistant: '', stateDir: '', newSigningKey: false, error: '' }
+  const out = { command: 'setup', assistant: '', stateDir: '', newSigningKey: false, resetFillTrust: false, error: '' }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--assistant') out.assistant = argv[++i] ?? ''
     else if (a === '--state-dir') out.stateDir = argv[++i] ?? ''
     else if (a === '--new-signing-key') out.newSigningKey = true
+    else if (a === '--reset-fill-trust') out.resetFillTrust = true
     else if (a === 'status' || a === 'setup' || a === 'auto') out.command = a
     else out.error = `unknown argument: ${a}`
   }
@@ -130,7 +136,7 @@ function askLine(prompt) {
 
 /** What each state reads as on a command line. Exported for its test. */
 export const AUTO_TEXT = {
-  installed: 'This computer is set up for the vault. Nothing else to do.',
+  installed: 'The vault host is installed. Run hoai vault-host again to check the pin and confirm your account for shared logins.',
   offered: 'This computer offered its vault key. HOAI finishes the setup by itself when the owner has the app open with this agent\'s vault on. That needs HOAI 5.28.3 or later on the owner\'s side. With an older app nothing will finish it: then run `hoai vault-host --new-signing-key` here for the older setup, with a signing key the owner mints in HOAI.',
   change_offered: 'This computer offered a NEW vault key. In HOAI 5.28.3 or later the owner sees "this computer changed" and taps Use the new computer. With an older app nothing will show: then run `hoai vault-host --new-signing-key` here for the older setup.',
   off: 'This HOAI server does not set vault hosts up by itself yet.',
@@ -152,7 +158,7 @@ const STATUS_TEXT = {
   no_identity: 'No agent signing key is stored yet.',
   unregistered: 'The host key is not registered with HOAI yet.',
   unconfirmed: 'Registered. The owner has not confirmed the pin on this machine yet.',
-  pinned: 'Registered and pinned. The agent can prepare vault fills.',
+  pinned: 'The host is registered and pinned.',
 }
 
 export async function main(argv = process.argv.slice(2), { security = undefined } = {}) {
@@ -188,7 +194,23 @@ export async function main(argv = process.argv.slice(2), { security = undefined 
       const status = hostPinStatus(record)
       process.stderr.write(`${STATUS_TEXT[status]}\n`)
       showFingerprintOnTerminal(record, process.stderr)
-      return status === 'pinned' ? 0 : 1
+      const anchor = await readOwnerAnchor(stateDir, undefined, security)
+      const confirmed = !!anchor && anchor.ownerId === agent.ownerId
+      process.stderr.write(confirmed ? 'Your HOAI account is confirmed on this computer.\n' : 'Your account is unconfirmed. Run hoai vault-host to confirm it before sharing logins.\n')
+      return status === 'pinned' && confirmed ? 0 : 1
+    }
+    if (args.resetFillTrust) {
+      // What this computer trusted for fills (account keys pinned before an
+      // anchor, revision floors, used approvals), never the host keys or the anchor.
+      process.stderr.write('This clears what this computer remembered about earlier fills for people you share this agent with. The host keys and your confirmed account stay.\n')
+      const answer = await askLine('Type RESET to clear it (anything else stops here): ')
+      if (answer !== 'RESET') {
+        process.stderr.write('Not confirmed. Nothing was changed.\n')
+        return 1
+      }
+      await clearFillTrust(stateDir, undefined, security)
+      process.stderr.write('Cleared.\n')
+      return 0
     }
     if (agent.error) {
       process.stderr.write(`[hoai vault-host] ${agent.error}\n`)
@@ -225,17 +247,46 @@ export async function main(argv = process.argv.slice(2), { security = undefined 
       process.stderr.write('Host key registered with HOAI.\n')
     }
     showFingerprintOnTerminal(record, process.stderr)
-    if (hostPinStatus(record) === 'pinned') {
-      process.stderr.write(`${STATUS_TEXT.pinned}\n`)
-      return 0
-    }
-    process.stderr.write('In HOAI, open this agent\'s vault, compare the host fingerprint with the one above, and pin this host only if they match.\n')
-    const answer = await askLine('Type PINNED once you have done that (anything else stops here): ')
-    if (answer !== 'PINNED') {
-      process.stderr.write('Not confirmed. Run hoai vault-host again after you pinned the host.\n')
+    // The owner's account key is anchored here only by a channel
+    // the server cannot forge. The owner TYPES the account code HOAI shows
+    // (computed there from their own key); it must equal the code of the key
+    // the server names here. The code is never printed on this side.
+    let owner = null
+    const anchor = await readOwnerAnchor(stateDir, undefined, security)
+    if (anchor && anchor.ownerId !== agent.ownerId) {
+      process.stderr.write('The confirmed account does not match this pairing. Shared logins are unavailable.\n')
       return 1
     }
-    await confirmHostPin(stateDir, undefined, security)
+    if (!anchor) {
+      try {
+        owner = await fetchOwnerAccount({ apiBase: agent.apiBase, assistantId: agent.assistantId, signingSecret: record.signingSecret, pairingToken: agent.pairingToken })
+      } catch {
+        owner = null
+      }
+      if (owner && owner.ownerId !== agent.ownerId) owner = null
+      if (!owner) process.stderr.write('HOAI did not give your account key just now, so this computer cannot fill your logins for people you share this agent with yet. Run hoai vault-host again later to confirm it.\n')
+    }
+    if (hostPinStatus(record) !== 'pinned') {
+      process.stderr.write('In HOAI, open this agent\'s vault, compare the host fingerprint with the one above, and pin this host only if they match.\n')
+      const answer = await askLine('Type PINNED once you have done that (anything else stops here): ')
+      if (answer !== 'PINNED') {
+        process.stderr.write('Not confirmed. Run hoai vault-host again after you pinned the host.\n')
+        return 1
+      }
+      await confirmHostPin(stateDir, undefined, security)
+    }
+    if (owner) {
+      process.stderr.write('To let this computer fill your logins for people you share this agent with, confirm your HOAI account.\n')
+      const typed = await askHidden('Type the account code shown in HOAI, under This agent\'s computer: ')
+      const squeeze = (text) => String(text ?? '').replace(/\s+/g, '').toLowerCase()
+      if (!typed || squeeze(typed) !== squeeze(ownerAccountCode(owner.ownerId, owner.accountPublic))) {
+        process.stderr.write('The code does not match. Do not continue: your HOAI account key on this computer could not be confirmed.\n')
+        return 1
+      }
+      await anchorOwnerAccount(stateDir, { ...owner, via: 'terminal' }, undefined, security)
+      process.stderr.write('Your HOAI account is confirmed on this computer.\n')
+    }
+    if (!anchor && !owner) return 1
     process.stderr.write(`${STATUS_TEXT.pinned}\n`)
     return 0
   } catch (error) {

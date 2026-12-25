@@ -2,6 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.88
+
+Where HOAI gives each person a private session, that session reads its messages directly from the server, including messages the owner forwards. If HOAI cannot confirm whether sharing is on, the agent saves only the chat number, where to resume reading, and whether sharing was last on. After ten minutes it tells both people once. Other chats can continue.
+
+An agent connected with an account key cannot run private sessions, so it does not ask and hears everybody at once. If HOAI keeps refusing the question of a paired agent that never had sharing on, the agent counts sharing as off after about ten seconds and reads the messages that waited. If sharing was on before, a refusal never opens a private message to the owner's session. Those messages wait for a clear answer.
+
+When sharing turns off, the agent reads ordinary messages again in order. Private messages stay out of the owner's session. If the person's session missed a private message, they get one request to send it again. Older conversations move only when their history identifies the right folder.
+
+To let someone use a login you share, run `hoai vault-host` on the agent's computer and confirm your account. You can require approval each time. The agent can submit the login and report what the page returned. A successful page load alone cannot prove that the person is signed in.
+
+After the first shared fill, that person's browser masks both the user name and password in text, even after reopening. It blocks screenshots, live pictures, downloads and file output. When the host learns that access ended or shrank, it checks that the browser has stopped and removes its files, even after an interrupted shutdown. This removes other sign-ins in the same browser too.
+
 ## 0.92.85
 
 Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.

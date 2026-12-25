@@ -817,7 +817,7 @@ test('server.ts polls chats through buildChatPollRequest (afterId delta path)', 
   )
   assert.match(
     pollBody,
-    /bgosGet\(req\.path, \{\s*cacheKey: req\.cacheKey,\s*callerAssistantId: ASSISTANT_ID,\s*\.\.\.\(loginCard \|\| freshButtonCard \? \{ conditional: false \} : \{\}\),\s*\}\)/,
+    /bgosGet\(req\.path, \{\s*cacheKey: req\.cacheKey,\s*callerAssistantId: ASSISTANT_ID,\s*\.\.\.\(from \|\| loginCard \|\| freshButtonCard \? \{ conditional: false \} : \{\}\),\s*\}\)/,
     'pollChat must use the built request and identify the calling assistant',
   )
 })

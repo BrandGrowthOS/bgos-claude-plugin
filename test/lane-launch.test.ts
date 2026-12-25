@@ -41,9 +41,13 @@ import {
   LANE_LOGIN_ENV,
   LANE_LOGIN_CONFIG_ENV,
 } from '../lib/lane-core.mjs'
+import { laneUserKey } from '../lib/lane-core.mjs'
+
+// The lane's folder name: a key of the whole id, never the id.
+const READER_KEY = laneUserKey('user_reader')
 
 const HOME = '/Users/owner'
-const PATHS = lanePaths({ home: HOME, assistantId: '1076', userId: 'user_ana', platform: 'darwin' })
+const PATHS = lanePaths({ home: HOME, assistantId: '1076', userId: 'user_reader', platform: 'darwin' })
 const PIN = '0b9c6d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e'
 
 function argsFor(sessionArgs: string[]) {
@@ -78,7 +82,7 @@ test('the debug file rides only when asked for (the person\'s own sign in), neve
   assert.ok(!plain.includes('--debug-file'))
   const withDebug = laneLaunchArgsFor({ mcpConfigPath: PATHS.mcpPath, settingsPath: PATHS.settingsPath, sessionArgs: laneSessionArgs(PIN, true), debugFile: PATHS.claudeDebugPath })
   assert.deepEqual(withDebug.filter((a) => a !== '--debug-file' && a !== PATHS.claudeDebugPath), argsFor(laneSessionArgs(PIN, true)))
-  assert.equal(withDebug[withDebug.indexOf('--debug-file') + 1], '/Users/owner/.bgos-agent/1076/people/user_ana/claude-debug.log')
+  assert.equal(withDebug[withDebug.indexOf('--debug-file') + 1], `/Users/owner/.bgos-agent/1076/people/${READER_KEY}/claude-debug.log`)
 })
 
 test('the session pin: --resume when the transcript exists, --session-id when not, never --continue', () => {
@@ -94,29 +98,29 @@ test('the allow list always names reply, and only Read and Edit rules on the wor
   assert.ok(allow.includes('mcp__bgos__reply'))
   assert.deepEqual(allow, [
     'mcp__bgos__reply',
-    `Read(//Users/owner/.bgos-agent/1076/people/user_ana/work/**)`,
-    `Edit(//Users/owner/.bgos-agent/1076/people/user_ana/work/**)`,
+    `Read(//Users/owner/.bgos-agent/1076/people/${READER_KEY}/work/**)`,
+    `Edit(//Users/owner/.bgos-agent/1076/people/${READER_KEY}/work/**)`,
   ])
   // Windows spells C:\x as //c/x in a rule.
   assert.equal(laneAllowList('C:\\Users\\o\\work', 'win32')[1], 'Read(//c/Users/o/work/**)')
 })
 
 test('the settings: Remote Control off, AskUserQuestion denied, the lane floor hook on every tool', () => {
-  const body = laneSettingsBody({ workDir: PATHS.workDir, userId: 'user_ana', nodePath: '/usr/local/bin/node', floorHookPath: '/p/bin/hoai-lane-floor-hook.mjs', platform: 'darwin' })
+  const body = laneSettingsBody({ workDir: PATHS.workDir, userId: 'user_reader', nodePath: '/usr/local/bin/node', floorHookPath: '/p/bin/hoai-lane-floor-hook.mjs', platform: 'darwin' })
   assert.equal(body.remoteControlAtStartup, false)
   assert.deepEqual(body.permissions.deny, ['AskUserQuestion'])
   assert.deepEqual(body.permissions.allow, laneAllowList(PATHS.workDir, 'darwin'))
   const hook = body.hooks.PreToolUse[0]
   assert.equal(hook.matcher, '*')
-  assert.equal(hook.hooks[0].command, "'/usr/local/bin/node' '/p/bin/hoai-lane-floor-hook.mjs' --lane user_ana")
+  assert.equal(hook.hooks[0].command, "'/usr/local/bin/node' '/p/bin/hoai-lane-floor-hook.mjs' --lane user_reader")
   // Single quoted shell words: nothing inside expands, a quote in a path is escaped.
-  const odd = laneSettingsBody({ workDir: PATHS.workDir, userId: 'user_ana', nodePath: "/opt/my $node`x`/no'de", floorHookPath: '/p/h.mjs', platform: 'darwin' })
-  assert.equal(odd.hooks.PreToolUse[0].hooks[0].command, "'/opt/my $node`x`/no'\\''de' '/p/h.mjs' --lane user_ana")
+  const odd = laneSettingsBody({ workDir: PATHS.workDir, userId: 'user_reader', nodePath: "/opt/my $node`x`/no'de", floorHookPath: '/p/h.mjs', platform: 'darwin' })
+  assert.equal(odd.hooks.PreToolUse[0].hooks[0].command, "'/opt/my $node`x`/no'\\''de' '/p/h.mjs' --lane user_reader")
   assert.throws(() => laneSettingsBody({ workDir: PATHS.workDir, userId: 'a b; rm -rf ~', nodePath: 'node', floorHookPath: 'h' }))
 })
 
 test('the MCP config is the lane server alone, under the name bgos', () => {
-  const body = laneMcpConfigBody({ nodePath: '/n', pluginRoot: '/plugin', env: { BGOS_LANE_USER_ID: 'user_ana' }, platform: 'darwin' })
+  const body = laneMcpConfigBody({ nodePath: '/n', pluginRoot: '/plugin', env: { BGOS_LANE_USER_ID: 'user_reader' }, platform: 'darwin' })
   assert.deepEqual(Object.keys(body.mcpServers), ['bgos'])
   assert.deepEqual(body.mcpServers.bgos.args, ['/plugin/bin/bgos-launch.mjs', '/plugin/lane-server.ts'])
   assert.ok(!JSON.stringify(body).includes('hoai-browser'))
@@ -150,7 +154,7 @@ function envFor(ownerEnv: Record<string, string>, login: { mode: 'inherit' } | {
     platform: 'darwin',
     login,
     assistantId: '1076',
-    userId: 'user_ana',
+    userId: 'user_reader',
     workDir: PATHS.workDir,
     laneDir: PATHS.laneDir,
     stateDir: PATHS.stateDir,
@@ -168,7 +172,7 @@ test('the lane environment is an allow list: no tmux names, project dir, supervi
   assert.equal(env.LC_ALL, 'en_US.UTF-8')
   // The lane's own variables, and the relay never auto approves in a lane.
   assert.equal(env.BGOS_AUTO_APPROVE, 'false')
-  assert.equal(env.BGOS_LANE_USER_ID, 'user_ana')
+  assert.equal(env.BGOS_LANE_USER_ID, 'user_reader')
   assert.equal(env.BGOS_ASSISTANT_ID, '1076')
   assert.equal(env.BGOS_LAUNCH_CWD, PATHS.workDir)
   assert.equal(env.BGOS_BACKEND_URL, 'http://127.0.0.1:8971/api/v1')
@@ -225,18 +229,18 @@ test('locked lane environments discard the owner subprocess scrub setting under 
 })
 
 test('lane folders: the floor\'s own-lane key, secrets in the plugin state folder, unsafe ids refused', () => {
-  assert.equal(PATHS.laneDir, '/Users/owner/.bgos-agent/1076/people/user_ana')
-  assert.equal(PATHS.workDir, '/Users/owner/.bgos-agent/1076/people/user_ana/work')
-  assert.equal(PATHS.ticketPath, '/Users/owner/.bgos-plugin-state/1076/lanes/user_ana/ticket.json')
-  assert.equal(PATHS.sessionPath, '/Users/owner/.bgos-plugin-state/1076/lanes/user_ana/session.json')
-  assert.equal(PATHS.configDir, '/Users/owner/.bgos-agent/1076/people/user_ana/claude-config')
-  for (const bad of ['../user_ben', 'a/b', '', 'user ana', '..', 'x'.repeat(129)]) {
+  assert.equal(PATHS.laneDir, `/Users/owner/.bgos-agent/1076/people/${READER_KEY}`)
+  assert.equal(PATHS.workDir, `/Users/owner/.bgos-agent/1076/people/${READER_KEY}/work`)
+  assert.equal(PATHS.ticketPath, `/Users/owner/.bgos-plugin-state/1076/lanes/${READER_KEY}/ticket.json`)
+  assert.equal(PATHS.sessionPath, `/Users/owner/.bgos-plugin-state/1076/lanes/${READER_KEY}/session.json`)
+  assert.equal(PATHS.configDir, `/Users/owner/.bgos-agent/1076/people/${READER_KEY}/claude-config`)
+  for (const bad of ['../user_visitor', 'a/b', '', 'user reader', '..', 'x'.repeat(129)]) {
     assert.throws(() => lanePaths({ home: HOME, assistantId: '1076', userId: bad }), /unsafe/)
   }
-  assert.throws(() => lanePaths({ home: HOME, assistantId: '../1', userId: 'user_ana' }), /unsafe/)
+  assert.throws(() => lanePaths({ home: HOME, assistantId: '../1', userId: 'user_reader' }), /unsafe/)
 })
 
 test('locked settings have no PermissionRequest hook', () => {
-  const base = { workDir: PATHS.workDir, userId: 'user_ana', nodePath: '/n', floorHookPath: '/h', platform: 'darwin' }
+  const base = { workDir: PATHS.workDir, userId: 'user_reader', nodePath: '/n', floorHookPath: '/h', platform: 'darwin' }
   assert.equal('PermissionRequest' in laneSettingsBody(base).hooks, false)
 })

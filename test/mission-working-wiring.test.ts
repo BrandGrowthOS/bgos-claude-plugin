@@ -354,14 +354,17 @@ test('graceful shutdown keeps authority until clears finish, with a bounded fall
   for (const [useFallback, hasThreadChildren] of [[false, false], [false, true], [true, false], [true, true]]) {
     const steps: string[] = []
     let finishClear!: () => void
+    let finishNotices!: () => void
     let finishChildren!: () => void
     let timeout!: () => void
     const clearing = new Promise<void>(resolve => { finishClear = resolve })
+    const noticesSaved = new Promise<void>(resolve => { finishNotices = resolve })
     const childrenDown = new Promise<void>(resolve => { finishChildren = resolve })
     const bindings = {
       shuttingDown: false, log: () => {}, describeShutdownCause: () => '', selfUpdater: null,
       idleUpdate: { noteEnded: () => {} }, isCleanEnd: () => true,
       stopHookIntake: () => { steps.push('hooks'); return clearing },
+      stopSharingNotices: () => { steps.push('notices'); return noticesSaved },
       stopThreadChildren: () => { steps.push('threads'); return hasThreadChildren ? childrenDown : null },
       agentStatePublisher: { shutdown: () => {} }, flushChatCursors: () => {}, lockHeartbeat: null,
       releasePairingLock: () => { steps.push('release') }, PAIRING_LOCK_PATH: '/unused',
@@ -371,15 +374,20 @@ test('graceful shutdown keeps authority until clears finish, with a bounded fall
     }
     const shutdown = new Function(...Object.keys(bindings), `${js}; return shutdown;`)(...Object.values(bindings))
     shutdown('stdin_end', 0)
-    assert.deepEqual(steps, ['hooks'], 'intake stops immediately; authority remains until clear completion or deadline')
+    assert.deepEqual(steps, ['hooks', 'notices'], 'intake stops immediately; authority remains until clear completion or deadline')
     if (useFallback) timeout()
-    else finishClear()
+    else {
+      finishClear()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(steps, ['hooks', 'notices'], 'a sharing notice still being answered is waited for too')
+      finishNotices()
+    }
     await new Promise(resolve => setImmediate(resolve))
     if (hasThreadChildren) {
-      assert.deepEqual(steps, ['hooks', 'release', 'threads'], 'exit must also wait for thread children')
+      assert.deepEqual(steps, ['hooks', 'notices', 'release', 'threads'], 'exit must also wait for thread children')
       finishChildren()
       await new Promise(resolve => setImmediate(resolve))
     }
-    assert.deepEqual(steps, ['hooks', 'release', 'threads', 'browser', 'exit'])
+    assert.deepEqual(steps, ['hooks', 'notices', 'release', 'threads', 'browser', 'exit'])
   }
 })

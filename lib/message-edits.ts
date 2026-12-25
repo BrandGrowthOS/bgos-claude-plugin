@@ -56,6 +56,10 @@ export class HumanMessageEdits {
 
   has(view: StreamMessageView): boolean { return this.entries.has(this.key(view)) }
 
+  sameText(chatId: string, messageId: number, text: unknown): boolean {
+    return typeof text === 'string' && this.entries.get(chatId + ':' + messageId)?.view.text === text
+  }
+
   isDeleted(view: Pick<StreamMessageView, 'chatId' | 'messageId'>): boolean {
     return this.deletedIds.has(view.messageId) || this.deletedChats.has(view.chatId)
   }

@@ -204,9 +204,12 @@ function holder() {
     lockYieldReason: () => '',
     standDownIgnoredFrames: new Set<string>(),
     stopHookIntake: () => Promise.resolve(),
+    stopSharingNotices: () => Promise.resolve(),
     reportStandDown: async () => {},
     refreshAskTracker: () => {},
     privateLockGained: () => {},
+    lanePositions: { restore: () => {} },
+    forgetLanesState: () => {},
     armIdleUpdate: () => {},
     startLaneChecks: () => {},
     armDelivery: async () => {

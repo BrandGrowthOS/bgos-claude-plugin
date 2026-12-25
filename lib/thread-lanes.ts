@@ -56,6 +56,12 @@
  *    fork's session file and the state. Either waits for a start in flight,
  *    so a worktree being made while the person deletes is removed too.
  *
+ *  - A PERSON's lane (shared agents) runs that person's threads with a
+ *    manager of its own, built by lib/lane-thread-rpc.ts from the lane's own
+ *    facts: its `confine` has the last word on every lane's confinement
+ *    there, and its git never runs, so those threads are plain read only
+ *    folders under the lane's own work folder.
+ *
  * Every effect is an injected dependency, so the whole manager is unit tested
  * with fakes (test/thread-lanes.test.ts). Erasable TypeScript only.
  */
@@ -77,9 +83,29 @@ import {
 } from './thread-lane-args.ts'
 import { readStreamFrames, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
+import { OWNER_LANE_STAMP, threadIdentityVerdict } from './lane-core.mjs'
+import { readSenderGuardrailField } from './inbound-channel.ts'
 
 export const THREAD_LANE_MAX_RUNNING = 2
 export const THREAD_LANE_IDLE_MS = 20 * 60_000
+
+/**
+ * Is a pending thread row (GET integrations/threads/pending) this manager's
+ * lane's to run? The same rule as a live `thread_turn` frame, so the replay
+ * after a reconnect is never looser than the frame it replays:
+ *
+ *  - the OWNER's daemon (`lane` is the owner's stamp) runs a row with no stamp
+ *    or exactly the owner's and either no actor or the verified owner;
+ *  - a PERSON's lane (`lane` is `person:<id>`) runs a row only with exactly its
+ *    own stamp AND its own person named (lib/lane-thread-rpc.ts
+ *    classifyLaneThreadFrame), as the server writes every lane's row (BGOS
+ *    laneFrameStamp). No stamp, another person, or no person named: not ours.
+ */
+export function pendingRowIsThisLane(row: Record<string, unknown>, lane: string, assistantIds?: readonly string[], ownerUserId?: string): boolean {
+  // The live frame's own function: a person's row
+  // must name this lane's agent, and two spellings that disagree are refused.
+  return threadIdentityVerdict(row, { lane, assistantIds, ownerUserId }).ok
+}
 export const THREAD_LANE_KILL_GRACE_MS = 10_000
 export const THREAD_LANE_KEEP_CLOSED_MS = 7 * 24 * 60 * 60_000
 /** A turn with no result and no exit after this long is failed and its lane stopped. */
@@ -120,6 +146,8 @@ const ANSWER_REFUSED = 'The server refused this answer, so it did not arrive, an
 const STOP_HOOK_LOOP =
   'This turn was stopped because a Stop hook (such as a /goal set in the main chat) kept blocking it from ending. Send your reply again to retry.'
 const ORPHAN_ALIVE = couldNotOpen('an earlier run of this thread is still stopping. Send your reply again in a minute.')
+/** The manager was stopped (a revoke, a lost session, a shutdown) and starts nothing more. */
+const MANAGER_STOPPED = couldNotOpen('this agent host is stopping its threads. Send your reply again in a moment.')
 
 /** A synthetic user message a blocking Stop hook added: its text starts with the CLI's feedback prefix. */
 function isStopHookFeedback(frame: Record<string, unknown>): boolean {
@@ -155,6 +183,8 @@ export interface ThreadTurnInput {
   text: string
   title: string
   rootText: string
+  /** A person's lane only: the owner's guardrail for them, put in front of their turn (lib/thread-lane-args.ts threadTurnPrompt). */
+  senderGuardrail?: string
 }
 
 export interface ThreadLaneFs {
@@ -204,6 +234,12 @@ export interface ThreadLaneDeps {
     runsIn(pid: number, dir: string): Promise<boolean | null>
     kill(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void
   }
+  /**
+   * A person's lane (lib/lane-thread-rpc.ts): the last word on a lane's
+   * confinement, applied to whatever this manager worked out. Absent (the
+   * owner's daemon), the confinement is this manager's own.
+   */
+  confine?(confinement: ThreadLaneConfinement): ThreadLaneConfinement
   /** This host can run the CLI's Bash sandbox (lib/lane-policy.mjs laneShellSandboxAvailable). */
   shellSandbox(): boolean
   /** process.platform: on Linux the sandbox protects only paths that exist (protectedPaths). */
@@ -319,6 +355,13 @@ export class ThreadLaneManager {
   /** Closed lanes whose process has not exited yet: they still hold a slot. */
   private readonly closing = new Set<Lane>()
   private readonly work = new Set<Promise<unknown>>()
+  /**
+   * Set by stopAll and never cleared: a stop is
+   * terminal for this manager. No turn, replay or pump is admitted after it,
+   * and a start already awaiting its setup (no child yet, so stopAll could not
+   * signal it) checks this after every await and right before it spawns.
+   */
+  private stopped = false
 
   constructor(deps: ThreadLaneDeps) {
     this.deps = deps
@@ -374,6 +417,7 @@ export class ThreadLaneManager {
    * background and its answer arrives through the thread routes.
    */
   turn(input: ThreadTurnInput): { accepted: true; state: 'working' | 'waiting' } {
+    if (this.stopped) throw new ThreadLaneError('unavailable', MANAGER_STOPPED)
     validateTurn(input)
     const lane = this.laneFor(input)
     if (lane.state.closedAt !== null) {
@@ -490,7 +534,8 @@ export class ThreadLaneManager {
    * threads wait on this agent (GET integrations/threads/pending, answered
    * `{ turns: [{ chatId, rootId, replyId, mode, text, title, assistantId }] }`)
    * and run a reply turn for each that is not already running here. A row for
-   * an agent this daemon does not serve is skipped. Answers how many started.
+   * an agent this daemon does not serve is skipped, and so is a row stamped
+   * for a lane that is not this manager's. Answers how many started.
    *
    * The server lists every open thread whose newest row is the person's, so a
    * turn this lane already finished is listed while its answer is still being
@@ -500,15 +545,18 @@ export class ThreadLaneManager {
    * naming the lane's last finished reply only puts the thread back to Open
    * with a short plain reply when nothing is left to land.
    */
-  reconcile(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[] } = {}): Promise<number> {
+  reconcile(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[]; lane?: string; ownerUserId?: string } = {}): Promise<number> {
     // Tracked from its first step: a read still out may start a turn, so a restart waits for it (activeWork).
     const run = this.reconcileNow(fetchPending, opts)
     this.track(run)
     return run
   }
 
-  private async reconcileNow(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[] }): Promise<number> {
+  private async reconcileNow(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[]; lane?: string; ownerUserId?: string }): Promise<number> {
+    if (this.stopped) return 0
     const raw = await fetchPending()
+    // Stopped while the read was out: nothing it lists runs.
+    if (this.stopped) return 0
     const body = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
     const rows: unknown[] = Array.isArray(body?.turns) ? (body!.turns as unknown[]) : []
     const served = opts.assistantIds ? new Set(opts.assistantIds.map(String)) : null
@@ -518,6 +566,13 @@ export class ThreadLaneManager {
       if (!row || typeof row !== 'object') continue
       const r = row as Record<string, unknown>
       if (served && str(r.assistantId) !== '' && !served.has(str(r.assistantId))) continue
+      // The second lock (shared agents): a row runs only in its own lane, by
+      // the live frame's rule (pendingRowIsThisLane). This manager's lane is
+      // `opts.lane` (a person's lane daemon names its own) or the owner's.
+      if (!pendingRowIsThisLane(r, opts.lane ?? OWNER_LANE_STAMP, opts.assistantIds?.map(String), opts.ownerUserId)) {
+        this.deps.log('threads: a pending thread for another lane was skipped')
+        continue
+      }
       const input: ThreadTurnInput = {
         chatId: str(r.chatId),
         rootId: str(r.rootId),
@@ -527,6 +582,9 @@ export class ThreadLaneManager {
         title: str(r.title),
         rootText: str(r.rootText),
       }
+      // The owner's guardrail for a person is read only in their own lane.
+      const guardrail = opts.lane && opts.lane !== OWNER_LANE_STAMP ? readSenderGuardrailField(r) : null
+      if (guardrail) input.senderGuardrail = guardrail
       const lane = this.lanes.get(input.rootId)
       if (lane && (lane.current || lane.queue.length > 0)) continue
       if (lane && lane.postsInFlight > 0) {
@@ -541,6 +599,7 @@ export class ThreadLaneManager {
 
   /** One pending row, once no post for its lane is in flight: 1 when a turn started. */
   private reconcileTurn(input: ThreadTurnInput): number {
+    if (this.stopped) return 0
     try {
       validateTurn(input)
     } catch (err) {
@@ -587,6 +646,7 @@ export class ThreadLaneManager {
    * killAll for whatever is left.
    */
   stopAll(): Promise<void> {
+    this.stopped = true
     this.waiting = []
     const exits: Array<Promise<void>> = []
     for (const lane of [...this.lanes.values(), ...this.closing]) {
@@ -661,6 +721,7 @@ export class ThreadLaneManager {
   }
 
   private start(lane: Lane): void {
+    if (this.stopped) return
     const turn = lane.queue.shift()
     if (!turn) return
     lane.current = turn
@@ -678,7 +739,7 @@ export class ThreadLaneManager {
       } finally {
         if (lane.starting === starting) lane.starting = null
       }
-      if (lane.current !== turn || !lane.child || lane.closed) return
+      if (lane.current !== turn || !lane.child || lane.closed || this.stopped) return
       lane.childTurn = turn
       lane.stopHookBlocks = 0
       lane.turnSawAssistant = false
@@ -712,6 +773,10 @@ export class ThreadLaneManager {
    * first) and its exit frees the slot.
    */
   private pump(): void {
+    if (this.stopped) {
+      this.waiting = []
+      return
+    }
     while (this.waiting.length > 0) {
       const rootId = this.waiting[0]!
       const lane = this.lanes.get(rootId)
@@ -910,23 +975,23 @@ export class ThreadLaneManager {
       lane.state.pidStamp = null
     }
     if (lane.child && lane.stopping) await lane.exited
-    if (lane.closed || lane.child) return
+    if (lane.closed || this.stopped || lane.child) return
     // A process left from before a daemon crash still runs this thread: never a second one.
     if (!(await this.stopOrphan(lane.state))) throw new ThreadLaneError('busy', ORPHAN_ALIVE)
-    if (lane.closed || lane.child) return
+    if (lane.closed || this.stopped || lane.child) return
     const claude = this.deps.claudeBin()
     if (!claude) throw new ThreadLaneError('unavailable', NO_CLAUDE)
     // An older CLI refuses --restricted: say so, never the generic "turn failed".
     // Asynchronous: a probe still running is waited for off the event loop.
     const problem = await this.deps.cliProblem()
     if (problem) throw new ThreadLaneError('unsupported', couldNotOpen(problem))
-    if (lane.closed || lane.child) return
+    if (lane.closed || this.stopped || lane.child) return
     await this.prepareFolder(lane)
-    if (lane.closed) return
+    if (lane.closed || this.stopped) return
     const confinement = await this.confinement(lane)
     // Closed while the worktree or its confinement was being made: no copy of
     // the main transcript, no process (close removes or keeps the folder).
-    if (lane.closed) return
+    if (lane.closed || this.stopped) return
     const mcp = this.deps.emptyMcpConfigPath()
     let args: string[]
     if (lane.state.forkSessionId) {
@@ -951,10 +1016,16 @@ export class ThreadLaneManager {
       if (!isSessionId(mainId)) throw new ThreadLaneError('no_session', NO_SESSION)
       args = threadLaneArgs({ mainSessionId: mainId, forkSessionId: null, emptyMcpConfigPath: mcp, confinement })
       await this.copyMainTranscript(lane, mainId)
-      if (lane.closed) {
+      if (lane.closed || this.stopped) {
         this.dropCopiedMain(lane)
         return
       }
+    }
+    // The last check before a process exists: the
+    // fork path above awaits its goal clearing with no check after it.
+    if (lane.closed || this.stopped) {
+      this.dropCopiedMain(lane)
+      return
     }
     let child: StreamJsonChild
     try {
@@ -997,6 +1068,11 @@ export class ThreadLaneManager {
 
   /** Where this lane may write and what it may run (lib/thread-lane-args.ts). */
   private async confinement(lane: Lane): Promise<ThreadLaneConfinement> {
+    const own = await this.ownConfinement(lane)
+    return this.deps.confine ? this.deps.confine(own) : own
+  }
+
+  private async ownConfinement(lane: Lane): Promise<ThreadLaneConfinement> {
     const { agentFolder } = this.deps
     const root = lane.state.folder
     if (lane.state.readOnly) {

@@ -75,11 +75,12 @@ test('looser waits for the lane\'s next idle moment', () => {
 test('the same policy asks nothing; one change is asked once, a new one again', () => {
   const { w, restarts } = watch({ webFetch: true })
   assert.equal(w.onPolicy({ ...LOCKED_TOOL_POLICY, webFetch: true }, 'boot'), 'same')
-  assert.equal(w.onPolicy({ ...LOCKED_TOOL_POLICY, webFetch: true, browser: true }, 'heartbeat'), 'same', 'browser alone changes no launch')
+  assert.equal(w.onPolicy({ ...LOCKED_TOOL_POLICY, webFetch: true, shell: true }, 'heartbeat'), 'same', 'shell alone changes no launch')
   assert.equal(w.onPolicy({ ...LOCKED_TOOL_POLICY, webFetch: true, readAgentFolder: true }, 'heartbeat'), 'looser')
   assert.equal(w.onPolicy({ ...LOCKED_TOOL_POLICY, webFetch: true, readAgentFolder: true }, 'heartbeat'), 'already_asked')
+  assert.equal(w.onPolicy({ ...LOCKED_TOOL_POLICY, webFetch: true, readAgentFolder: true, browser: true }, 'heartbeat'), 'looser', 'browser is a launch option')
   assert.equal(w.onPolicy({ ...LOCKED_TOOL_POLICY }, 'lane_policy_changed'), 'tighter')
-  assert.equal(restarts.length, 2)
+  assert.equal(restarts.length, 3)
 })
 
 test('the launch it compares with: the daemon\'s own environment, never a file the lane could rewrite (review M1)', () => {
@@ -90,7 +91,7 @@ test('the launch it compares with: the daemon\'s own environment, never a file t
   // A forged launch-policy.json changes nothing: the watch reads the environment.
   const home = mkdtempSync(join(tmpdir(), 'lane-watch-'))
   try {
-    const paths = lanePaths({ home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home, assistantId: '1076', userId: 'user_reader' })
     mkdirSync(paths.laneDir, { recursive: true })
     writeFileSync(paths.launchPolicyPath, JSON.stringify({ v: 1, policy: { v: 1 } }))
     const env = { HOAI_LANE_LAUNCH_POLICY: JSON.stringify({ v: 1, readAgentFolder: true }) }
@@ -106,7 +107,7 @@ test('the launch it compares with: the daemon\'s own environment, never a file t
 test('a restart request already waiting is merged: a policy change never swallows a /new', () => {
   const home = mkdtempSync(join(tmpdir(), 'lane-watch-'))
   try {
-    const paths = lanePaths({ home, assistantId: '1076', userId: 'user_ana' })
+    const paths = lanePaths({ home, assistantId: '1076', userId: 'user_reader' })
     requestLaneRestart(paths.restartRequestPath, { reasons: ['new'], when: 'now', fresh: true, chatId: '5' })
     requestLaneRestart(paths.restartRequestPath, { reasons: ['policy_loosened'], when: 'idle', fresh: false, chatId: null })
     assert.deepEqual(readLaneRestartRequest(readFileSync(paths.restartRequestPath, 'utf8')), { reasons: ['new', 'policy_loosened'], when: 'now', fresh: true, chatId: '5' })

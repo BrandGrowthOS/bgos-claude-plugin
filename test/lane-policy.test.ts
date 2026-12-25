@@ -7,12 +7,13 @@
  *     and any option that is not literally true, launches the locked base.
  *   - DENY, per option: with an option off its tools, its allow rules and its
  *     folder are absent; on, exactly its own additions appear, nothing more.
- *     `browser` is never loaded (the relay refuses a lane credential).
+ *     `browser` adds no built in tool and no rule here: its `bgos` tools
+ *     are allowed by laneBrowserAllowAdditions (test/lane-browser-policy.test.ts).
  *   - readAgentFolder is refused for the home folder, any folder that holds
  *     or sits inside the agent state folders, a relative or missing folder.
  *   - ownerMcpServers never copies this channel's server, the browser shim,
  *     or a definition that carries the pairing.
- *   - A change: tighter beats looser, browser alone changes no launch.
+ *   - A change: tighter beats looser; browser is a launch option.
  *   - K7: only models and effort levels on the owner's list, or `default`;
  *     a list narrowed later drops the pinned choice at the next start.
  *   - Restart requests: `now` beats `idle`, a fresh pin is never lost, idle
@@ -56,7 +57,7 @@ import {
 } from '../lib/lane-policy.mjs'
 
 const ALL_ON = { v: 1, webFetch: true, readAgentFolder: true, browser: true, shell: true, ownerMcpServers: true }
-const ANA = { userId: 'user_ana', assistantId: '1076' }
+const READER = { userId: 'user_reader', assistantId: '1076' }
 const AGENT = '/Users/owner/agents/cho'
 
 function only(option: string) {
@@ -81,12 +82,12 @@ test('the heartbeat answer: no policy key means keep the launch flags; a present
 })
 
 test('lanes/me: the policy is read only from an answer naming exactly this lane', () => {
-  const me = { pairingId: 1, assistantId: 1076, actorUserId: 'user_ana', lane: 'person:user_ana', agentName: 'Cho', toolPolicy: { v: 1, webFetch: true } }
-  assert.deepEqual(laneMePolicy(me, ANA), only('webFetch'))
-  assert.equal(laneMePolicy({ ...me, actorUserId: 'user_ben' }, ANA), null)
-  assert.equal(laneMePolicy({ ...me, lane: 'person:user_ben' }, ANA), null)
-  assert.equal(laneMePolicy({ ...me, assistantId: 9 }, ANA), null)
-  assert.deepEqual(laneMePolicy({ ...me, toolPolicy: undefined }, ANA), { ...LOCKED_TOOL_POLICY })
+  const me = { pairingId: 1, assistantId: 1076, actorUserId: 'user_reader', lane: 'person:user_reader', agentName: 'Cho', toolPolicy: { v: 1, webFetch: true } }
+  assert.deepEqual(laneMePolicy(me, READER), only('webFetch'))
+  assert.equal(laneMePolicy({ ...me, actorUserId: 'user_visitor' }, READER), null)
+  assert.equal(laneMePolicy({ ...me, lane: 'person:user_visitor' }, READER), null)
+  assert.equal(laneMePolicy({ ...me, assistantId: 9 }, READER), null)
+  assert.deepEqual(laneMePolicy({ ...me, toolPolicy: undefined }, READER), { ...LOCKED_TOOL_POLICY })
 })
 
 test('DENY, the locked base: no web, no shell, no agent folder, no owner servers', () => {
@@ -145,12 +146,12 @@ test('DENY ownerMcpServers: no grant allows an owner server', () => {
   assert.deepEqual(laneAllowAdditions(only('ownerMcpServers'), { ownerServerNames: ['mail', 'drive'], platform: 'darwin' }), [])
 })
 
-test('DENY browser: never loaded and never allowed, whatever the policy says', () => {
+test('browser adds no built in tool and no rule a thread takes; it is a launch option', () => {
   for (const policy of [only('browser'), ALL_ON]) {
     const extras = [...laneToolsFor(policy, LANE_BUILTIN_TOOLS), ...laneAllowAdditions(policy, { agentFolder: AGENT, ownerServerNames: ['mail'], platform: 'darwin' })]
     assert.ok(!extras.some((t: string) => /browser/i.test(t)), 'no browser tool or rule')
   }
-  assert.equal(compareToolPolicy(LOCKED_TOOL_POLICY, only('browser')), 'same', 'browser alone changes no launch')
+  assert.equal(compareToolPolicy(LOCKED_TOOL_POLICY, only('browser')), 'looser', 'browser on reaches the lane at its next idle moment')
 })
 
 test('a change: tighter when anything launched is now off (even if another came on), looser when only additions', () => {
@@ -170,7 +171,7 @@ test('readAgentFolder is refused for home, for a folder holding the agent state 
     const agentState = join(home, '.bgos-agent')
     const pluginState = join(home, '.bgos-plugin-state')
     const project = join(home, 'agents', 'cho')
-    for (const d of [agentState, join(agentState, '1076', 'people', 'user_ben'), pluginState, project]) mkdirSync(d, { recursive: true })
+    for (const d of [agentState, join(agentState, '1076', 'people', 'user_visitor'), pluginState, project]) mkdirSync(d, { recursive: true })
     symlinkSync(home, join(root, 'home-link'))
     symlinkSync(join(agentState, '1076'), join(project, 'state-link'))
     const deps = { home, stateRoots: [agentState, pluginState], realpath: realpathSync, platform: 'darwin' }

@@ -315,7 +315,7 @@ test("the owner's own download never reaches the agent's replies, and the agent'
   try {
     await s.call('browser_navigate', { url: 'https://files.example.com/' })
     const slot = s.pool.peek(s.ctx)
-    slot.ownerInputLease = { pending: false }
+    slot.ownerInputLease = { view: {}, pending: false }
     s.engines[0].onDownload(fakeDownload(s.engines[0].heldDir, 'sample-owner-file.pdf'))
     slot.ownerInputLease = null
     const next = await s.call('browser_snapshot')
@@ -342,7 +342,7 @@ test("an owner's download refused at the start, or one that cannot start, names 
       [readyGuard, noPath],
       [{ ...readyGuard, verify: () => { throw new Error('the folder check broke') } }, fakeDownload(held, 'cannot-start-private.pdf')],
     ] as const) {
-      slot.ownerInputLease = { pending: false }
+      slot.ownerInputLease = { view: {}, pending: false }
       ;(s.store as any).guard = guard
       s.engines[0].onDownload(download)
       ;(s.store as any).guard = readyGuard
@@ -508,7 +508,7 @@ test('a file no download event claimed, found while the owner holds the browser,
   try {
     await s.call('browser_navigate', { url: 'https://files.example.com/' })
     const slot = s.pool.peek(s.ctx)
-    slot.ownerInputLease = { pending: false }
+    slot.ownerInputLease = { view: {}, pending: false }
     const held = s.engines[0].heldDir
     mkdirSync(held, { recursive: true })
     writeFileSync(join(held, randomUUID()), 'x')
@@ -1111,7 +1111,7 @@ test("the owner's downloads never push the agent's own out of status", async () 
     // 31 of the owner's own, each refused at the start (the folder check fails): none is kept, all are newer, and they
     // are more than the 30 finished downloads the store remembers for one person.
     const slot = s.pool.peek(s.ctx)
-    slot.ownerInputLease = { pending: false }
+    slot.ownerInputLease = { view: {}, pending: false }
     ;(s.store as any).guard = { ...readyGuard, verify: () => false }
     for (let i = 0; i < 31; i++) s.engines[0].onDownload(fakeDownload(s.engines[0].heldDir, `sample-owner-${i}.pdf`))
     ;(s.store as any).guard = readyGuard

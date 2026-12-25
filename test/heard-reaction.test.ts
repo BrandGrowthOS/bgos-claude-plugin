@@ -43,14 +43,12 @@ test("a reaction checks the last reset before notifying the session", () => {
     new URL("../lane-server.ts", import.meta.url),
     "utf8",
   );
-  const handler =
-    source.match(/socket\.on\('inbound_reaction',[\s\S]*?\n  \}\)/)?.[0] ?? "";
-  const notify = handler.indexOf("mcp.notification(");
+  assert.match(source, /\['inbound_reaction', 'reaction'\]/);
+  const handler = source.slice(source.indexOf('function receive('), source.indexOf('async function pickUp('));
+  const notify = handler.indexOf('mcp.notification(');
   assert.ok(notify >= 0);
-  assert.match(
-    handler.slice(0, notify),
-    /if\s*\(ending\s*\|\|\s*Number\(card\.meta\.message_id\)\s*<\s*\(inbox\.newFrom\s*\?\?\s*0\)\)\s*return\b/,
-  );
+  assert.match(handler.slice(0, notify), /d\.messageId < \(inbox\.newFrom \?\? 0\)/);
+  assert.match(handler.slice(0, notify), /if \(ending\) throw/);
 });
 
 test("only the addressed agent can hear the reaction", () => {

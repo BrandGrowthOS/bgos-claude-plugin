@@ -65,6 +65,8 @@ import {
   readOwnerPeerIds,
   readPlanPolicyField,
   readRoomAgentSender,
+  readServerSenderMeta,
+  readTapperStanding,
   readTapperUserId,
   ROOM_AGENT_SENDER_TYPE,
   roomAgentUserId,
@@ -162,9 +164,10 @@ import {
 } from './lib/process-lifecycle.js'
 import { ensureMarketplaceAutoUpdate, readMarketplaceAutoUpdate } from './lib/claude-preseed.mjs'
 import { recordKnownGood } from './lib/known-good-store.mjs'
-import { LANE_MEMORY_RPC_TOKEN, ownerAnnounceRefused, ownerLaneVerdict } from './lib/lane-core.mjs'
+import { LANE_MEMORY_RPC_TOKEN, ownerAnnounceRefused, ownerLaneVerdict, ownerToolRefused, laneDestination, readLaneStamp } from './lib/lane-core.mjs'
 import { classifyMemoryFrame, laneMemoryAnswer, LaneMemoryRpcHandler } from './lib/lane-memory-rpc.ts'
 import { laneCliSupport } from './lib/lane-cli-probe.mjs'
+import { LanePositions, SharingRefusal, eventKey, type Envelope, type LaneKind } from './lib/lane-routing.ts'
 import { drainLaneEvents, handleLaneRevoked, handleLaneWake, lanesOnFor, supervisorEnv, sweepUnsafePersonLanes } from './lib/lane-owner.js'
 import { claudeCandidates } from './lib/claude-binary.mjs'
 import {
@@ -235,6 +238,7 @@ import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
 import { createPrivateTurnTracker, emailSendBasis, ownerOnlyTurn, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
+import { queueAccessChange, queueAccessReconcile } from './lib/person-access.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
 import { createOwnerWakes, isOwnerOnlyTurn, scheduledWakeTaskId } from './lib/private-turn.mjs'
 import {
@@ -1361,6 +1365,8 @@ import {
   peerNotParticipantResult,
   peerRefusalOf,
   pickPermissionChat,
+  snapshotPermissionTurn,
+  type PermissionTurn,
   peerRefusalStatus,
   type PeerRefusal,
 } from './lib/peer-refusal.js'
@@ -2147,7 +2153,7 @@ async function loadServedCapabilities(): Promise<ServedCapabilities> {
     // ONE declared list for the fetch AND the offline copy, so a fetch that
     // fails tells the agent no more than the served canon would have told
     // this daemon (capabilitiesFallbackFor, the stage 6 backend review).
-    const declared = declaredCapabilities({ canInjectGoal: false, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), authMode: AUTH.mode })
+    const declared = declaredCapabilities({ canInjectGoal: false, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), browserHost: browserHost?.state === 'running', authMode: AUTH.mode })
     try {
       data = await bgosGetCapped(
         capabilitiesFetchPath(
@@ -3778,6 +3784,88 @@ function noteChatAuthor(chatId: string, human: boolean, record: unknown): void {
   chatOwnership.noteAuthor(chatId, privateSenderUserId(record))
 }
 
+function destination({ raw, chatId, kind }: Envelope) {
+  const answer = raw.answerPayload ?? raw.answer_payload
+  const sender = readServerSenderMeta(raw)
+  const who = kind === 'tap' ? readTapperUserId(answer) : kind === 'reaction' ? raw.reactorUserId ?? raw.reactor_user_id : privateSenderUserId(raw)
+  return laneDestination({
+    lanesOn: true, stamp: readLaneStamp(raw),
+    chatIsOwners: chatOwnership.isOwners(chatId),
+    chatIsOthers: chatOwnership.isOthers(chatId),
+    chatIsMultiParty: groupChatIds.has(chatId) || meetingChatIds.has(chatId) || isGroupChatDelivery(raw) || readMeetingContext(raw) !== null,
+    senderStanding: kind === 'tap' ? readTapperStanding(answer) : sender.sender_relationship,
+    senderIsRecipient: sender.is_shared_recipient === 'true',
+    authorUserId: who, ownerUserId: USER_ID,
+    machine: kind === 'message' && (raw.sender === 'system' || ['agent', 'room_agent', 'system', 'external_email'].includes(raw.senderType ?? raw.sender_type)),
+  })
+}
+
+function holdLaneRow(kind: LaneKind, chatId: string, messageId: number, data: unknown, replay = false): boolean {
+  if (!/^[1-9]\d*$/.test(chatId) || !Number.isSafeInteger(messageId) || messageId <= 0) return true
+  const raw = data as Record<string, any>
+  if ([raw.assistantId, raw.assistant_id].some(id => id != null && String(id) !== String(ASSISTANT_ID))) return true
+  const stamp = readLaneStamp(raw)
+  if (stamp !== null && stamp !== 'owner') {
+    if (kind === 'message' && /^person:[A-Za-z0-9_-]{1,128}$/.test(stamp)) {
+      lanePositions.stamp(chatId, messageId)
+      if (lanesOnForThisAgent !== true) void refreshLanesState()
+    }
+    return true
+  }
+  if (kind === 'message' && forwardedMessageIds.has(messageId)) return true
+  if (messageId <= Math.abs(lanePositions.stamped.get(chatId) ?? 0)) return true
+  if (destination({ kind, chatId, messageId, raw }) === 'OWNER') return false
+  // A full history poll checks known originals for edits. An unchanged
+  // original is not an earlier skipped message.
+  if (kind === 'edit' && lanesOnForThisAgent !== false && humanMessageEdits.sameText(chatId, messageId, raw.text)) return true
+  if (lanesOnForThisAgent === false && (replay || kind !== 'message' || !lanePositions.skipped.has(chatId))) return false
+  // Recheck an unstamped delivery even when the last answer was on. The
+  // server does not send a socket event when it switches off.
+  lanePositions.skip(chatId, messageId)
+  if (recovering.has(chatId)) readAgain.add(chatId)
+  else void refreshLanesState()
+  return true
+}
+
+/**
+ * The second lock (person lanes) for taps, question answers and reactions:
+ * once lanes run, one given in a share recipient's own chat never reaches the
+ * owner's session (lib/lane-core.mjs ownerAnnounceRefused). A group or a
+ * meeting is nobody's own chat, though chatOwnership calls it somebody else's
+ * once another member writes in the group or started it (right for permission
+ * cards). The server gives both the owner's lane, so a tap there goes where
+ * their messages go, or the app shows the choice and the agent that asked
+ * never hears it. `tapperUserId` and `tapperStanding` are the server's words
+ * for who tapped, when it gave them.
+ */
+function announceRefusedIn(chatId: string, tapperUserId: string | null = null, tapperStanding: unknown = null): boolean {
+  const sharedByMany = groupChatIds.has(chatId) || meetingChatIds.has(chatId)
+  return ownerAnnounceRefused({
+    lanesOn: lanesOnForThisAgent !== false,
+    chatIsOthers: chatOwnership.isOthers(chatId) && !sharedByMany,
+    chatIsMain: mainChatIds.includes(chatId),
+    chatIsMultiParty: sharedByMany,
+    tapperUserId,
+    tapperStanding,
+    ownerUserId: USER_ID,
+  })
+}
+
+/**
+ * The turn a permission request is raised in, read once when the request is
+ * created so a turn that moves on cannot change whose request it is. Undefined
+ * while person lanes do not run for this agent: the turn then plays no part,
+ * except where the card for an email send reads it for itself.
+ */
+function requestTurnNow(): PermissionTurn | null | undefined {
+  return lanesOnForThisAgent !== false ? snapshotPermissionTurn(privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS })) : undefined
+}
+
+/** The same for a group lane's prompt, which no turn of the owner's session raised. */
+function groupRequestTurn(): null | undefined {
+  return lanesOnForThisAgent !== false ? null : undefined
+}
+
 /** Pending permission requests waiting for user verdict from BGOS chat. */
 const pendingPermissions = new Map<string, PendingPermission>()
 
@@ -4554,6 +4642,30 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
       })
   }
 
+  // THE TURN THAT RAISED IT, read once, here, while person lanes run for this
+  // agent (requestTurnNow); undefined while they do not, and then nothing below
+  // looks at it. A turn left over from a share recipient's own chat is denied;
+  // the owner's turn gets its card in its own chat when that chat can take it.
+  const requestTurn = groupPermissionVerdicts.has(request_id) ? groupRequestTurn() : requestTurnNow()
+  if (ownerToolRefused({
+    lanesOn: lanesOnForThisAgent !== false,
+    chatIsRecipients: !!requestTurn?.chatId && mainChatIds.includes(requestTurn.chatId) && chatOwnership.isOthers(requestTurn.chatId),
+    chatIsMultiParty: !!requestTurn?.chatId && (groupChatIds.has(requestTurn.chatId) || meetingChatIds.has(requestTurn.chatId)),
+    actingUserId: requestTurn?.actingUserId,
+    ownerUserId: USER_ID,
+  })) {
+    takeOwnFloorRecord(tool_name, input_preview)
+    log(`Permission request ${tool_name} [${request_id}] denied: it was raised in a turn from the own chat of a person who now has a lane`)
+    return mcp
+      .notification({
+        method: 'notifications/claude/channel/permission',
+        params: { request_id, behavior: 'deny' },
+      })
+      .catch((err) => {
+        log(`Failed to send the other person's turn deny verdict: ${err}`)
+      })
+  }
+
   // THE HARD FLOOR, ABOVE AUTO APPROVE, AND THE ORDER IS THE FEATURE (0.53.0).
   // Under --dangerously-skip-permissions the CLI raises a request for a listed
   // action only because the floor hook asked it to (bin/hoai-floor-hook.mjs),
@@ -4588,10 +4700,10 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
     previewMatch: previewRead?.lead ?? null,
     previewStoppedEarly: previewRead?.stoppedEarly === true,
   })
-  if (floorPlan.action === 'consult') return settleFloorRequest(params, floorPlan)
+  if (floorPlan.action === 'consult') return settleFloorRequest(params, floorPlan, requestTurn)
   if (floorPlan.action === 'ask_elided') {
     log(`Floor asks about ${tool_name} [${request_id}]: ${floorPlan.reason}`)
-    return settleElidedFloorRequest(params)
+    return settleElidedFloorRequest(params, requestTurn)
   }
 
   if (AUTO_APPROVE) {
@@ -4615,7 +4727,7 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
       })
   }
 
-  return relayPermissionToOwner(params)
+  return relayPermissionToOwner(params, requestTurn)
 }
 
 /**
@@ -4634,6 +4746,8 @@ const pairingNoticeSaid = new WeakSet<PermissionRequestParams>()
  */
 function relayPermissionToOwner(
   params: PermissionRequestParams,
+  // The turn that raised the request (requestTurnNow, groupRequestTurn).
+  turn: PermissionTurn | null | undefined,
   floorEvidence?: string,
   floorHeld = false,
   // The floor hook's record for this request: for this channel's email_send,
@@ -4762,16 +4876,20 @@ function relayPermissionToOwner(
   // card goes to the chat of the owner's turn: only the agent's own main chat
   // with its owner can carry an Allow. It skips the same chats and reads the
   // same ownership, so a 403 retry never posts it into one chat twice.
+  // While person lanes run, the turn is the one read when the request was
+  // created (`turn`), and the owner's own turn gets the card in its own chat
+  // when that chat can take it (lib/peer-refusal.ts pickPermissionChat).
   const chatId = emailCard
     ? emailSendCardChat({
-        turn: privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS }),
+        turn: turn === undefined ? privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS }) : turn,
         ownerUserId: USER_ID,
         monitored: monitoredChatIds,
         main: mainChatIds,
         refused: [hookRailRefusedChats, a2aRouteRefusedChats, permissionCardRefusedChats],
         ownership: chatOwnership,
       })
-    : pickPermissionChat(monitoredChatIds, [hookRailRefusedChats, a2aRouteRefusedChats, permissionCardRefusedChats], chatOwnership)
+    : pickPermissionChat(monitoredChatIds, [hookRailRefusedChats, a2aRouteRefusedChats, permissionCardRefusedChats], chatOwnership,
+        turn ? { ownerUserId: USER_ID, ...turn } : null)
   if (emailCard && !chatId) {
     // 2026-10-15, fail closed: no main
     // chat of the owner can take this card, so it is posted NOWHERE. Never
@@ -5027,7 +5145,7 @@ function relayPermissionToOwner(
     if (stillOwn && !cardPosted && isPermissionCardOwnerChatOnly(err)) {
       permissionCardRefusedChats.add(chatId)
       log(`Permission card refused in chat ${chatId} (403) for ${tool_name} [${request_id}]; no more cards go there, trying the next chat`)
-      return relayPermissionToOwner(params, floorEvidence, floorHeld, floorRecord)
+      return relayPermissionToOwner(params, turn, floorEvidence, floorHeld, floorRecord)
     }
     log(`Permission relay failed for ${tool_name} [${request_id}]: ${err}`)
     // On failure, deny to be safe
@@ -5049,6 +5167,7 @@ function relayPermissionToOwner(
 function settleFloorRequest(
   params: PermissionRequestParams,
   plan: Extract<FloorPlan, { action: 'consult' }>,
+  turn: PermissionTurn | null | undefined,
 ): Promise<void> {
   const { request_id, tool_name, input_preview } = params
   const { match } = plan
@@ -5071,11 +5190,11 @@ function settleFloorRequest(
         // matched command rides along so the card shows it and the server can
         // stamp the floor on it even when the preview lost it. HELD: only a
         // tap may allow it, never a typed yes (typedPermissionVerdict).
-        return relayPermissionToOwner(params, match.evidence, true, plan.record)
+        return relayPermissionToOwner(params, turn, match.evidence, true, plan.record)
       case 'owner':
         // Auto approve off, and the owner's floor does not hold it: the card
         // this install always posts, nothing more.
-        return relayPermissionToOwner(params, match.evidence)
+        return relayPermissionToOwner(params, turn, match.evidence)
       case 'auto_approve':
         log(`Auto-approving: ${tool_name} [${request_id}]`)
         await mcp
@@ -5110,7 +5229,7 @@ function settleFloorRequest(
  * card, held, so only a tap allows it; proceed and an API key connection
  * auto approve as before; an error asks the owner, never a silent allow.
  */
-function settleElidedFloorRequest(params: PermissionRequestParams): Promise<void> {
+function settleElidedFloorRequest(params: PermissionRequestParams, turn: PermissionTurn | null | undefined): Promise<void> {
   const { request_id, tool_name, input_preview } = params
   return trackMessageOperation(async () => {
     const decision = await consultElidedFloor({
@@ -5123,7 +5242,7 @@ function settleElidedFloorRequest(params: PermissionRequestParams): Promise<void
     log(decision.line)
     switch (decision.route) {
       case 'hold':
-        return relayPermissionToOwner(params, undefined, true)
+        return relayPermissionToOwner(params, turn, undefined, true)
       case 'auto_approve':
         log(`Auto-approving: ${tool_name} [${request_id}]`)
         await mcp
@@ -5136,7 +5255,7 @@ function settleElidedFloorRequest(params: PermissionRequestParams): Promise<void
           })
         return
       default:
-        return relayPermissionToOwner(params)
+        return relayPermissionToOwner(params, turn)
     }
   })
 }
@@ -7966,7 +8085,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
               chatId: String(resolvedChatId),
               text,
               declared: () =>
-                declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), authMode: AUTH.mode }).includes(UI_CARD),
+                declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, threads: threadsDeclared(), browserHost: browserHost?.state === 'running', authMode: AUTH.mode }).includes(UI_CARD),
               log,
             })
         if (cardNudge) log(`reply to chat ${resolvedChatId}: card nudge given`)
@@ -10705,6 +10824,7 @@ function advanceChatCursor(chatId: string, id: number, adopt = false): void {
   // This daemon's own advance never goes to or past an email whose files are
   // still downloading, or one it let go undelivered (emailFileSavesFor). An
   // adopted value (the shared file, see adoptChatCursor) is never clamped.
+  if (!adopt && lanePositions.skipped.has(chatId)) return
   if (!adopt) id = emailCursorHolds.clamp(chatId, id)
   const seen = chatLastSeen.get(chatId) ?? 0
   if (id <= seen) return
@@ -13386,20 +13506,6 @@ function pendingLoginMethodCard(chatId: string): LoginMethodCard | null {
   return card
 }
 
-/**
- * The second lock (person lanes) for taps and question answers: once lanes
- * run, one given in a share recipient's own chat never reaches the owner's
- * session. A group or a meeting is nobody's own chat, though chatOwnership
- * calls it somebody else's once another member writes in the group or started
- * it (right for permission cards). The server gives both the owner's lane, so
- * a tap there goes where their messages go, or the app shows the choice and
- * the agent that asked never hears it.
- */
-function tapRefusedHere(chatId: string): boolean {
-  const sharedByMany = groupChatIds.has(chatId) || meetingChatIds.has(chatId)
-  return ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(chatId) && !sharedByMany })
-}
-
 /** Shared sign-in claim for direct, history and stream delivery. */
 function deliverLoginMethodAnswer(
   chatId: string, messageId: number, raw: unknown,
@@ -13408,11 +13514,7 @@ function deliverLoginMethodAnswer(
   const card = pendingLoginMethodCard(chatId)
   if (!card || card.messageId !== messageId) return
   if (updateDrainMode || !lockHeld || humanMessageEdits.isChatDeleted(chatId)) return
-  const lane = ownerLaneVerdict(raw)
-  if (!lane.deliver || ownerAnnounceRefused({ lanesOn: lanesOnForThisAgent, chatIsOthers: chatOwnership.isOthers(chatId) })) {
-    noteLaneMisroute('sign-in answer', messageId, lane.deliver ? 'a recipient chat' : lane.stamp)
-    return
-  }
+  if (holdLaneRow('tap', chatId, messageId, raw)) return
   // Claim synchronously, before any controller effect can notify or start a child.
   settleLoginMethodCard(card)
   rememberAnnouncedClick(messageId)
@@ -13583,11 +13685,7 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
   const card = postedButtonCards.get(mm.id)
   if (!card || card.chatId !== chatId || String(mm.chatId) !== chatId || card.settled || mm.sender !== 'assistant') return
   if (updateDrainMode || !lockHeld || humanMessageEdits.isChatDeleted(chatId)) return
-  const lane = ownerLaneVerdict(mm)
-  if (!lane.deliver || tapRefusedHere(chatId)) {
-    noteLaneMisroute('card answer', mm.id, lane.deliver ? 'a recipient chat' : lane.stamp)
-    return
-  }
+  if (mm.answeredAt && holdLaneRow('tap', chatId, mm.id, mm)) return
   if (!mm.answeredAt) {
     if (!(m.messageOptions ?? []).length) settlePostedButtonCard(mm.id)
     return
@@ -13629,7 +13727,8 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
     }), { action: { chatId: String(chatId), userId: readTapperUserId(payload) }, quiet: readTapperUserId(payload) === USER_ID ? { carried: true } : null })).catch((err) => log(`Failed to deliver button_clicked to Claude: ${err}`))
 }
 
-async function pollChat(chatId: string): Promise<void> {
+async function pollChat(chatId: string, from?: number): Promise<void> {
+  if (from === undefined && recovering.has(chatId)) return
   const loginCard = pendingLoginMethodCard(chatId)
   const pendingButtonCard = hasPendingPostedButtonCard(chatId)
   const freshButtonCard = hasPendingPostedButtonCard(chatId, true)
@@ -13659,7 +13758,7 @@ async function pollChat(chatId: string): Promise<void> {
   // cursor exists: the unanswered-inline-button baseline is in-memory and
   // lost on restart, and a delta window cannot contain the older assistant
   // rows that still have open buttons (see buildChatPollRequest).
-  const isBootPoll = !chatsPolledSinceBoot.has(chatId)
+  const isBootPoll = !from && !chatsPolledSinceBoot.has(chatId)
   // Read ONCE, before the fetch, and used for everything this poll decides
   // about the rows that fetch returns. It used to be read again after the
   // fetch, so a live message that landed while the read was in flight moved
@@ -13671,7 +13770,7 @@ async function pollChat(chatId: string): Promise<void> {
   // branch also looks at the cursor as it stands after the fetch, for
   // owedFrom only.) Under the cursor when a live message moved it past rows no
   // read has returned: see chatReadFloor.
-  const lastSeen = chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0
+  const lastSeen = from !== undefined ? from - 1 : chatReadFloor.get(chatId) ?? chatLastSeen.get(chatId) ?? 0
   // Taken before the fetch for the reason the cursor is: see chatBehindSocket.
   const startedAtEpoch = socketEpoch
   const editReadGeneration = humanMessageEdits.readGeneration
@@ -13684,8 +13783,8 @@ async function pollChat(chatId: string): Promise<void> {
     chatId,
     userId: USER_ID,
     lastSeen,
-    unansweredButtonCount: chatUnansweredButtons.get(chatId)?.size ?? 0,
-    forceFull: isBootPoll || oldestHuman !== undefined || loginCard !== null || pendingButtonCard,
+    unansweredButtonCount: from ? 0 : chatUnansweredButtons.get(chatId)?.size ?? 0,
+    forceFull: isBootPoll || (!from && (oldestHuman !== undefined || loginCard !== null || pendingButtonCard)),
   })
   // The email cursor holds this batch took (emailFileSavesFor), let go when it ends.
   const pollEmailReleases: Array<() => void> = []
@@ -13693,7 +13792,7 @@ async function pollChat(chatId: string): Promise<void> {
     const raw = await bgosGet(req.path, {
       cacheKey: req.cacheKey,
       callerAssistantId: ASSISTANT_ID,
-      ...(loginCard || freshButtonCard ? { conditional: false } : {}),
+      ...(from || loginCard || freshButtonCard ? { conditional: false } : {}),
     })
     // 304: byte-identical to a response we already fully processed.
     if (isNotModified(raw)) {
@@ -13701,7 +13800,9 @@ async function pollChat(chatId: string): Promise<void> {
       return
     }
     const firstPage = raw as ChatHistoryResponse
+    if (from && (!Array.isArray(firstPage.messages) || lanesOnForThisAgent !== false)) return
     if (!firstPage.messages?.length) {
+      if (from) finishLaneRead(chatId, from)
       noteChatReadAtEpoch(chatId, startedAtEpoch)
       // A chat read empty has been read: every row that lands from now on is new.
       // It gets a cursor to say so, and one that survives a restart, so its next
@@ -13793,6 +13894,7 @@ async function pollChat(chatId: string): Promise<void> {
     // the lock during it, or during a read of one page, delivers nothing and moves
     // no cursor. The catch below drops the validator, so whoever reads next gets rows.
     if (updateDrainMode || !lockHeld) throw new Error('stood down during a catch up read')
+    if (from && lanesOnForThisAgent !== false) return
 
     // Messages are returned oldest → newest by message id. Make sure we
     // operate on a stable ordered copy (defensive; the backend already
@@ -14044,12 +14146,12 @@ async function pollChat(chatId: string): Promise<void> {
     // or the bounded receipt is evicted. Settled cards cannot be reopened by
     // an older unanswered snapshot.
     for (const [id, card] of postedButtonCards) if (card.settled) nextUnanswered.delete(id)
-    // The second lock (person lanes) for taps: once lanes run for this agent,
-    // a tap in a share recipient's chat is that person's turn, never the
-    // owner's (lib/lane-core.mjs ownerAnnounceRefused).
-    if (announced.size > 0 && tapRefusedHere(chatId)) {
-      noteLaneMisroute('poll tap', [...announced].join(','), 'a recipient chat')
-      announced.clear()
+    const heldTaps = new Set<number>()
+    for (const { message } of data.messages) {
+      if ((announced.has(message.id) || askAnswered.includes(message.id)) && holdLaneRow('tap', chatId, message.id, message)) {
+        announced.delete(message.id)
+        heldTaps.add(message.id)
+      }
     }
     // Group threads: a stamped tap is a turn line in its group's lane, never the main session's.
     routeGroupPollTaps(announced, data.messages)
@@ -14065,10 +14167,9 @@ async function pollChat(chatId: string): Promise<void> {
     // row itself names the option, so it is recorded straight off it, and a
     // group it completes is announced once (announceCompleteAsks). The same
     // second lock as a tap.
-    if (askAnswered.length > 0 && tapRefusedHere(chatId)) {
-      noteLaneMisroute('poll ask answer', askAnswered.join(','), 'a recipient chat')
-    } else if (askAnswered.length > 0) {
+    if (askAnswered.length > 0) {
       for (const id of askAnswered) {
+        if (heldTaps.has(id)) continue
         const entry = data.messages.find((m) => m.message.id === id)
         const answer = entry ? askAnswerFromRow(entry as unknown as AskRow) : null
         if (answer) askTracker.record(id, answer)
@@ -14280,6 +14381,7 @@ async function pollChat(chatId: string): Promise<void> {
       // Group threads: a group's message goes to its own lane first; its backlog rows wait for one turn.
       if (routeGroupPollRow(msg, isBacklog ? groupPollBacklog : null)) continue
       // The second lock (person lanes), on the poll as on the socket.
+      if (!forwardedMessageIds.has(msg.message.id) && holdLaneRow('message', chatId, msg.message.id, msg.message, from !== undefined)) continue
       const pollLaneVerdict = ownerLaneVerdict(msg.message)
       if (!pollLaneVerdict.deliver) {
         noteLaneMisroute('poll', msg.message.id, pollLaneVerdict.stamp)
@@ -14758,8 +14860,15 @@ async function pollChat(chatId: string): Promise<void> {
     // this advance treats as handled.
     emailCursorHolds.settle(chatId, maxId)
     const readUpTo = advanceCursor({ lastSeen, maxId, pendingEmptyIds: pendingIds })
+    if (from) finishLaneRead(chatId, from)
+    // A chat the inbox does not list is the socket's alone (holdLiveFrame): a
+    // message that waited there leaves what a live one leaves, no saved position.
+    if (from && !monitoredChatIds.includes(chatId)) {
+      noteLiveFloor(chatId, from)
+      return
+    }
     advanceChatCursor(chatId, readUpTo)
-    settleChatReadFloor(chatId, readUpTo)
+    if (!lanePositions.skipped.has(chatId)) settleChatReadFloor(chatId, readUpTo)
 
     // Only now (everything processed without throwing) does this chat's boot
     // poll count as done; an error path retries as a boot poll so offline
@@ -15019,9 +15128,9 @@ function announceCompleteAsks(via: string): void {
     if (askDelivering.has(ask.askId)) continue
     // The second lock (person lanes), on every door: once lanes run, a card
     // in a share recipient's chat is that person's, never the owner's session.
-    if (tapRefusedHere(ask.chatId)) {
-      noteLaneMisroute('ask answer', ask.questions.map((q) => q.messageId).join(','), 'a recipient chat')
-      askTracker.withdraw(ask.askId)
+    if (announceRefusedIn(ask.chatId)) {
+      // Keep the group for its next tick while placement is pending.
+      void refreshLanesState()
       continue
     }
     askDelivering.add(ask.askId)
@@ -15179,7 +15288,7 @@ async function retireOrphanedAsks(via: string): Promise<void> {
     refreshAskTracker('retire')
     // This daemon's lane verdict, fresh while it holds the connection, also
     // decides whether the asker is told.
-    const refused = tapRefusedHere(ask.chatId)
+    const refused = announceRefusedIn(ask.chatId)
     // Why, for this session's event, read before the retire forgets the
     // group, from the asker's lease (after #284).
     const retiredBecause = askTracker.retiredBecause(ask)
@@ -15257,7 +15366,7 @@ function askWithdrawnContent(
   withdrawn: number,
   opts: { toAsker: boolean; retiredBecause?: AskRetiredBecause },
 ): { content: string; meta: Record<string, string> } | null {
-  if (tapRefusedHere(ask.chatId)) {
+  if (announceRefusedIn(ask.chatId)) {
     noteLaneMisroute('ask withdrawn', ask.questions.map((q) => q.messageId).join(','), 'a recipient chat')
     return null
   }
@@ -16590,7 +16699,7 @@ const stopPauseLane = new StopPauseLane({
  *  this daemon never pauses on a host whose owner was never offered Pause. */
 function stopGoalView(): StopGoalView {
   return {
-    pauseDeclared: declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }).includes('mission_pause'),
+    pauseDeclared: declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), browserHost: browserHost?.state === 'running', authMode: AUTH.mode }).includes('mission_pause'),
     held: goalHeld,
     attachedMissionId: goalMissionId,
     pending: goalPendingArm,
@@ -16922,7 +17031,7 @@ function approveGroupTool(input: { title: string; level: GroupLevel; toolName: s
     const ownHandler = input.level === 'full' ? handlePermissionRequest : null
     const run = ownHandler
       ? ownHandler(params)
-      : relayPermissionToOwner(params)
+      : relayPermissionToOwner(params, groupRequestTurn())
     void Promise.resolve(run)
       .catch((err) => log(`groups: a permission prompt could not be asked (${err instanceof Error ? err.name : 'error'})`))
       .finally(() => {
@@ -17179,7 +17288,7 @@ function reconcilePendingThreads(why: string): void {
       // Nor once an update has drained: a turn started now would die with the restart, and the reconnect reads again.
       if (!answer.ok || !channelArmed || updateDrainMode) return 0
       // no-cache: an ETag 304 would hide turns this new process never ran.
-      return threadLanes.reconcile(() => bgosGet(threadsPendingPath(assistantIds), { headers: { 'Cache-Control': 'no-cache' } }), { assistantIds })
+      return threadLanes.reconcile(() => bgosGet(threadsPendingPath(assistantIds), { headers: { 'Cache-Control': 'no-cache' } }), { assistantIds, ownerUserId: USER_ID })
     })
     .then((started) => { if (started > 0) log(`threads: ${started} pending thread turn(s) started (${why})`) })
     .catch((err) => log(`threads: pending reconcile failed (${why}): ${err instanceof Error ? err.name : 'error'}`))
@@ -17948,13 +18057,14 @@ function updateDrainSnapshot() {
 }
 
 /**
- * What an update's drain waits for: the fresh work above, and thread work, which a restart would stop. Tool admission
- * reads it too: while a thread runs, the restart is not committed, so a tool call is not refused. A click on a plugin
- * install that goes ahead at 45 s is the exception: it has committed, and the restart can cut off a call admitted then.
+ * What an update's drain waits for: the fresh work above, thread work, which a restart would stop, and a sharing notice
+ * still being answered, which the next start would send again. Tool admission reads it too: while a thread runs, the
+ * restart is not committed, so a tool call is not refused. A click on a plugin install that goes ahead at 45 s is the
+ * exception: it has committed, and the restart can cut off a call admitted then.
  */
 function restartDrainSnapshot() {
   const snapshot = updateDrainSnapshot()
-  return { ...snapshot, activeOperations: snapshot.activeOperations + liveThreadWork(laneWork, asideForks) }
+  return { ...snapshot, activeOperations: snapshot.activeOperations + liveThreadWork(laneWork, asideForks) + notifying.size }
 }
 
 const updateRpc = new UpdateRpcHandler({
@@ -18640,6 +18750,7 @@ async function waitForHumanEditCatchup(chatId: string): Promise<boolean> {
 
 /** Deliver a replacement without executing commands from its quoted words. */
 async function forwardHumanEdit(view: StreamMessageView, transport: 'poll' | 'ws' | 'stream', readGeneration?: number): Promise<boolean> {
+  if (holdLaneRow('edit', view.chatId, view.messageId, view.raw)) return false
   if (!channelArmed || updateDrainMode || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return false
   if (transport !== 'poll' && !await waitForHumanEditCatchup(view.chatId)) return false
   return humanMessageEdits.deliverEdit(view, async (edited, originalMeta) => {
@@ -18707,7 +18818,7 @@ async function applyHumanEdit(payload: unknown): Promise<void> {
   const raw = payload as Record<string, unknown> | null
   if (!raw || (raw.assistantId != null && String(raw.assistantId) !== String(ASSISTANT_ID))) return
   const view = viewStreamMessage({ seq: 0, kind: 'message_edited', chatId: null, messageId: null, payload: raw }, ASSISTANT_ID)
-  if (!view || !view.chatId || humanMessageEdits.isDeleted(view) || !ownerLaneVerdict(view.raw).deliver) return
+  if (!view || !view.chatId || humanMessageEdits.isDeleted(view) || holdLaneRow('edit', view.chatId, view.messageId, view.raw)) return
   if (humanMessageEdits.has(view)) await forwardHumanEdit(view, 'ws')
   else humanMessageEdits.notePending(view)
 }
@@ -18841,6 +18952,7 @@ async function forwardStreamInbound(
   // Group threads: a group's message goes to its own lane first.
   if (routeGroupStreamView(view, transport)) return
   // The second lock (person lanes), on the stream as on the socket and poll.
+  if (holdLaneRow('message', view.chatId, view.messageId, view.raw)) return
   const streamLaneVerdict = ownerLaneVerdict(view.raw)
   if (!streamLaneVerdict.deliver) {
     noteLaneMisroute('stream', view.messageId, streamLaneVerdict.stamp)
@@ -18852,7 +18964,6 @@ async function forwardStreamInbound(
   // same ordering the poll path uses.
   rememberForwarded(view.messageId)
   rememberSessionHandle(chatId, view.sessionHandle)
-
   // The owner's sign-in code (see the poll site). This rail claimed the id
   // above, so the other two will never offer this message: without this call
   // here a code arriving on the stream would be forwarded to the model.
@@ -19190,9 +19301,8 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
     log(`button_clicked SKIPPED for the main session: message ${view.messageId} is a group's tap, which only its group lane may take (streamAuthority=${authorityAtReceipt})`)
     return
   }
-  const tapLaneVerdict = ownerLaneVerdict(view.raw)
-  if (!tapLaneVerdict.deliver || tapRefusedHere(chatId)) {
-    noteLaneMisroute('stream tap', view.messageId, tapLaneVerdict.deliver ? 'a recipient chat' : tapLaneVerdict.stamp)
+  if (holdLaneRow('tap', chatId, view.messageId, view.raw)) {
+    log(`button_clicked SKIPPED for now: message ${view.messageId} is a person's, or person lanes are not confirmed yet (streamAuthority=${authorityAtReceipt})`)
     return
   }
   // A question of a pending ask group (lib/ask-tracker.ts), answered however
@@ -19851,14 +19961,55 @@ async function initUpdateStream(): Promise<void> {
 
 // ── Person lanes, the owner's side (shared agents Phase 3, P3) ───────────────
 //
-// lib/lane-owner.ts holds the logic; this is the wiring. Everything here is
-// INERT until the server says lanes are on for this agent (`lanes_state`), so
-// with PERSON_LANES_ENABLED off, an old backend, or a pairing outside the
-// allow list, the owner's chat path is exactly today's. The one part that is
-// always on is the second lock (ownerLaneVerdict): a delivery the backend
-// stamped for a PERSON never runs in the owner's lane, whatever else is wrong.
+const lanePositions = new LanePositions(pathJoin(homedir(), '.bgos-agent', String(ASSISTANT_ID), 'lane-delivery'), log)
+let lanesOnForThisAgent: boolean | null = null
+const recovering = new Set<string>()
+const readAgain = new Set<string>()
+const notifying = new Map<string, Promise<void>>()
+let noticesStopped = false
 
-let lanesOnForThisAgent = false
+/** One sharing notice. A stopping agent starts none: the next start sends it. */
+async function sendSharingNotice(chat: string, text: string): Promise<void> {
+  if (noticesStopped) throw new Error('stopping')
+  await sendDaemonText(chat, text)
+}
+
+/** Settles once every notice already at the server is also saved as sent, so the next start does not send it again. */
+function stopSharingNotices(): Promise<unknown> {
+  noticesStopped = true
+  return Promise.all(notifying.values())
+}
+
+function finishLaneRead(chat: string, from: number) {
+  if (lanesOnForThisAgent === false && lanePositions.skipped.get(chat) === from && !readAgain.has(chat)) lanePositions.forget(chat)
+}
+
+function checkLanePositions() {
+  if (!channelArmed || !lockHeld || updateDrainMode) return
+  const on = lanesOnForThisAgent
+  const owner = chatOwnership.ownerChats().find(id => mainChatIds.includes(id))
+  const notify = (chat: string, work: () => Promise<void>) => {
+    if (noticesStopped || notifying.has(chat) || chatOwnership.isOwners(chat) || groupChatIds.has(chat) || meetingChatIds.has(chat)) return
+    notifying.set(chat, work().catch(() => log('A sharing notice will be retried.')).finally(() => notifying.delete(chat)))
+  }
+  for (const [chat, from] of lanePositions.skipped) {
+    if (on === true) lanePositions.forget(chat)
+    else if (on === null) notify(chat, () => lanePositions.warn(chat, owner, sendSharingNotice))
+    else if (!recovering.has(chat)) {
+      recovering.add(chat)
+      void pollChat(chat, from).finally(() => {
+        recovering.delete(chat)
+        if (readAgain.delete(chat)) checkLanePositions()
+      })
+    }
+  }
+  for (const [chat, id] of lanePositions.stamped) {
+    if (id <= 0) continue
+    if (on === false) notify(chat, () => lanePositions.switchedOff(chat, id, sendSharingNotice))
+    else lanePositions.checkTaken(chat)
+  }
+}
+
 let laneDrainTimer: ReturnType<typeof setInterval> | null = null
 const LANE_DRAIN_MS = 5_000
 /** The second lock in the owner's lane: refuse, log, never acknowledge. */
@@ -19868,8 +20019,11 @@ function noteLaneMisroute(transport: string, messageId: unknown, stamp: string):
 
 const LANE_OWNER_DEPS = {
   assistantId: String(ASSISTANT_ID),
+  ownerUserId: USER_ID,
   home: homedir(),
   stateRoot: process.env.BGOS_PLUGIN_STATE_DIR,
+  // The same value a supervisor gets (supervisorEnv keeps CLAUDE_CONFIG_DIR as it is).
+  ownerConfigDir: process.env.CLAUDE_CONFIG_DIR,
   log: (line: string) => log(`person lanes: ${line}`),
 }
 
@@ -19892,7 +20046,7 @@ async function answerStoppedLaneMemory(frame: Parameters<LaneMemoryRpcHandler['h
   if (String(frame.assistantId) !== String(ASSISTANT_ID)) return
   if (!lanesOnForThisAgent) {
     try {
-      await onLanesState(await bgosGet('integrations/lanes/state'))
+      await refreshLanesState()
     } catch (err) {
       log(`person lanes: lanes/state unreadable: ${String(err)}`)
     }
@@ -19925,19 +20079,75 @@ function startLaneSupervisor(userId: string): void {
   child.unref()
 }
 
-async function onLanesState(frame: unknown): Promise<void> {
+// A newer socket answer always wins over a read from an earlier connection.
+let laneGeneration = 0
+let lastConfirmedLanes: boolean | null = null
+let stateRead: Promise<boolean | null> | null = null
+// A private session needs a pairing. An account key connection can run none, and
+// the server answers its question with a 401, so sharing is off there and is never asked.
+const LANES_NEED_ASKING = AUTH.mode === 'pairing'
+const LANES_OFF_ANSWER = { assistants: [{ assistantId: ASSISTANT_ID, lanesOn: false }] }
+const sharingRefusal = new SharingRefusal()
+function forgetLanesState() {
+  laneGeneration++
+  stateRead = null
+  lanesOnForThisAgent = LANES_NEED_ASKING ? null : false
+}
+
+function onLanesState(frame: unknown) {
   const on = lanesOnFor(frame, String(ASSISTANT_ID))
-  if (on === null) return
-  if (on !== lanesOnForThisAgent) log(`person lanes: the server says lanes are ${on ? 'ON' : 'off'} for this agent`)
-  lanesOnForThisAgent = on && laneSupport().ok
-  await drainLaneEventsOnce()
+  laneGeneration++
+  stateRead = null
+  if (on === false) lanePositions.refreshTaken()
+  if (on !== null && on !== lastConfirmedLanes) {
+    lastConfirmedLanes = on
+    log(`person lanes: ${frame === LANES_OFF_ANSWER ? 'lanes count as off' : `the server says lanes are ${on ? 'ON' : 'off'}`} for this agent`)
+    lanePositions.confirmed(on)
+    if (on) lanePositions.publishOwner(USER_ID)
+  }
+  lanesOnForThisAgent = on
+  checkLanePositions()
+  if (on !== null) void drainLaneEventsOnce()
+}
+
+function refreshLanesState(): Promise<boolean | null> {
+  if (stateRead) return stateRead
+  const generation = laneGeneration
+  lanesOnForThisAgent = null
+  stateRead = (async () => {
+    let state: unknown = null
+    if (!LANES_NEED_ASKING) state = LANES_OFF_ANSWER
+    else try {
+      state = await bgosGet('integrations/lanes/state', { conditional: false })
+      if (lanesOnFor(state, String(ASSISTANT_ID)) !== null) sharingRefusal.answered()
+    } catch (err) {
+      const status = /^GET (\d{3}): /.exec((err as Error)?.message ?? '')?.[1]
+      if (status === '404') {
+        sharingRefusal.answered()
+        state = LANES_OFF_ANSWER
+      } else if ((status === '401' || status === '403') && sharingRefusal.refused(lanePositions.wasOn())) state = LANES_OFF_ANSWER
+    }
+    if (generation === laneGeneration && lockHeld) onLanesState(state)
+    return lanesOnForThisAgent
+  })()
+  return stateRead
+}
+
+function resumeLaneChecks() {
+  checkLanePositions()
+  if (lanesOnForThisAgent === null) void refreshLanesState()
 }
 
 // Old person supervisors must stop even before the backend sends lane state.
 // Every check stays gated on the owner daemon's lock below.
 function startLaneChecks(): void {
   if (!laneDrainTimer) {
-    laneDrainTimer = setInterval(() => void drainLaneEventsOnce(), LANE_DRAIN_MS)
+    laneDrainTimer = setInterval(() => {
+      if (!lockHeld || !channelArmed) return
+      void drainLaneEventsOnce()
+      checkLanePositions()
+      if (lanesOnForThisAgent !== false && (lanePositions.skipped.size || [...lanePositions.stamped.values()].some(id => id > 0))) void refreshLanesState()
+    }, LANE_DRAIN_MS)
     laneDrainTimer.unref?.()
   }
   void drainLaneEventsOnce()
@@ -20057,6 +20267,17 @@ function handleUnboundBeforeArm(): void {
   unboundFrames.onArmed()
 }
 
+const laneReactionIds = new Set<string>()
+async function deliverLaneReaction(frame: unknown): Promise<void> {
+  const card = reactionCard(frame, ASSISTANT_ID)
+  if (!card) return
+  await channelNotify(() => {
+    const marker = card.meta.user_id === USER_ID ? '' : ' ' + PRIVATE_UNTRACKED_TAG
+    const content = privateTurns.tagRawCard(card.content + marker).replace(/\n/g, ' ')
+    return { content, meta: card.meta }
+  }, { action: { chatId: card.meta.chat_id, userId: card.meta.user_id } })
+}
+
 function connectWebsocket(): void {
   // Drawn ONCE per process, so 51 daemons dropped by one nginx reload do not
   // all come back inside the same second and meet a cold auth cache. See
@@ -20090,6 +20311,14 @@ function connectWebsocket(): void {
     // Threads phase 1: a turn the person sent while this daemon was away is
     // run now (also when the channel arms, for the first connect after boot).
     reconcilePendingThreads('ws connect')
+    // Lanes switched off while this daemon was away are not announced: ask.
+    if (lockHeld) {
+      forgetLanesState()
+      void refreshLanesState()
+    }
+    // The browser host compares who may still use the owner's sites with the
+    // server after every (re)connect of this daemon.
+    try { if (existsSync(pathJoin(homedir(), '.bgos-agent', String(ASSISTANT_ID), 'vault-people-access.json'))) queueAccessReconcile({ agentRoot: joinPath(homedir(), '.bgos-agent'), assistantId: String(ASSISTANT_ID) }) } catch { /* the host's own timer and connect cover it */ }
     // A brain saved while this daemon was away applies now.
     void catchUpBrain('ws connect')
     // Pending ask groups are read again on every connect: an answer given
@@ -20147,6 +20376,7 @@ function connectWebsocket(): void {
   })
 
   realtimeSocket.on('disconnect', (reason: string) => {
+    forgetLanesState()
     skillSaves.advertise(null)
     log(`WS disconnected: ${reason}, polling resumes normal cadence`)
   })
@@ -20180,7 +20410,7 @@ function connectWebsocket(): void {
   realtimeSocket.on('voice_rpc', whenArmed('voice_rpc', (payload: any) => {
     if (updateDrainMode) return
     try {
-      const frame = normalizeVoiceRpc(payload)
+      const frame = normalizeVoiceRpc(payload, USER_ID, [String(ASSISTANT_ID)])
       if (!frame) return
       log(`voice_rpc received (op=${rpcLogOp(frame.op)}, rpc=${rpcLogTag(frame.rpcId)})`)
       lastVoiceFrameAtMs = Date.now()
@@ -20443,16 +20673,23 @@ function connectWebsocket(): void {
       // landed after the connect does not drop the person's turn.
       if (!lanesOnForThisAgent) {
         try {
-          await onLanesState(await bgosGet('integrations/lanes/state'))
+          await refreshLanesState()
         } catch (err) {
           log(`person lanes: lanes/state unreadable: ${String(err)}`)
         }
       }
-      handleLaneWake(frame, lanesOnForThisAgent, { ...LANE_OWNER_DEPS, startSupervisor: startLaneSupervisor })
+      // The server's word is not enough: this computer must be able to run a locked session.
+      handleLaneWake(frame, lanesOnForThisAgent === true && laneSupport().ok, { ...LANE_OWNER_DEPS, startSupervisor: startLaneSupervisor })
     })()
   }))
   realtimeSocket.on('lane_revoked', whenArmed('lane_revoked', (frame: unknown) => {
     handleLaneRevoked(frame, LANE_OWNER_DEPS)
+  }))
+  // A person lost access to a shared login: this daemon is in
+  // the pairing room and the browser host is not, so the change is queued for
+  // the host (lib/person-access.mjs), which clears that person's browser.
+  realtimeSocket.on('vault_person_access_changed', whenArmed('vault_person_access_changed', (frame: unknown) => {
+    queueAccessChange({ agentRoot: joinPath(homedir(), '.bgos-agent'), assistantId: String(ASSISTANT_ID), frame })
   }))
 
   // An agent deleted in HOAI (see onAssistantUnbound). Never acked, so the
@@ -20490,26 +20727,30 @@ function connectWebsocket(): void {
     if (routeGroupDelivery([frame], {
       key: groupReactionKey(String(frame.reactionId), card), messageId: frame.messageId, text: groupReactionText(card),
     }, 'socket reaction')) return
-    if (!ownerLaneVerdict(frame).deliver) return
-    void trackMessageOperation(() => channelNotify(() => {
-      const marker = card.meta.user_id === USER_ID ? '' : ' ' + PRIVATE_UNTRACKED_TAG
-      // Keep the transport's provenance tags on the same line as this short answer.
-      const content = privateTurns.tagRawCard(card.content + marker).replace(/\n/g, ' ')
-      return { content, meta: card.meta }
-    }, { action: { chatId: card.meta.chat_id, userId: card.meta.user_id } })).catch((err) => log(`reaction delivery failed: ${String(err)}`))
+    const chatId = String(frame.chatId), messageId = Number(frame.messageId)
+    const row = { kind: 'reaction' as const, chatId, messageId, raw: frame }
+    void trackMessageOperation(async () => {
+      // Reactions are live events. Check this event once at admission. Only
+      // a fresh off answer can admit an unstamped private reaction.
+      if (!readLaneStamp(frame) && lanesOnForThisAgent !== false && destination(row) !== 'OWNER') {
+        await refreshLanesState()
+      }
+      if (!channelArmed || holdLaneRow('reaction', chatId, messageId, frame, true)) return
+      const key = eventKey(row)
+      if (laneReactionIds.has(key)) return
+      laneReactionIds.add(key)
+      if (laneReactionIds.size > 4096) laneReactionIds.delete(laneReactionIds.values().next().value!)
+      await deliverLaneReaction(frame)
+    }).catch(() => log('reaction delivery failed'))
   }))
 
   realtimeSocket.on('inbound_message', whenArmed('inbound_message', (payload: any) => {
     if (updateDrainMode) return
     // Group threads: a group's message goes to its own lane first.
     if (routeGroupSocketInbound(payload)) return
-    // The second lock (person lanes): a delivery stamped for a person's lane
-    // never runs in the owner's. No stamp is today's path, untouched.
-    const laneVerdict = ownerLaneVerdict(payload)
-    if (!laneVerdict.deliver) {
-      noteLaneMisroute('socket', payload?.messageId ?? payload?.message_id, laneVerdict.stamp)
-      return
-    }
+    const chatId = String(payload?.chatId ?? payload?.chat_id ?? '')
+    const messageId = Number(payload?.messageId ?? payload?.message_id)
+    if (holdLaneRow('message', chatId, messageId, payload)) return
     // Agent Update Stream (flag-gated): a stamped event routes through the
     // consumer's seq arithmetic; the apply callback is the EXACT legacy
     // delivery below (deliverWsInbound). Flag off, no stream mode, or an
@@ -20573,7 +20814,7 @@ function connectWebsocket(): void {
   // The legacy inbound delivery body, shared verbatim by the direct path
   // above and the stream-stamped apply. Hoisted declaration so the handler
   // registration can precede it.
-  function deliverWsInbound(payload: any, emailSaves?: Array<EmailFileSave | null>): void {
+  function deliverWsInbound(payload: any, emailSaves?: Array<EmailFileSave | null>, admitted = false): void {
     // The other half of the stand-down. The poll tick is gated in main(), but
     // the WebSocket is the primary delivery path while it is healthy and it
     // bumps the same shared cursor, so a daemon that has lost the pairing lock
@@ -20595,6 +20836,7 @@ function connectWebsocket(): void {
       }
       const latest = initialView ? humanMessageEdits.latest(initialView) : null
       if (latest) payload = { ...payload, ...latest.raw, text: latest.text }
+      if (!admitted && holdLaneRow('message', String(payload?.chatId ?? payload?.chat_id ?? ''), messageId, payload)) return
       // An email whose files the owner lets the agent read (read attachments):
       // fetch and save them first, then deliver through this same function.
       // Nothing is claimed and no cursor moves until then, so a poll that
@@ -20608,7 +20850,7 @@ function connectWebsocket(): void {
         void trackMessageOperation(async () => {
           const prepared = await emailFileSavesFor(payload, payload?.files, { chatId: heldChatId, messageId })
           try {
-            deliverWsInbound(payload, prepared?.saves ?? [])
+            deliverWsInbound(payload, prepared?.saves ?? [], admitted)
           } finally {
             // Delivered here, or by the poll meanwhile (both claim the id), or
             // refused (stood down, not re-armed yet): only the first two let
@@ -22235,7 +22477,9 @@ async function main(): Promise<void> {
     // validated is not read as a crash. Never on a fault: uncaughtException and main().catch do not come through
     // here, and the fault handlers' broken pipe on some other stream is 'broken-pipe', never a clean end.
     idleUpdate?.noteEnded(isCleanEnd(cause))
-    // Give session-death clears a bounded chance before releasing authority.
+    const noticesSaved = stopSharingNotices()
+    // Give session-death clears, and the answer to a sharing notice already
+    // sent, a bounded chance before releasing authority.
     // SIGKILL and a failed backend still rely on the server's lease expiry.
     const finish = () => {
       // A clean stop takes the published state away (only when it is ours), so
@@ -22262,7 +22506,7 @@ async function main(): Promise<void> {
       process.exit(code)
     }
     void Promise.race([
-      workingStopped,
+      Promise.all([workingStopped, noticesSaved]),
       new Promise<void>(resolve => setTimeout(resolve, 2000)),
     ]).finally(finish)
   }
@@ -22797,6 +23041,7 @@ async function main(): Promise<void> {
       socketEpoch++
       channelArmed = true
       connectedSince = Date.now()
+      resumeLaneChecks()
       channelEverArmed = true
       resetDeliveryProof()
       startHookIntakeIfHolder()
@@ -23650,7 +23895,7 @@ async function main(): Promise<void> {
       // CLI's composer, and lib/compact-capability.ts can discover that up to
       // thirty minutes after boot. See lib/declared-capabilities.ts.
       capabilities: () => [
-        ...declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }),
+        ...declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), browserHost: browserHost?.state === 'running', authMode: AUTH.mode }),
       ],
       // One-click update telemetry (wire contract v1): the newest version this
       // daemon found at its own pinned source (origin/main for a clone, the
@@ -23757,6 +24002,7 @@ async function main(): Promise<void> {
     }
     channelArmed = true
     connectedSince = Date.now()
+    resumeLaneChecks()
     channelEverArmed = true
     // Last, with the lock proven ours one line above: start draining this
     // session's hook spool. Only the holder consumes (see the guard inside).
@@ -23804,6 +24050,8 @@ async function main(): Promise<void> {
         // Who the pending cards belong to, seen now: the arm below can take a
         // while (fourth review of #282, Important 2).
         refreshAskTracker('promotion')
+        lanePositions.restore()
+        forgetLanesState()
         lockHeartbeat?.start()
         privateLockGained()
         armIdleUpdate()
@@ -23874,6 +24122,8 @@ async function main(): Promise<void> {
     // while the (slow) arm runs.
     lockHeld = true
     connectedSince = Date.now()
+    lanePositions.restore()
+    forgetLanesState()
     privateLockGained()
     armIdleUpdate()
     startLaneChecks()
