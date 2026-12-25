@@ -699,6 +699,12 @@ const SOURCE_FILE = /\.(c|m)?[jt]sx?$/
 let sourcesRead: Record<string, string> | null = null
 /** Each file's first parsed tree, reused while its text is the same. Nothing here writes to a tree. */
 const treesKept = new Map<string, ts.SourceFile>()
+/** Each tree's nodes in source order, listed on its first use and kept with it (see nodesOf). */
+const nodesKept = new WeakMap<ts.SourceFile, ts.Node[]>()
+/** Each tree's const names, listed on the first lookup and kept with the tree (see constInitsOf). */
+const constInitsKept = new WeakMap<ts.SourceFile, Map<string, ts.Expression>>()
+/** How many times the module guard walked a whole tree; the speed case holds it down. */
+let treeWalks = 0
 
 /** Whether the source walk reads a file at this path from the root: a source file outside test/ and node_modules. */
 function walkReads(rel: string): boolean {
@@ -945,21 +951,13 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     return sf
   }
   /** Whether a file holds one of the known computed import() calls. */
-  const hasKnownComputed = (rel: string, sf: ts.SourceFile): boolean => {
-    let yes = false
-    const v = (n: ts.Node): void => {
-      if (
+  const hasKnownComputed = (rel: string, sf: ts.SourceFile): boolean =>
+    nodesOf(sf).some(
+      (n) =>
         ts.isCallExpression(n) &&
         n.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        COMPUTED_IMPORTS_KNOWN.has(`${rel}: ${n.getText(sf)}`)
-      ) {
-        yes = true
-      }
-      ts.forEachChild(n, v)
-    }
-    v(sf)
-    return yes
-  }
+        COMPUTED_IMPORTS_KNOWN.has(`${rel}: ${n.getText(sf)}`),
+    )
   /**
    * Every specifier a file loads: import, export from, a plain import(), and
    * (h) in a file holding a known computed import(), every relative string it
@@ -968,7 +966,7 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
   const specifiersOf = (rel: string, sf: ts.SourceFile): string[] => {
     const specs: string[] = []
     const known = hasKnownComputed(rel, sf)
-    const visit = (node: ts.Node): void => {
+    for (const node of nodesOf(sf)) {
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
         node.moduleSpecifier &&
@@ -985,9 +983,7 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
       } else if (known && ts.isStringLiteralLike(node) && node.text.startsWith('.')) {
         specs.push(node.text)
       }
-      ts.forEachChild(node, visit)
     }
-    visit(sf)
     return specs
   }
   // (d) Everything the daemon loads from server.ts, test/ included.
@@ -1008,25 +1004,7 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
   const isConcat = (n: ts.Node | undefined): n is ts.BinaryExpression =>
     !!n && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken
   /** (j) A const name's initializer in the same file (its first const declaration); undefined when none. */
-  const constInit = (sf: ts.SourceFile, name: string): ts.Expression | undefined => {
-    let found: ts.Expression | undefined
-    const v = (n: ts.Node): void => {
-      if (found) return
-      if (
-        ts.isVariableDeclaration(n) &&
-        ts.isIdentifier(n.name) &&
-        n.name.text === name &&
-        n.initializer &&
-        ts.isVariableDeclarationList(n.parent) &&
-        n.parent.flags & ts.NodeFlags.Const
-      ) {
-        found = n.initializer
-      }
-      ts.forEachChild(n, v)
-    }
-    v(sf)
-    return found
-  }
+  const constInit = (sf: ts.SourceFile, name: string): ts.Expression | undefined => constInitsOf(sf).get(name)
   /**
    * (e) The literal text of a string expression with its + and template parts
    * folded, and (j) a const name folded to its initializer, an array literal's
@@ -1073,7 +1051,10 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     const sf = parse(name)
     if (!sf) continue
     const loads = reachable.has(name)
-    const visit = (node: ts.Node): void => {
+    /** The one plain import's specifier, the one string allowed to name the store. */
+    let allowed: ts.Node | undefined
+    for (const node of nodesOf(sf)) {
+      if (node === allowed) continue
       // (g) A specifier that should name a plugin file and names none is refused where the daemon loads it.
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
@@ -1106,9 +1087,8 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
           bindings.elements.map((e) => e.name.text).sort().join() === 'heldLimitFilePath,openHeldLimitStore'
         if (plain) {
           plainImports++
-          // Its specifier is the one string allowed to name the store.
-          ts.forEachChild(node, (child) => (child === node.moduleSpecifier ? undefined : visit(child)))
-          return
+          allowed = node.moduleSpecifier
+          continue
         }
         out.push(`${name}: reaches the store: ${node.getText(sf).slice(0, 90)}`)
       }
@@ -1165,9 +1145,7 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
         const s = literalText(node.argumentExpression, sf)
         if (s !== null && (LOADERS.has(s) || s === 'constructor')) out.push(`${name}: reaches ${s} by a const key`)
       }
-      ts.forEachChild(node, visit)
     }
-    visit(sf)
   }
   if (plainImports !== 1) out.push(`server.ts: ${plainImports} plain imports of the store, not 1`)
   // (k) Code the parser does not read is matched as raw text: no line of it may name the held stop.
@@ -1175,6 +1153,50 @@ function heldStoreModuleProblems(files: Record<string, string>, unwalked: Record
     if (NAMES_IT.test(text)) out.push(`${rel}: names the held stop in code the parser does not read`)
   }
   return out
+}
+
+/**
+ * Every node of one file in source order, a parent before its children. The
+ * guard's rules read this list, so each rule still sees every node of every
+ * file for every mutant, and only a tree not seen before is walked.
+ */
+function nodesOf(sf: ts.SourceFile): ts.Node[] {
+  const kept = nodesKept.get(sf)
+  if (kept) return kept
+  treeWalks++
+  const nodes: ts.Node[] = []
+  const visit = (n: ts.Node): void => {
+    nodes.push(n)
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  nodesKept.set(sf, nodes)
+  return nodes
+}
+
+/**
+ * Rule (j)'s const names of one file, each with the initializer of its first
+ * const declaration in source order. They are listed once per tree: a walk per
+ * name looked up was about 6800 walks of whole files for each judged mutant.
+ */
+function constInitsOf(sf: ts.SourceFile): Map<string, ts.Expression> {
+  const kept = constInitsKept.get(sf)
+  if (kept) return kept
+  const inits = new Map<string, ts.Expression>()
+  for (const n of nodesOf(sf)) {
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.initializer &&
+      ts.isVariableDeclarationList(n.parent) &&
+      n.parent.flags & ts.NodeFlags.Const &&
+      !inits.has(n.name.text)
+    ) {
+      inits.set(n.name.text, n.initializer)
+    }
+  }
+  constInitsKept.set(sf, inits)
+  return inits
 }
 
 /** An identifier that names a type only (`fn: Function`), which loads nothing. */
@@ -1480,6 +1502,31 @@ test('stuckfix11 N1: rule (a), the computed import() refusal and the .concat fol
   // (j) a string's .concat(...) is folded before it is matched.
   const concat = withBody("writeFileSync(pathJoin(agentStateDir(homedir(), ASSISTANT_ID) ?? '', 'held'.concat('-limit.json')), 'null')\n")
   assert.ok(concat.some((p) => p.startsWith('server.ts: "held-limit.json"')), concat.join('\n'))
+})
+
+test('(j) a const name folds to its first const declaration in the file, and a let never counts', () => {
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const openLine = 'const heldLimitStore = openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID))\n'
+  const named = (declared: string): boolean =>
+    heldStoreModuleProblems({
+      ...walkedSources({}),
+      'server.ts': src.replace(openLine, `${openLine}${declared}writeFileSync(foldedStem + '-limit.json', 'null')\n`),
+    }).some((p) => p.startsWith('server.ts: "held-limit.json"'))
+  assert.equal(named("{ const foldedStem = 'held' }\n{ const foldedStem = 'other' }\n"), true, 'the first const is read')
+  assert.equal(named("{ const foldedStem = 'other' }\n{ const foldedStem = 'held' }\n"), false, 'a later const is not')
+  assert.equal(named("{ let foldedStem = 'other' }\n{ const foldedStem = 'held' }\n"), true, 'a let before it is passed over')
+})
+
+test('speed: a judged mutant walks only the tree of the file it changes, never an unchanged one again', () => {
+  // One walk of a whole file per const name looked up was about 6800 walks and
+  // 5 s for each judged mutant, and this file passed the 270 s idle limit of a
+  // Windows runner. A count, not a clock, so a slow machine cannot fail it.
+  const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
+  const judge = (server: string): string[] => heldStoreModuleProblems({ ...walkedSources({}), 'server.ts': server })
+  assert.deepEqual(judge(src), [])
+  const before = treeWalks
+  assert.deepEqual(judge(src + 'void 0\n'), [])
+  assert.equal(treeWalks - before, 1, 'only the changed server.ts is walked')
 })
 
 test('stuckfix11 (b): a lib file that reaches the store by a # specifier is refused itself, not only through package.json', () => {
