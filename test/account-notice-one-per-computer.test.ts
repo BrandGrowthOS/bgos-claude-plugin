@@ -166,7 +166,9 @@ test('two daemons look at the same moment, before either has claimed the change:
   assert.ok(first.reasons.includes('told_for_computer'))
 })
 
-test('daemons on threads of their own, let go at the same moment, twenty times over: one note each time', async (t) => {
+/** Four daemons on threads of their own, let go at the same moment, twenty times over: how many notes each time brought.
+ *  `alone`: each takes itself for the only agent here, so the one with the claim posts at its first look. */
+async function race(t: TestContext, { alone, looks }: { alone: boolean; looks: number }): Promise<number[]> {
   const c = computer(t)
   const threads = 4
   const rounds = 20
@@ -178,16 +180,18 @@ test('daemons on threads of their own, let go at the same moment, twenty times o
     const gate = new Int32Array(d.gate)
     ;(async () => {
       const { createAccountNoticeIntake } = await import(d.lib)
-      let posts = 0
+      const posts = []
       for (let round = 0; round < d.rounds; round++) {
         const home = join(d.home, 'round-' + round), dir = join(home, '.bgos-agent', d.id)
         fs.mkdirSync(dir, { recursive: true })
+        if (d.alone) fs.writeFileSync(join(home, '.bgos-agent', 'credentials-901.json'), '{}')
+        posts.push(0)
         fs.writeFileSync(join(dir, 'answer'), JSON.stringify({ outcome: 'answered', answeredAt: '2026-01-02T03:04:05.000Z' }))
         let now = Date.now()
         const intake = createAccountNoticeIntake({
           statusPaths: [], postedPath: join(dir, 'p'), running: { path: join(dir, 'answer'), postedPath: join(dir, 'a') },
           readFile: (p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null), mtimeMs: (p) => (fs.existsSync(p) ? now : null), writeFile: (p, s) => fs.writeFileSync(p, s),
-          post: async () => { posts++; return true }, now: () => now, log: () => {},
+          post: async () => { posts[round]++; return true }, now: () => now, log: () => {},
           computer: { home, server: 's', userId: 'u', accountFile: d.accountFile, assistantId: d.id, agentName: () => null },
         })
         const together = () => {
@@ -195,20 +199,28 @@ test('daemons on threads of their own, let go at the same moment, twenty times o
           if (Atomics.add(gate, 0, 1) === d.threads - 1) { Atomics.store(gate, 0, 0); Atomics.add(gate, 1, 1); Atomics.notify(gate, 1) }
           else while (Atomics.load(gate, 1) === mine) Atomics.wait(gate, 1, mine, 1000)
         }
-        for (let i = 0; i < 30; i++) { together(); await intake.tick(); now += 3000 }
+        for (let i = 0; i < d.looks; i++) { together(); await intake.tick(); now += 3000 }
       }
       parentPort.postMessage(posts)
     })()`
   c.signIn('B')
   const counts = await Promise.all(
-    Array.from({ length: threads }, (_, i) => new Promise<number>((done, failed) => {
-      const worker: Worker = new Worker(code, { eval: true, workerData: { gate, threads, rounds, home: c.home, id: String(901 + i), accountFile: c.accountFile, lib: new URL('../lib/account-notice.ts', import.meta.url).href } })
+    Array.from({ length: threads }, (_, i) => new Promise<number[]>((done, failed) => {
+      const worker: Worker = new Worker(code, { eval: true, workerData: { gate, threads, rounds, alone, looks, home: c.home, id: String(901 + i), accountFile: c.accountFile, lib: new URL('../lib/account-notice.ts', import.meta.url).href } })
       t.after(() => worker.terminate()) // one that failed leaves the others waiting for it
       worker.once('message', done)
       worker.once('error', failed)
     })),
   )
-  assert.equal(counts.reduce((a, b) => a + b, 0), rounds)
+  return Array.from({ length: rounds }, (_, round) => counts.reduce((sum, posts) => sum + posts[round]!, 0))
+}
+
+test('daemons on threads of their own, let go at the same moment, twenty times over: one note each time', async (t) => {
+  assert.deepEqual(await race(t, { alone: false, looks: 30 }), Array(20).fill(1))
+})
+
+test('the same where each posts at its first look, with no wait that would heal a claim made twice: one note each time', async (t) => {
+  assert.deepEqual(await race(t, { alone: true, looks: 5 }), Array(20).fill(1))
 })
 
 test('the daemon that claimed it cannot post: another tells the owner after the retry window, not before, and only once', async (t) => {
@@ -557,6 +569,66 @@ test('the note says agents when more than one is back, by name where every name 
   for (const text of [await say(['Ava', 'Milo']), await say([undefined, undefined], true)]) {
     assert.doesNotMatch(text, /@|\n|[\u2013\u2014]| - |started again/)
     assert.ok(text.length < 400)
+  }
+})
+
+test('an agent that came back before the login changed again, and whose daemon started again since, is not one of the agents back on the login of now', async (t) => {
+  for (const [others, words] of [[['Ava'], null], [['Ava', 'Kit'], /^Your agents Ava and Kit are back on /]] as const) {
+    for (const holds of ['Milo', 'Ava']) {
+      const c = computer(t)
+      const milo = c.agent('901', { name: 'Milo' })
+      c.signIn('B')
+      milo.started()
+      await c.run(9_000)
+      c.signIn('C')
+      await c.run(9_000)
+      const restarted = c.again(milo)
+      const back = others.map((name, i) => c.agent(String(902 + i), { name }))
+      for (const a of back) a.freed()
+      await (holds === 'Milo' ? restarted : back[0]!).tick()
+      await c.run(3 * MIN)
+      assert.equal(c.posts.length, 1)
+      assert.equal(c.posts[0]!.id, holds === 'Milo' ? '901' : '902')
+      if (words) assert.match(c.posts[0]!.text, words, `${holds} tells it`)
+      else assert.equal(c.posts[0]!.text, RUNNING_ACCOUNT_NOTICE_TEXT, `${holds} tells it, about one agent that did not start again`)
+    }
+  }
+})
+
+test('an agent back on the login before and on the login of now is named: its last return counts, also when that comes later', async (t) => {
+  for (const [first, then] of [['freed', 'started'], ['started', 'freed']] as const) {
+    for (const laterMs of [0, 9_000]) {
+      const c = computer(t)
+      const milo = c.agent('901', { name: 'Milo' })
+      c.signIn('B')
+      milo[first]()
+      await c.run(9_000)
+      c.signIn('C')
+      await c.run(9_000)
+      const ava = c.agent('902', { name: 'Ava' })
+      ava.freed()
+      await ava.tick()
+      const restarted = c.again(milo)
+      if (laterMs) await c.run(laterMs)
+      restarted[then]()
+      await c.run(3 * MIN)
+      assert.deepEqual(c.posts.map((p) => p.text.split(' are back')[0]), ['Your agents Ava and Milo'], `${first}, then ${then} after ${laterMs} ms`)
+    }
+  }
+})
+
+test('Claude Code reads the profile again right after the agents are back: the owner still gets the note, with the names when it was read later than the first look', async (t) => {
+  for (const looked of [false, true]) {
+    const c = computer(t)
+    const agents = [c.agent('901', { name: 'Ava' }), c.agent('902', { name: 'Milo' })]
+    c.signIn('B')
+    for (const a of agents) a.started()
+    if (looked) await c.run(9_000)
+    c.clock.now += 5_000
+    c.signIn('B')
+    await c.run(3 * MIN)
+    assert.equal(c.posts.length, 1)
+    if (looked) assert.match(c.posts[0]!.text, /^Your agents Ava and Milo are back/)
   }
 })
 

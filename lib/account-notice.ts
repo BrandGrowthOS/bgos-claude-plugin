@@ -30,7 +30,8 @@
  * for the others that are back too, if there are others, and tells the owner for all of them. The others stay quiet and
  * write down why, also an agent that comes back a day later. A claim whose post failed, or whose daemon ended, goes to
  * another after a minute. While the login is another one than the agent came back on, its note would not be true, so it
- * waits; the agents that come back on the next login bring theirs. Where no claim can be made for a minute and a half,
+ * waits; the agents that come back on the next login bring theirs. An agent that was last back on the login before, and
+ * whose daemon started again since, is not counted in that note. Where no claim can be made for a minute and a half,
  * each agent tells the owner itself: rather twice than never. An agent on a saved account of the app moved by its owner's own
  * switch, not with the computer's login: it keeps a note of its own.
  *
@@ -69,6 +70,8 @@ export const ACCOUNT_NOTICE_GATHER_MS = 30_000
 /** So long without a claim, and each agent tells the owner itself. Longer than a claim cut short holds the others off
  *  (75 s at most, lib/login-notice-claim.mjs), or the owner hears it from this agent and from the next one to claim it. */
 export const ACCOUNT_NOTICE_TROUBLE_MS = 90_000
+/** An agent is back some seconds after a sign in, never this long before it, whatever a file's time is rounded to. */
+const BEFORE_SIGN_IN_MS = 1_000
 /** So many failed posts, a minute and more apart, and it is no news any more. */
 const ACCOUNT_NOTICE_TRIES = 15
 
@@ -140,8 +143,10 @@ export type AccountNoticeTick = {
   reason: 'none' | 'duplicate' | 'stale' | 'posted' | 'post_failed' | 'retry_later' | 'gathering' | 'held' | 'told_for_computer' | 'login_changed_again'
 }
 
-/** One agent's return: `login` is the one of the first look at it, by a one way name kept in memory only. */
-type Event = { stamp: string; login: string | null; troubleSinceMs: number | null; failures: number; waits: boolean }
+/** One agent's return: `login` is the one of the first look at it, by a one way name kept in memory only. `older`: this
+ *  agent was last back before the sign in to that login (a daemon started again looks at a return on the login before),
+ *  so the note does not count it. Null until that login could be read. */
+type Event = { stamp: string; login: string | null; older: boolean | null; troubleSinceMs: number | null; failures: number; waits: boolean }
 
 export function createAccountNoticeIntake(deps: {
   statusPaths: readonly string[]
@@ -179,6 +184,19 @@ export function createAccountNoticeIntake(deps: {
       return null
     }
   }
+  /** What says that this agent is back, and when: the newest launch, and the watcher's answer. */
+  const launched = () => {
+    const newest = deps.statusPaths
+      .map((path) => ({ line: read(path) ?? '', mtime: mtimeMs(path) }))
+      .filter((file): file is { line: string; mtime: number } => file.mtime !== null && LAUNCH_LINE.test(file.line))
+      .sort((a, b) => b.mtime - a.mtime)[0]
+    return newest ? { stamp: answeredAccountLaunch(newest.line), mtime: newest.mtime } : null
+  }
+  const freed = () => {
+    const mtime = mtimeMs(deps.running.path)
+    return mtime === null ? null : { stamp: answeredRunningAccount(read(deps.running.path) ?? ''), mtime }
+  }
+  const lastBackAtMs = () => Math.max(...[launched(), freed()].map((it) => (it?.stamp ? it.mtime : 0)))
   const claim = deps.computer ? createLoginNoticeClaim({ ...deps.computer, now: deps.now }) : null
   /** Is it this daemon that tells the owner about this event, for the agents that are `back`? */
   const mayTell = (event: Event): { reason: 'gathering' | 'held' | 'told_for_computer' | 'login_changed_again' } | { back: Array<string | null> } => {
@@ -190,12 +208,13 @@ export function createAccountNoticeIntake(deps: {
       if (login === null && event.login !== null) return { reason: 'held' }
       event.login ??= login
       if (login !== event.login) return { reason: 'login_changed_again' }
-      const seen = login === null ? null : claim.take(login)
+      if (login !== null && event.older !== false) event.older = lastBackAtMs() < claim.signedInAtMs() - BEFORE_SIGN_IN_MS
+      const seen = login === null ? null : claim.take(login, !event.older)
       if (seen && seen.who !== 'unsure') {
         event.troubleSinceMs = null
         if (seen.who !== 'mine') return { reason: seen.who === 'told' ? 'told_for_computer' : 'held' }
         if (deps.now() - seen.sinceMs < ACCOUNT_NOTICE_GATHER_MS && !claim.alone()) return { reason: 'gathering' }
-        const back = claim.back()
+        const back = claim.back(!event.older)
         claim.posting()
         return { back }
       }
@@ -223,7 +242,7 @@ export function createAccountNoticeIntake(deps: {
       if (event?.stamp !== stamp) {
         // Asked once, at the first sight: a computer may sleep while its agents agree who tells the owner.
         if (deps.now() - mtime > ACCOUNT_NOTICE_MAX_AGE_MS) return { reason: 'stale' }
-        event = { stamp, login: null, troubleSinceMs: null, failures: 0, waits: false }
+        event = { stamp, login: null, older: null, troubleSinceMs: null, failures: 0, waits: false }
       }
       if (event.failures >= ACCOUNT_NOTICE_TRIES) return { reason: 'stale' }
       if (lastFailAtMs !== null && deps.now() - lastFailAtMs < ACCOUNT_NOTICE_RETRY_MS) return { reason: 'retry_later' }
@@ -250,7 +269,7 @@ export function createAccountNoticeIntake(deps: {
       }
       let ok = false
       try {
-        ok = await deps.post(accountNoticeText(saved, { running, back: turn.back }))
+        ok = await deps.post(accountNoticeText(saved, { running: running || event.older === true, back: turn.back }))
       } catch {
         ok = false
       }
@@ -267,27 +286,8 @@ export function createAccountNoticeIntake(deps: {
       return { reason: 'posted' }
     }
   }
-  const launch = notice(
-    () => {
-      const newest = deps.statusPaths
-        .map((path) => ({ line: read(path) ?? '', mtime: mtimeMs(path) }))
-        .filter((file): file is { line: string; mtime: number } => file.mtime !== null && LAUNCH_LINE.test(file.line))
-        .sort((a, b) => b.mtime - a.mtime)[0]
-      return newest ? { stamp: answeredAccountLaunch(newest.line), mtime: newest.mtime } : null
-    },
-    deps.postedPath,
-    true,
-    false,
-  )
-  const running = notice(
-    () => {
-      const mtime = mtimeMs(deps.running.path)
-      return mtime === null ? null : { stamp: answeredRunningAccount(read(deps.running.path) ?? ''), mtime }
-    },
-    deps.running.postedPath,
-    false,
-    true,
-  )
+  const launch = notice(launched, deps.postedPath, true, false)
+  const running = notice(freed, deps.running.postedPath, false, true)
   return {
     async tick() {
       claim?.settle()
