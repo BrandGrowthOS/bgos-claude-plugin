@@ -1480,8 +1480,22 @@ check concludes the session is not answering, the verdict (`lastError` code
 `session_unresponsive`) is sent immediately, and so is its clearing when the
 session speaks again. It used to ride the next 6 hourly beat.
 
-**The daemon's own unprompted texts are marked.** Its not answering warning
-and its goal and plan notices now carry `postedBy: 'connection'` on
+**A model server that is off is reported, and ends the turn.** When a request
+of the main loop never reaches the model server (the CLI's failure record has
+no HTTP status and names ECONNREFUSED, ECONNRESET, ETIMEDOUT, EHOSTUNREACH,
+ENETUNREACH or ENOTFOUND), the heartbeat's `lastError` says
+`model_unreachable` until the model really answers; a restarted daemon still
+says it. Its `at` is the time of the newest failed turn, and every failed turn
+is sent at once. A server that answered with an error, an overload (529)
+included, is not this. Claude Code runs no Stop hook after such a turn, so the
+daemon ends it and posts one `agent_error` row in the chat of the person who
+asked, before it reports that turn, so the backend adds no second row. A person
+whose message was taken in while the turn ran gets one too. A turn no person
+opened gets no row, nor does a chat the agent already replied in during that
+turn, nor, after a restart, a failure from before the model answered again.
+
+**The daemon's own unprompted texts are marked.** Its not answering warning,
+its goal and plan notices and a failed turn's row carry `postedBy: 'connection'` on
 `/send-message`, so the server no longer reads them as the agent answering (the
 warning used to reset the hourly stall sweep behind a frozen session). Its
 answers to the owner's own commands (/status, /login, /compact, "Asked to

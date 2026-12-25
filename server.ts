@@ -309,6 +309,7 @@ import {
 } from './lib/stuck-limit.js'
 import { heldLimitFilePath, openHeldLimitStore } from './lib/held-limit-store.js'
 import { lastFailureMs, limitTurnEnd, limitWakeCard, limitWakeFilePath, loginTokenOf, openLimitWake } from './lib/limit-wake.ts'
+import { MODEL_UNREACHABLE_SWEEP_MS, modelUnreachableFilePath, modelUnreachableRowText, openModelUnreachable } from './lib/model-unreachable.ts'
 import { handedEmailFilePath, noteHandedEmail, openHandedEmailStore } from './lib/handed-email-store.js'
 import {
   ClaudeLoginWatcher,
@@ -2473,11 +2474,11 @@ function lookAfterLimit(stop: { atMs: number } | null, tail: string, now: number
  * update read that) until that turn's next hook line. The same is the cost if Claude Code ever carries a turn on
  * after the record of a request that failed for good.
  */
-function endRefusedTurn(atMs: number, atLimit: boolean): void {
+function endRefusedTurn(atMs: number, atLimit: boolean, why?: string): void {
   try {
     const ended = limitTurnEnd(hookTurn, liveSessionId, atMs)
     if (ended === null) return
-    log(`Usage limit stop: ${atLimit ? 'the turn the limit refused is over' : 'a turn that failed after it is over too'} (Claude Code runs no Stop hook for it)`)
+    log(`${why ?? `Usage limit stop: ${atLimit ? 'the turn the limit refused is over' : 'a turn that failed after it is over too'}`} (Claude Code runs no Stop hook for it)`)
     hookTurn = ended.next
     hookLineAt = atMs
     try {
@@ -2488,7 +2489,80 @@ function endRefusedTurn(atMs: number, atLimit: boolean): void {
     // A turn ending is what the Helper's safe moment reads, so it is published now.
     agentStatePublisher.tick()
   } catch (err) {
-    log(`Usage limit stop: the refused turn was not ended: ${err}`)
+    log(`${why ?? 'Usage limit stop: the refused turn'} was not ended: ${err}`)
+  }
+}
+// THE MODEL SERVER IS OFF (lib/model-unreachable.ts, BGOS board row 47c4edd9). The CLI's record of a main loop
+// request that never reached the model server ends the turn for this daemon, is said once in each chat a person
+// asked in, and then reported as `model_unreachable` with that turn's own time, until a real answer (the server's
+// contract, BGOS PR #8309). Opened here, before the boot beat: a restarted daemon reads the outage from its file.
+const modelUnreachable = openModelUnreachable(modelUnreachableFilePath(homedir(), ASSISTANT_ID), ASSISTANT_ID)
+let reportedModelAt: string | null = null
+let modelRowsPosting = false
+/** The fault that stands: it holds the deaf check from the first look. */
+function currentModelError(): { code: string; message: string; at: string } | null {
+  return modelUnreachable.error()
+}
+/** What a beat may say of it: the newest failed turn whose row is in the chat already. */
+function currentModelReport(): { code: string; message: string; at: string } | null {
+  return modelUnreachable.report()
+}
+/** A beat at once for every failed turn, also while the code already stands, and for the clear. */
+function reportModelError(): void {
+  const at = currentModelReport()?.at ?? null
+  if (at === reportedModelAt) return
+  log(`Model server: ${at === null ? 'ok' : `not reached at ${at}`} (was ${reportedModelAt ?? 'ok'}); heartbeat sent now`)
+  reportedModelAt = at
+  versionHeartbeat?.sendNow()
+}
+function sweepModelUnreachable(): void {
+  try {
+    // One that stood down reports, ends and posts nothing, and reads it all again when it holds the channel.
+    if (!lockHeld) {
+      modelUnreachable.standDown()
+      return
+    }
+    const now = Date.now()
+    modelUnreachable.look({ path: sessionBinder.resolve(now)?.path ?? null, nowMs: now, claudeStartedAtMs: agentClaudeStartedAtMs(now) })
+    // The clear, and a failed turn no person opened. One that owes a row is reported by postModelRows, after it.
+    reportModelError()
+    // At boot, and while draining for an update, the rest waits for a later look.
+    if (!channelArmed || updateDrainMode) return
+    const endedAtMs = modelUnreachable.endedTurnAtMs()
+    if (endedAtMs !== null) endRefusedTurn(endedAtMs, false, 'Model server: the turn that could not reach it is over')
+    void postModelRows()
+  } catch (err) {
+    log(`Model server: the look failed: ${err}`)
+  }
+}
+/**
+ * One `agent_error` row for each failed turn, in each chat that asked: only a row of the agent's ends "Thinking..."
+ * in the app. Marked as the connection's own (sendConnectionNotice), or the server would take it for the agent
+ * answering. The backend may be out of reach as well (this computer is offline), so an unsent row waits for the next
+ * look. It carries no client key: the server answers 403 to a keyed assistant write without a proof this daemon does
+ * not hold (test/keyed-assistant-senders.test.ts), so a row whose answer was lost on the way back can appear twice.
+ * The report goes out behind the last row, or the server would write a card of its own beside it.
+ */
+async function postModelRows(): Promise<void> {
+  if (modelRowsPosting) return
+  modelRowsPosting = true
+  try {
+    for (const row of modelUnreachable.owed()) {
+      // Asked before each post: the lock can be lost, or an update begin, while the one before it was on its way.
+      if (!lockHeld || updateDrainMode) return
+      try {
+        await sendConnectionNotice(row.chatId, modelUnreachableRowText(row.code), { messageType: 'agent_error' })
+      } catch (err) {
+        const status = (err as { status?: unknown } | null)?.status
+        const refused = typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429
+        log(`Model server: the failed turn's row for chat ${row.chatId} was ${refused ? 'refused' : 'not sent, trying again'}: ${err}`)
+        if (!refused) return
+      }
+      modelUnreachable.settle(row)
+    }
+    if (lockHeld) reportModelError()
+  } finally {
+    modelRowsPosting = false
   }
 }
 function reportResting(): void {
@@ -2741,13 +2815,15 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number):
 }
 
 /** A text this daemon posts UNPROMPTED, as itself (the deaf warning, the goal
- *  notices): marked as the connection's own (lib/connection-texts.ts), so the
+ *  notices, a failed turn's row): marked as the connection's own
+ *  (lib/connection-texts.ts), so the
  *  server's stall sweep never reads it as the session answering. An answer
  *  to the owner's own command goes through sendDaemonText instead: marked, it
  *  would leave the owner's command row waiting for ever and the sweep would
  *  flag a healthy agent. */
-async function sendConnectionNotice(chatId: string, text: string): Promise<void> {
+async function sendConnectionNotice(chatId: string, text: string, extra: { messageType?: 'agent_error' } = {}): Promise<void> {
   await bgosPost('send-message', markConnectionText({
+    ...extra,
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
     text,
@@ -11234,7 +11310,8 @@ function checkReplyOverdue(): void {
       live: channelLiveness.recentlyLive(now, REPLY_OVERDUE_MS),
       // The account is the cause (a dead login, a usage limit): the session
       // cannot answer a probe, and the server names the cause (mission 559).
-      accountFault: currentAccountError(now) !== null,
+      // A model server that is off is the same: no turn can reach it.
+      accountFault: currentAccountError(now) !== null || currentModelError() !== null,
       pending: p.remindFromTs === undefined ? p : { ...p, ts: remindFrom },
       now,
       alreadyEscalated: deafEscalationDone,
@@ -12887,6 +12964,7 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
     hookTurnLive = true
     // When this prompt began: a usage limit record after it is its refusal, and ends its turn (lib/limit-wake.ts).
     limitWake.notePrompt(lineAt)
+    modelUnreachable.notePrompt(lineAt)
     // The turn's chat is decided HERE and held until Stop. The prompt carries
     // the message we delivered, so the delivery it matches names the chat; with
     // no match (a cron wake the agent started itself) the last delivery stands.
@@ -23508,6 +23586,8 @@ async function main(): Promise<void> {
     setInterval(() => void modelEffortLiveReporter.tick(), MODEL_EFFORT_LIVE_REPORT_MS).unref()
     // Same cadence, same transcripts: the shared Claude login state.
     setInterval(sweepClaudeLogin, 30_000).unref()
+    // The model server: sooner, because somebody waits on a turn that failed.
+    setInterval(sweepModelUnreachable, MODEL_UNREACHABLE_SWEEP_MS).unref()
     // The goal lane's belt: a Stop that never reached this process, or a
     // verdict written after its beat, must not be able to strand a closed
     // goal on the owner's card.
@@ -23609,6 +23689,7 @@ async function main(): Promise<void> {
     // carries the standing verdict (and the held stop from its file).
     reportResting()
     sweepClaudeLogin()
+    sweepModelUnreachable()
     versionHeartbeat = startVersionHeartbeat({
       authMode: AUTH.mode,
       rootDir: import.meta.dir,
@@ -23624,10 +23705,10 @@ async function main(): Promise<void> {
       // The fleet-visible half of the refusal that noteAuthOutcome already
       // detects. Derived from that same state, so the two can never disagree,
       // and null once any call succeeds, which the backend reads as "clear it".
-      // FOUR producers, one field. See pickAccountAwareLastError: a refused
+      // FIVE producers, one field. See pickAccountAwareLastError: a refused
       // credential wins, because it explains a session that then looks deaf.
       // The idle update's report (a restart that did not take, a rollback, a
-      // version held here) comes last: each of the three explains more about
+      // version held here) comes last: each of the four explains more about
       // a session than an update does.
       lastError: () => {
         const now = Date.now()
@@ -23636,8 +23717,9 @@ async function main(): Promise<void> {
           // The Claude login or usage cap, which explains a deaf session and
           // so outranks it (lib/claude-login.ts).
           currentAccountError(now),
-          // The deaf verdict, read the same way sweepUnresponsiveReport reads
-          // it, so the beat it sends at once carries what it saw.
+          // The model server is off, which explains a deaf session too.
+          currentModelReport(),
+          // The deaf verdict, as sweepUnresponsiveReport reads it.
           currentUnresponsiveError(now),
         ) ?? idleUpdateError
       },

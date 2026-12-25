@@ -144,10 +144,11 @@ test('lastError order: refused BGOS credential, then Claude account, then deafne
   const auth = { code: 'auth_rejected', message: 'a', at: 'x' }
   const acct = { code: CLAUDE_LOGIN_EXPIRED_CODE, message: 'b', at: 'x' }
   const deaf = { code: 'session_unresponsive', message: 'c', at: 'x' }
-  assert.equal(pickAccountAwareLastError(auth, acct, deaf), auth)
-  assert.equal(pickAccountAwareLastError(null, acct, deaf), acct)
-  assert.equal(pickAccountAwareLastError(null, null, deaf), deaf)
-  assert.equal(pickAccountAwareLastError(null, null, null), null)
+  // The third producer, a model server that is off, has its place pinned in test/model-unreachable.test.ts.
+  assert.equal(pickAccountAwareLastError(auth, acct, null, deaf), auth)
+  assert.equal(pickAccountAwareLastError(null, acct, null, deaf), acct)
+  assert.equal(pickAccountAwareLastError(null, null, null, deaf), deaf)
+  assert.equal(pickAccountAwareLastError(null, null, null, null), null)
 })
 
 test('the account key is stable, 12 hex, and differs per credential store', () => {

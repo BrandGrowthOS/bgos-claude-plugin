@@ -299,6 +299,7 @@ function daemon(laneSource: string, laneName: string, extra: Record<string, unkn
     deafEscalationDone: false,
     // The Claude account is healthy here (stucklimit1: a fault holds the ladder).
     currentAccountError: () => null,
+    currentModelError: () => null,
     deafEscalatedAt: null,
     // Whose each chat is: the owner's main chat, and a group.
     mainChatIds: [OWNER_CHAT],
@@ -526,6 +527,15 @@ test('an owner chat message keeps today\'s tracker, and its probe does not claim
   assert.doesNotMatch(probes[0]!.content, /restart/i, 'no restart happened: the probe must not say one did')
   assert.match(probes[0]!.content, /channel_ack/)
   assert.match(probes[0]!.content, /Do NOT send any message to the user/)
+})
+
+test('while the model server is off there is no probe and no launch guidance: the session cannot answer, and the cause is reported', async () => {
+  const d = wsDaemon({ currentModelError: () => ({ code: 'model_unreachable', message: 'm', at: TS }) })
+  d.lane(wsOwnerMessage())
+  await d.runFor(3 * HOUR)
+  assert.equal(d.ofType('liveness_probe').length, 0)
+  assert.deepEqual(d.notices, [])
+  assert.equal(d.logs.filter((l) => /deaf session/.test(l)).length, 0, d.logs.join(' | '))
 })
 
 // ── 4. the escalation target ─────────────────────────────────────────────────
