@@ -148,6 +148,18 @@ test('anything dialog like below the footer (another choice list, another footer
   assert.deepEqual(pick(readLimitScreen([picker(), '  Esc to cancel'].join('\n'))), [false, 'below_footer'])
 })
 
+test('a row the Windows console did not hand over (U+FFFD alone) between the limit line and the footer is a row nobody read: no key, and the owner is told', () => {
+  const rows = picker().split('\n')
+  const footer = rows.findIndex((row) => row.includes('Enter to confirm'))
+  const withUnread = (at: number) => [...rows.slice(0, at), '\ufffd', ...rows.slice(at)].join('\n')
+  for (let at = 1; at <= footer; at++) assert.deepEqual(pick(readLimitScreen(withUnread(at))), [false, 'row_unread'], `before row ${at}`)
+  assert.ok(UNSAFE_DIALOG_REASONS.includes('row_unread'), 'the owner is told')
+  // Above the limit line it is the chat's, and under the footer a status line may hold a sign that cannot be handed over.
+  for (const at of [0, footer + 1, rows.length]) assert.equal(readLimitScreen(withUnread(at)).ok, true, `before row ${at}`)
+  // A sign in a row that was read is no such row.
+  assert.equal(readLimitScreen(picker().replace('Wait here, then', 'Wait here \ufffd then')).ok, true)
+})
+
 test('two limit dialogs on one screen are never pressed: the newest copy could hide the real one (pointer on "Add funds")', () => {
   // A real picker with the flipped order and its pointer on "Add funds", and under it a copy with its
   // own limit line and its pointer on "Stop and wait" (text painted below an open dialog).

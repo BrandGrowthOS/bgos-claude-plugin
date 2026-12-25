@@ -12,6 +12,38 @@ Restart in the app now waits longer for the agent's answer before it says the ag
 
 An agent restarted during a usage limit also gets its card to carry on, which was lost with the old session.
 
+## 0.92.85
+
+Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.
+
+The Helper writes that account down for each agent within about a minute of this update, and again when a default changes. An agent that has not restarted since the update is kept too, and so is one that still uses the old shared credentials file or one started with `BGOS_CREDENTIALS_PATH`. If the account an agent was kept on is gone, the agent starts on the computer's own sign in instead of refusing to start. An agent you connect again counts as new until it starts. An account you chose for one agent works as before.
+
+A default change is refused, and the old default stays, when the agents on a computer cannot be listed, or when one that is running now cannot be read, so the Helper cannot tell which account to keep it on. For an agent that cannot be read, the reason now says so and asks you to restart your agents on that computer. Once that agent can be read again, the change goes through. An agent run by a launcher of your own (`BGOS_SUPERVISOR_KIND=launcher`) never takes the default, so it does not hold up a change.
+
+When you connect the computer itself again, its agents keep their accounts too: the first change you make after that, or restoring your saved accounts, writes them down again from each agent's last start. An account you had chosen for one agent then becomes the account it is kept on. Between connecting the computer and that first change, an agent that restarts uses its own sign in, as today.
+
+Three cases need one restart of the agent on this version first:
+
+- An agent that has not restarted since this update refuses to start if the account it was kept on is gone. Its older launcher does not know such a note. Once it runs the new version it starts normally.
+- An agent that uses a Claude folder of its own through a link (or whose settings file there is a link) follows the default as before until it has restarted. Its older launcher would refuse to start on the note.
+- An agent started with `BGOS_CREDENTIALS_PATH` follows the default as before until it has restarted. Its older launcher does not write down which file it was given.
+
+The Helper's report now says `keepsAgents`, so the app can tell which computers keep their agents. The report also lists the agent an old shared credentials file names and the agents started with `BGOS_CREDENTIALS_PATH`, running or not, as it already did for every other agent with a pairing on the computer.
+
+## 0.92.77
+
+An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
+
+The chat goes on whatever share of your 5-hour limit it will use, even all of it. If extra usage is switched on in your Claude account, work past that limit is billed, as always. But if the question says anything HOAI does not know, a price for example, HOAI presses nothing. The agent's log says so in plain words, and you choose. On Windows, a line HOAI cannot read counts as something it does not know, in the usage limit and account questions too.
+
+The same words in the agent's old chat no longer count as the question. Before, HOAI could take them for it and press Enter on whatever stood below, even a question that asks for a permission. Now the question itself must be on the screen.
+
+HOAI also no longer presses Enter after an arrow key when it cannot see on the screen where the arrow went. That is how it accepts the folder trust and bypass questions at a start. Such a start now stops at the question and says so, instead of confirming a choice nobody saw.
+
+Those questions, and the development channels warning, are now read whole too. HOAI used to look for one word, "safety" or "Bypass", anywhere on the screen. A folder with that word in its name, or an old chat that said it, could make HOAI say Yes to a different question: files from outside the folder, a command it should not ask about again, even paid usage credits. Now HOAI presses a key only when the whole question on the screen is one it knows. It leaves every other question to you.
+
+The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper. The Claude Code it starts also no longer fetches its plugin shop from the internet.
+
 ## 0.92.76
 
 After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.

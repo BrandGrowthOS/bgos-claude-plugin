@@ -70,7 +70,8 @@ public static class HoaiLimitConsole {
         COORD at; at.X = info.Win.L; at.Y = (short)y;
         uint read;
         if (!ReadConsoleOutputCharacterW(output, row, (uint)width, at, out read)) return null;
-        all.Append(new string(row, 0, (int)read).TrimEnd());
+        // A row the console counts nothing of is one nobody read (an empty one counts its blanks): never "".
+        all.Append(read == 0 ? "\ufffd" : new string(row, 0, (int)read).TrimEnd());
         if (y < info.Win.B) all.Append('\n');
       }
       return all.ToString();
