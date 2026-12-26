@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.89
+
+A saved Claude account that is signed in no longer shows as "Needs sign in again" on a busy computer. The Helper asks Claude about each saved account once a minute and waits up to 5 seconds. When the Helper itself was held up for longer than that, it threw away an answer that had already arrived, and a check with no answer was reported as signed out, for every saved account at once.
+
+The Helper now takes an answer that arrived while it was busy. When a check really does not answer, it says so, and the account keeps what Claude last said until Claude answers again, also after the Helper restarts. With the next HOAI app, such an account reads "Checking with the Helper". The Helper's log says once when a saved account cannot be checked, and once when it can be again.
+
+Switching an agent's account is as careful as before: the Helper moves an agent only onto an account it has just checked.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.

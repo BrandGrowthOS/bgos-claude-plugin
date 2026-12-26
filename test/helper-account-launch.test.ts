@@ -630,6 +630,6 @@ test('the desktop status command runs only in the registered login with ambient 
     targets: [], accountCommand: { action: 'add', label: 'Fixture' },
   })
   const snapshot = await watcher.snapshot()
-  assert.deepEqual(snapshot.accounts, [{ id, label: 'Fixture', signedIn: true, usage: null }])
+  assert.deepEqual(snapshot.accounts, [{ id, label: 'Fixture', signedIn: true, signInRead: 'read', usage: null }])
   assert.ok(!JSON.stringify(snapshot).includes('discarded'))
 })

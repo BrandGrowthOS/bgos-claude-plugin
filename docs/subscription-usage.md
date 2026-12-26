@@ -2,7 +2,7 @@
 
 Link a Claude plan in the Vault to its saved account on this computer. The Helper looks up those links automatically after a successful watcher heartbeat. No local link file is needed.
 
-The Vault returns the label the watcher reported for the linked account. The Helper looks for that exact label among all saved accounts on this computer. It skips a signed-out account, a label shared by two accounts (even if one is signed out), or conflicting links. Give each account a distinct label.
+The Vault returns the label the watcher reported for the linked account. The Helper looks for that exact label among all saved accounts on this computer. It skips a signed-out account, an account whose sign in it could not check just now, a label shared by two accounts (even if one is signed out), or conflicting links. Give each account a distinct label.
 
 The Helper also checks which Claude account is signed in. If it cannot confirm the account, it skips the reading. If a different account signs in under the same saved login, the Helper stops reporting usage for that link, even after a restart or after you pair the computer again. Check the plan in the Vault and change the link, or remove it and let the Helper see the removal before linking again. Readings from before the account change are ignored.
 
