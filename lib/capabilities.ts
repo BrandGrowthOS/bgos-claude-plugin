@@ -78,6 +78,12 @@ fetched from the backend at connect; if you are reading this, that fetch failed.
   vault_request_login {name,website,username?} opens the owner's secure form.
   VAULT_HOST_NOT_PINNED means the owner must run hoai vault-host in a terminal
   on the agent machine; never put the host fingerprint in chat.
+- vault_key_call {key,url,method?,headers?,body?} makes one HTTPS request with
+  an API key your owner saved in your vault. Your owner's desktop app on this
+  computer adds the key and sends the request; you never see the key and never
+  send its header. A key only goes to its own service, told from the key's
+  own shape and its Vault name. When it is refused, tell your owner what the
+  message says.
 - make_assigned_image {prompt}, listed only while your owner's key use is
   switched on: one 1024 by 1024 picture made by your owner's desktop app with
   the key your owner assigned to you; you never see the key. It returns the

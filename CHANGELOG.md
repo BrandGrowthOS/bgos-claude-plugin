@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.89
+
+Your agent can now use an API key you saved in its vault, for example a Gemini or OpenAI key, to make a request to that service. It names the key and says what to ask, with the new tool `vault_key_call`. Your HOAI desktop app on the same computer adds the key, sends that one HTTPS request and gives the agent the answer. The key itself never reaches the agent, the chat or a log.
+
+A key only goes to its own service. HOAI tells which service that is from the look of the key itself. Anthropic, OpenRouter, xAI, Groq and Perplexity keys are known by their look alone. OpenAI, DeepSeek, Mistral, ElevenLabs and Google (Gemini) keys look like other keys, so name those after their service in the vault. A name alone is never enough, and a name that does not fit the key stops it. Keys from any other provider, a gateway or a proxy cannot be used yet. When HOAI cannot tell for sure, the key is not sent. A request to any other address is refused and nothing is sent. Only you can have your agent do this: a turn that someone else started is refused.
+
+This needs an updated HOAI desktop app, open and signed in on the same computer as the agent, and an updated HOAI server. When something is missing, or a request is refused, the agent gets one plain sentence that says what to tell you.
+
+A large answer (text over 32 KiB, anything else over 8 KiB) is saved in the agent's folder under `.hoai/key-calls`, readable only by you and ignored by git. Saved answers are kept 7 days, and the next save after that removes them. A request can carry up to 8 MiB. All the refusals are listed in [docs/vault.md](docs/vault.md).
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.

@@ -806,6 +806,7 @@ for (const [label, toolName, toolInput] of [
   ['another plugin\'s bgos server', 'mcp__plugin_other_bgos__reply', () => ({ text: 'hi' })],
   ['a server named like ours plus a prefix', 'mcp__xbgos__reply', () => ({ text: 'hi' })],
   ['our boards_download, which saves a file', 'mcp__bgos__boards_download', () => ({ rowId: 'r' })],
+  ['our vault_key_call, which can save an answer', 'mcp__bgos__vault_key_call', () => ({ key: 'Gemini' })],
   ['NotebookEdit outside a skill', 'NotebookEdit', (w: ReturnType<typeof world>) => ({ notebook_path: join(w.agent, 'notes.ipynb') })],
   ['a helper agent', 'Agent', () => ({ prompt: 'save the skill' })],
   ['a tool this build does not know', 'FutureWriter', () => ({ file_path: 'x' })],

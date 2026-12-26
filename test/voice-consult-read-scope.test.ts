@@ -130,7 +130,7 @@ test('a read on the call passes for the owner; a write, a send, an approval or a
   assert.equal(turn.scope, 'read')
   for (const read of ['boards_list', 'boards_query', 'boards_describe', 'boards_get_row', 'boards_search', 'list_schedules', 'artifact_read', 'artifact_list'])
     assert.doesNotThrow(() => assertTurnScope(turn, read), read)
-  for (const write of ['boards_update', 'boards_insert', 'boards_create', 'boards_grant', 'schedule', 'cancel_schedule', 'artifact_create', 'artifact_update', 'vault_items', 'vault_fill_prepare', 'apps_run', 'send_to_peer', 'call_owner', 'create_mission', 'reply'])
+  for (const write of ['boards_update', 'boards_insert', 'boards_create', 'boards_grant', 'schedule', 'cancel_schedule', 'artifact_create', 'artifact_update', 'vault_items', 'vault_fill_prepare', 'vault_key_call', 'apps_run', 'send_to_peer', 'call_owner', 'create_mission', 'reply'])
     assert.throws(() => assertTurnScope(turn, write), (err: Error) => err.message === PRIVATE_TURN_READ_ONLY_REFUSAL, write)
   // The gates themselves, given the tool's name: a read passes, a write is refused, and the turn aware gate never
   // takes the refusal for "no turn" and falls back to the owner.

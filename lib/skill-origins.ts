@@ -408,8 +408,10 @@ const PATH_TOOLS = new Set(['Write', 'Edit', 'MultiEdit'])
  *  build does not know) may write anywhere, so it closes every window. */
 const WRITES_NO_FILE = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'ToolSearch',
   'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'Skill'])
-/** This plugin's own MCP tools write no file, but boards_download, which saves one. */
-const OWN_NO_FILE = new Set<string>(OWN_MCP_TOOLS.filter((name) => name !== 'boards_download'))
+/** This plugin's own MCP tools that save words from outside in a file: a board's file, a service's large answer. */
+const OWN_SAVES_FILE = new Set(['boards_download', 'vault_key_call'])
+/** The others leave the windows open. (make_assigned_image saves only a checked PNG, under a name of its own.) */
+const OWN_NO_FILE = new Set<string>(OWN_MCP_TOOLS.filter((name) => !OWN_SAVES_FILE.has(name)))
 /** This plugin's MCP server by its exact names: `bgos` (the server's own name) and `plugin_hoai_bgos` (as the hoai plugin loads it). */
 const OWN_TOOL = /^mcp__(?:bgos|plugin_hoai_bgos)__(.+)$/
 

@@ -332,9 +332,9 @@ test('fill intent: any changed field, another key, an extra field or a late expi
 
 const parse = (r: { content: Array<{ text: string }> }) => JSON.parse(r.content[0].text)
 
-test('tools: three vault tools are declared with strict inputs and no value field', async () => {
+test('tools: four vault tools are declared with strict inputs and no value field', async () => {
   const names = VAULT_TOOL_DECLS.map(d => d.name).sort()
-  assert.deepEqual(names, ['vault_fill_prepare', 'vault_items', 'vault_request_login'])
+  assert.deepEqual(names, ['vault_fill_prepare', 'vault_items', 'vault_key_call', 'vault_request_login'])
   for (const decl of VAULT_TOOL_DECLS) {
     assert.equal(decl.inputSchema.additionalProperties, false)
     assert.ok(!/password|secret|value/i.test(Object.keys(decl.inputSchema.properties).join()), decl.name)
