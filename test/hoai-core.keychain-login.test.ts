@@ -11,7 +11,7 @@ const recovery = core as unknown as {
   createClaudeSignInCheck: (input: Record<string, unknown>) => (since: number) => boolean
 }
 const START = Date.parse('2026-11-01T12:00:00Z')
-const INTERVAL = 180_000
+const INTERVAL = 240_000
 const CONFIG = '/fixture/claude-store'
 const VERSION = { status: 0, stdout: '2.1.317 (Claude Code)\n' }
 const SIGNED_IN = { status: 0, stdout: '{"loggedIn":true,"authMethod":"claude.ai"}' }

@@ -10,7 +10,7 @@ without the password ever reaching the agent, the chat or this machine.
 | `vault_items` | `{q?}` | `{items:[{id,name,kind,labels,website,username,envName,reference,vaultAssistantId,revision}]}`, metadata only |
 | `vault_request_login` | `{name, website, username?}` | `{requested:true, messageId}`; the owner gets the secure Add a login form |
 | `vault_fill_prepare` | `{itemId, sessionId, tabId, origin}` | `{ticket, sessionId, tabId, origin, request:{intent, signature}, expiresIn}` |
-| `vault_key_call` | `{key, url, method?, headers?, body?}` | `{ok:true, status, contentType, body}`, or a saved file's `path` and `bytes`; [one request with a saved API key](#vault_key_call-one-request-with-a-saved-api-key) (0.92.86) |
+| `vault_key_call` | `{key, url, method?, headers?, body?}` | `{ok:true, status, contentType, body}`, or a saved file's `path` and `bytes`; [one request with a saved API key](#vault_key_call-one-request-with-a-saved-api-key) (0.92.89) |
 
 Pass the `vault_fill_prepare` result unchanged to `hoai_vault_fill` on the HOAI
 desktop browser. The desktop checks the pinned agent identity, the signed

@@ -123,14 +123,22 @@ import {
   observeMarketplaceInstall,
 } from '../lib/plugin-cli.mjs'
 import {
+  clearConnectFailure,
+  connectFailureStanding,
   ensureHookEntries,
-  retireCloneHooks,
   ensureMarketplaceAutoUpdate,
+  launchSkippedConnect,
   preseedClaudeTrust,
+  readConnectFailure,
+  retireCloneHooks,
+  namedSession,
+  sessionActivityMs,
 } from '../lib/claude-preseed.mjs'
 import { agentLoginEmail, signsInWithFolderAccount } from '../lib/claude-login-email.mjs'
 import { ACCOUNT_CONSOLE_DIR, consoleLease, watchConsoleAccount, win32ShimClaude } from '../lib/account-keys.mjs'
 import { declaredCheckout } from '../lib/clone-hooks.mjs'
+import { CONNECT_LIMIT_MS, EARLY_LOOK_MS, HEARTBEAT_WAIT_MS, QUIET_MS, connectRanOut, decideDeafRelaunch, heartbeatWaitMs, launchedClaudePids, missingPluginFiles, pluginStillStarting } from '../lib/deaf-relaunch.mjs'
+import { parseInstalledPluginRecord, parsePairingLock } from '../lib/keepalive-plan.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 import {
   MCP_CONFIG_FILE_NAME,
@@ -705,8 +713,13 @@ export function channelNote(resolution) {
  * ever, which reads as a broken feature rather than a missing flag. The
  * bootstraps and bgos-agent have carried it since 0.40.0; hoai is the launcher
  * an agent folder actually starts with, day after day, and it did not.
+ *
+ * MCP_TIMEOUT is how long Claude Code waits for a plugin to connect. Its own 30 s
+ * is too short for the first start after a boot, when the disk is still busy, and
+ * an agent whose plugin did not connect hears nobody. Like every entry here it only
+ * fills a gap: a value already in the environment stands.
  */
-export const LAUNCH_ENV = Object.freeze({ CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' })
+export const LAUNCH_ENV = Object.freeze({ CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', MCP_TIMEOUT: String(CONNECT_LIMIT_MS) })
 
 /**
  * The settings entries a CLONE launch must register, or null for a marketplace
@@ -747,6 +760,20 @@ export function hookScriptDirFor({ cwd, scriptDir, serverName, readFile, exists 
   if (!/^([A-Za-z]:[\\/]|[\\/])/.test(served)) return scriptDir
   const bin = joinDir(served.replace(/[\\/]+$/, ''), 'bin')
   return exists(joinDir(bin, 'hoai-hook.mjs')) ? bin : scriptDir
+}
+
+/**
+ * The bin folder of the plugin Claude Code starts the channel from now, for a launch from `cwd`. A marketplace
+ * update lands in a folder of its own, and a launcher outlives it (it only starts claude again): in the folder the
+ * launcher runs from, a plugin that is whole again reads as broken for good, and a broken one as whole. So it is the
+ * folder installed_plugins.json names, as the Helper reads it. A clone, and a record nobody can read: scriptDir.
+ * @param {{ cwd: string, env: Record<string, string | undefined>, home: string, scriptDir: string,
+ *   readFile: (path: string) => string | null }} input
+ */
+function channelBinDir({ cwd, env, home, scriptDir, readFile }) {
+  if (resolveChannelSpec({ cwd, env, home, readFile, scriptDir }).method !== 'marketplace') return scriptDir
+  const root = parseInstalledPluginRecord(readFile(installedPluginsPath(claudeConfigDir({ env, home }))))?.installPath
+  return root ? joinDir(root, 'bin') : scriptDir
 }
 
 /**
@@ -1704,8 +1731,9 @@ export const WIN32_GATE_EXIT_UNPROVEN = 6
 /** How long after a launch an unattended hoai gives the channel to send its first heartbeat.
  *  A healthy daemon touches its beacon within seconds of finishing its boot sweep (and about every
  *  5 s after; a poll cycle that ran counts, so a backend that refuses does not stop it); 888 sat
- *  with no MCP server at all for 10 minutes. */
-export const CHANNEL_HEARTBEAT_WAIT_MS = 3 * 60_000
+ *  with no MCP server at all for 10 minutes. Longer than the connect limit, so a plugin that is
+ *  only slow is never cut off (lib/deaf-relaunch.mjs). */
+export const CHANNEL_HEARTBEAT_WAIT_MS = HEARTBEAT_WAIT_MS
 
 /** The daemon's channel beacon (lib/pairing-lock.ts touchBeaconHeartbeat, `{ beaconAt, pid }`,
  *  in the plugin state dir), or null for anything else. */
@@ -2280,6 +2308,15 @@ export function relaunchInstallMethod({ scriptDir = '', env = process.env, home 
     env,
     home,
   }).method
+}
+
+/** Is a file there? Only one proven gone is not: one that cannot be looked at (no access, held, a disk error) is there. */
+export function fileThere(path, stat = statSync) {
+  try {
+    return stat(path, { throwIfNoEntry: false }) !== undefined
+  } catch {
+    return true
+  }
 }
 
 /** Best-effort write with parent mkdir; false on failure. */
@@ -3132,12 +3169,17 @@ export async function superviseClaude(args, opts = {}) {
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
   // at a terminal reads the same words on screen.
+  // The next try launch-status names: the Helper leaves this agent to it (lib/agent-restart.mjs decideDeafBudget),
+  // so it is written again whenever that time moves, and after any other word took its place.
+  let namedAtMs = null
+  /** False only when the write failed. */
   const noteStatus = (outcome, fields = {}) => {
-    if (!keepAlive && !supervised) return
-    writeFile(
+    if (outcome !== 'no-channel-heartbeat') namedAtMs = null
+    if (!keepAlive && !supervised) return true
+    return writeFile(
       joinDir(stateDir, LAUNCH_STATUS_FILE_NAME),
       `${launchStatusLine({ outcome, fields, at: new Date(now()) })}\n`,
-    )
+    ) !== false
   }
   if (supervised) supervisedStateDir = stateDir
   else copiedDir = stateDir
@@ -3147,9 +3189,23 @@ export async function superviseClaude(args, opts = {}) {
   const unattended = keepAlive || supervised
   // The channel's heartbeat: the beacon the daemon touches while it delivers (lib/pairing-lock.ts).
   const beaconPath = joinDir(pluginStateDirFor({ env, home, assistantId: id, cwd }), BEACON_HEARTBEAT_FILE_NAME)
-  // A launch with no channel heartbeat CHANNEL_HEARTBEAT_WAIT_MS after it started is relaunched
-  // ONCE; the next one is reported and left running. A launch that does send one earns it back.
-  let heartbeatRelaunchSpent = false
+  /** The agent's pairing lock, held by its plugin from its start (lib/pairing-lock.ts). */
+  const lockPath = `${String(env.BGOS_CREDENTIALS_PATH ?? '').trim() || joinDir(agentDir(home), `credentials-${id}.json`)}.lock`
+  // Launches in a row with no channel heartbeat, relaunched further and further apart and never given
+  // up on (lib/deaf-relaunch.mjs): how many relaunches counted, and how many were free because the
+  // launch before them never tried the plugin. A launch that does send a heartbeat clears both.
+  let deafTries = 0
+  let deafFree = 0
+  const heartbeatWait = heartbeatWaitMs(env)
+  // Claude Code's memory of a failed connect of the plugin, in the store THIS launch reads
+  // (lib/claude-preseed.mjs). The real file only over the real files, as with idleRollback.
+  const connectCacheFs = opts.connectCacheFs !== undefined ? opts.connectCacheFs : readFile === defaultReadText ? undefined : null
+  const connectCache = () => ({ configDir: claudeConfigDir({ env, home }), now: now(), fs: connectCacheFs })
+  const rememberedFailure = () => (connectCacheFs === null ? null : readConnectFailure(connectCache()))
+  const clearRememberedFailure = () => (connectCacheFs === null ? { state: 'none' } : clearConnectFailure(connectCache()))
+  const skippedUntil = (failure) =>
+    `Claude Code is skipping the HOAI plugin until ${new Date(failure.untilMs).toISOString()}, because it was too slow to ` +
+    `start at ${new Date(failure.atMs).toISOString()}, and hoai could not take that note away (${failure.why})`
   // Supervised on posix, the startup gates are answered under expect or not at
   // all. Without it claude would sit on the dev-channels warning (shown on
   // every launch) with nobody there: alive to the service, deaf to the owner.
@@ -3807,6 +3863,15 @@ export async function superviseClaude(args, opts = {}) {
         print('[hoai] Cannot record the launch for this account switch. Claude was not started.')
         return 1
       }
+      // A failed connect Claude Code still remembers, this agent's or any other's on the computer, would
+      // keep this claude from trying the plugin at all. Taken away right before every start.
+      const remembered = clearRememberedFailure()
+      if (remembered.state === 'cleared') {
+        print('[hoai] Claude Code was skipping the HOAI plugin after a slow start; cleared, so this start tries it again')
+      } else if (remembered.state === 'blocked') {
+        const next = unattended ? 'hoai starts it again after that' : 'close it and type hoai again after that'
+        print(`[hoai] ${skippedUntil(remembered)}. This start comes up without its channel; ${next}.`)
+      }
       /** @type {import('node:child_process').ChildProcess | null} */
       let childRef = null
       let restartRequested = false
@@ -3819,12 +3884,13 @@ export async function superviseClaude(args, opts = {}) {
       // Relaunch THIS claude because it is not proven healthy: the same relaunch a restart marker
       // gets (its own pinned session, a fresh fallback cycle), on a budget of its own so it can
       // never loop. Past the budget it is reported and claude is left as it is.
-      const healthRelaunch = (reason, why) => {
+      // `free`: the launch it ends never tried the plugin, so it says nothing and spends nothing.
+      const healthRelaunch = (reason, why, { free = false } = {}) => {
         // A launcher asked to stop is ending this claude anyway; nothing to relaunch or record.
         if (!live || restartRequested || !childRef || stopSignal?.aborted) return
         const decision = decideMarkerRelaunch(healthRelaunchesAt, now(), MAX_HEALTH_RELAUNCHES_PER_WINDOW)
         healthRelaunchesAt = decision.recent
-        if (!decision.allow) {
+        if (!decision.allow && !free) {
           noteStatus('health-relaunch-refused', { reason })
           print(
             `[hoai] ${why}. NOT relaunching: ${MAX_HEALTH_RELAUNCHES_PER_WINDOW} health relaunches in the last hour ` +
@@ -3832,9 +3898,10 @@ export async function superviseClaude(args, opts = {}) {
           )
           return
         }
-        healthRelaunchesAt.push(now())
+        if (!free) healthRelaunchesAt.push(now())
         restartRequested = true
-        noteStatus('health-relaunch', { reason })
+        // Until its first look at the claude it starts, that look is its next try (the Helper goes by it).
+        noteStatus('health-relaunch', { reason, next: new Date(now() + heartbeatWait).toISOString() })
         print(`[hoai] ${why}. Relaunching claude on this agent's own session...`)
         try {
           endClaude(childRef)
@@ -3866,6 +3933,8 @@ export async function superviseClaude(args, opts = {}) {
       let upSince = null
       /** @type {{ done: Promise<any>, stop: () => void } | null} */
       let accountWatch = null
+      /** This launch's own claude, kept once it is found: a process list that fails later must not read as nobody typing. */
+      let claudePids = null
       // Keys for this launch's claude only: none once it ended, or once hoai was asked to start it again.
       const current = (child) => live && !restartRequested && childRef === child && child.exitCode == null && child.signalCode == null
       const watchAccount = (child, claudePid) => {
@@ -3925,7 +3994,10 @@ export async function superviseClaude(args, opts = {}) {
         shimClaude(child.pid, () => current(child)).then(
           (pid) => {
             if (!current(child)) return
-            if (Number.isInteger(pid) && pid > 0) return watchAccount(child, pid)
+            if (Number.isInteger(pid) && pid > 0) {
+              claudePids = [pid]
+              return watchAccount(child, pid)
+            }
             print("[hoai] could not watch this console for Claude Code's account question (no_claude)")
           },
           () => {},
@@ -3935,19 +4007,37 @@ export async function superviseClaude(args, opts = {}) {
       let heartbeatTimer = null
       // Alerted once per launch: the check keeps coming back while the login stays failed, quietly.
       let loginAlerted = false
-      const armHeartbeatCheck = () => {
-        heartbeatTimer = setTimer(checkHeartbeat, CHANNEL_HEARTBEAT_WAIT_MS)
+      // This launch's first deaf look; its update's way back asked; its trouble told on screen.
+      let deafAt = null
+      let wayBackAsked = false
+      let deafTold = false
+      let inUseTold = false
+      let missingTold = false
+      const armHeartbeatCheck = (wait = heartbeatWait, look = checkHeartbeat) => {
+        heartbeatTimer = setTimer(() => {
+          heartbeatTimer = null
+          look()
+        }, wait)
         // Never what keeps this process alive; claude's own handle does that.
         if (heartbeatTimer && typeof heartbeatTimer === 'object' && typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref()
       }
+      // The channel spoke since this launch: nothing here touches this claude again.
+      const heard = () => {
+        if (!channelHeartbeatSince({ beacon: parseChannelBeacon(readFile(beaconPath)), startedAt, stalePid: staleBeaconPid })) return false
+        deafTries = 0
+        deafFree = 0
+        return true
+      }
+      // Names in launch-status when hoai itself comes back to this claude, once for each time. The Helper leaves the
+      // agent to hoai until then, so a name that could not be written is written at the next look.
+      const nameNext = (atMs, fields = {}) => {
+        if (atMs === namedAtMs) return
+        const waited = `${Math.round((now() - startedAt) / 1000)}s`
+        if (noteStatus('no-channel-heartbeat', { waited, next: new Date(atMs).toISOString(), beacon: beaconPath, ...fields })) namedAtMs = atMs
+      }
       const checkHeartbeat = () => {
-        heartbeatTimer = null
         if (!live || restartRequested) return
-        const beacon = parseChannelBeacon(readFile(beaconPath))
-        if (channelHeartbeatSince({ beacon, startedAt, stalePid: staleBeaconPid })) {
-          heartbeatRelaunchSpent = false
-          return
-        }
+        if (heard()) return
         // Claude waits on the account question, already named: a relaunched one would ask it again.
         if (accountHeld) {
           armHeartbeatCheck()
@@ -3958,7 +4048,7 @@ export async function superviseClaude(args, opts = {}) {
         // relaunched one meets the same wall. Alert instead, spend nothing, and look again later. The
         // failure stands until the login comes back after it, a sign-in or an answer (not merely once
         // it is too old to read as fresh); then a launch still without a heartbeat has another cause
-        // and gets its one relaunch (board row 31583f86).
+        // and is relaunched.
         if (loginFailure && claudeLoginBackSince(loginFailure.at)) loginFailure = null
         else loginFailure ??= claudeLoginFailure()
         const login = loginFailure
@@ -3971,36 +4061,127 @@ export async function superviseClaude(args, opts = {}) {
               `[hoai] ALERT (claude-login-expired): claude has run ${waited} and its channel has sent no heartbeat, ` +
                 `and the Claude login the agents on this computer share has failed (first seen failing at ${failedAt}` +
                 `${login.text ? `; the CLI says: "${login.text}"` : ''}). A relaunch cannot fix that, so hoai does not ` +
-                'relaunch. Sign in again: run /login in a claude session on this computer. hoai looks again every 3 ' +
+                `relaunch. Sign in again: run /login in a claude session on this computer. hoai looks again every ${Math.round(heartbeatWait / 60_000)} ` +
                 'minutes and relaunches claude once the login is back.',
             )
           }
           armHeartbeatCheck()
           return
         }
+        // Its plugin did connect and is still coming up: ending this claude would only start that over.
+        const lock = parsePairingLock(readFile(lockPath))
+        if (pluginStillStarting({ lock, startedAt, now: now() })) {
+          armHeartbeatCheck()
+          return
+        }
         const afterWayBack = () => {
-          if (!live || restartRequested) return
-          if (!heartbeatRelaunchSpent) {
-            heartbeatRelaunchSpent = true
-            healthRelaunch('no-channel-heartbeat', `claude has run ${waited} and its channel has sent no heartbeat (${beaconPath})`)
+          // Asked again after the wait for the way back: a channel that spoke meanwhile keeps its claude.
+          if (!live || restartRequested || heard()) return
+          deafAt ??= now()
+          const why = `claude has run ${waited} and its channel has sent no heartbeat (${beaconPath})`
+          const budget = decideMarkerRelaunch(healthRelaunchesAt, now(), MAX_HEALTH_RELAUNCHES_PER_WINDOW)
+          // Past its first relaunches somebody may be typing in this session by hand: when it was last written to.
+          const claudeDir = claudeConfigDir({ env, home })
+          const sessionsDir = joinDir(claudeDir, 'sessions')
+          const projectsDir = joinDir(claudeDir, 'projects')
+          claudePids ??= launchedClaudePids({
+            pid: childRef?.pid,
+            // On Windows that takes a PowerShell: there the one under the npm shim is known from its start.
+            childrenOf: platform === 'win32' ? () => null : holderChildren,
+            isNamed: (pid) => namedSession({ pid, startedAt, sessionsDir, readFile }) !== null,
+          })
+          const activityMs = sessionActivityMs({
+            cwd,
+            pinnedId,
+            startedAt,
+            pids: claudePids,
+            sessionsDir,
+            transcriptsDir: joinDir(projectsDir, mungeSessionCwd(cwd)),
+            projectsDir,
+            transcriptPath: (sessionId, folder) => sessionTranscriptPath(home, folder, sessionId, env.CLAUDE_CONFIG_DIR),
+            listDir,
+            readFile,
+            mtimeMs,
+          })
+          // Plugin files gone from where claude loads them: past its first tries, no relaunch brings them back.
+          const gone = missingPluginFiles({ scriptDir: channelBinDir({ cwd, env, home, scriptDir, readFile }), exists: opts.exists ?? fileThere, readFile })
+          const next = decideDeafRelaunch({
+            now: now(),
+            deafAtMs: deafAt,
+            tries: deafTries,
+            free: deafFree,
+            skipped: launchSkippedConnect({ startedAtMs: startedAt, failure: rememberedFailure() }),
+            budgetFreeAtMs: budget.allow ? null : Math.min(...budget.recent) + RELAUNCH_WINDOW_MS,
+            activityMs,
+            missing: gone,
+          })
+          if (next.stopped) {
+            // The count stays in one hand: hoai says at every look when it looks again, and the Helper, which would start
+            // a count of its own (and on a service replace this launcher, and so start this one over), leaves it to that.
+            nameNext(now() + heartbeatWait, { held: 'plugin-files-missing', missing: gone })
+            if (!missingTold) {
+              missingTold = true
+              print(
+                `[hoai] ALERT (no-channel-heartbeat): ${why}, and plugin files it needs are missing: ${gone.join(', ')}. ` +
+                  'Starting it again cannot bring them back, so hoai does not until they are there; it looks again by itself. Reinstall the HOAI plugin, or run hoai doctor in this folder.',
+              )
+            }
+            armHeartbeatCheck()
             return
           }
-          noteStatus('no-channel-heartbeat', { waited, beacon: beaconPath })
-          print(
-            `[hoai] ALERT (no-channel-heartbeat): claude has run ${waited} and its channel has sent no heartbeat ` +
-              `(${beaconPath}), after the one relaunch hoai makes for that. Not relaunching again: the agent stays ` +
-              'up for a person to look at. Run hoai doctor in this folder.',
-          )
+          missingTold = false
+          // A relaunch that would meet the remembered failure again is not made: it waits until that ends.
+          const failure = next.act ? clearRememberedFailure() : null
+          if (next.act && failure.state !== 'blocked') {
+            if (next.free) deafFree += 1
+            else deafTries += 1
+            healthRelaunch('no-channel-heartbeat', why, { free: next.free })
+            return
+          }
+          const atMs = failure ? failure.untilMs : next.atMs
+          nameNext(atMs, next.inUse ? { held: 'session-in-use' } : {})
+          if (!deafTold) {
+            deafTold = true
+            print(
+              `[hoai] ALERT (no-channel-heartbeat): ${why}. ${failure ? `${skippedUntil(failure)}. ` : ''}` +
+                `hoai starts it again at ${new Date(atMs).toISOString()} unless the channel comes up first. Run hoai doctor in this folder.`,
+            )
+          }
+          if (next.inUse && !inUseTold) {
+            inUseTold = true
+            const quiet = `${Math.round(QUIET_MS / 60_000)} minutes`
+            print(`[hoai] ${why}, but this session was written to during the last ${quiet} (somebody may be typing in it), so hoai does not end it now. It starts it again once it has been quiet for ${quiet}.`)
+          }
+          armHeartbeatCheck(Math.min(heartbeatWait, Math.max(1_000, atMs - now())))
         }
         // A launch onto a staged build that never reported in: the install goes back to the last good build first,
         // so the relaunch below boots that one (idleRollbackNeverArrived). Nothing else changes.
-        if (!idleRollback) return afterWayBack()
+        if (!idleRollback || wayBackAsked) return afterWayBack()
+        wayBackAsked = true
         Promise.resolve()
           .then(() => idleRollback({ assistantId: id, stateDir, home, env, cwd, launchedAtMs: startedAt, now: now() }))
           .then(noteIdleWayBack, () => null)
           .then(afterWayBack)
       }
-      if (unattended) armHeartbeatCheck()
+      // One look before the full wait is over: a connect that ran out of time is not waited out. With
+      // no store to read (files faked) there is nothing it could see.
+      const lookEarly = () => {
+        if (connectRanOut({ failure: rememberedFailure(), startedAt, waitMs: heartbeatWait })) checkHeartbeat()
+        else armHeartbeatCheck(EARLY_LOOK_MS)
+      }
+      const armFirstLook = (waitedMs = 0) => {
+        if (connectCacheFs === null) armHeartbeatCheck(heartbeatWait - waitedMs)
+        else armHeartbeatCheck(heartbeatWait - EARLY_LOOK_MS - waitedMs, lookEarly)
+      }
+      if (unattended && heartbeatWait - EARLY_LOOK_MS > HEARTBEAT_WAIT_MS) {
+        // The owner's own longer MCP_TIMEOUT. The Helper knows only hoai's usual wait, and would end this claude while its
+        // plugin may still connect: it is told when hoai looks.
+        armHeartbeatCheck(HEARTBEAT_WAIT_MS, () => {
+          if (!live || restartRequested) return
+          if (!accountHeld && !heard()) nameNext(startedAt + heartbeatWait)
+          armFirstLook(HEARTBEAT_WAIT_MS)
+        })
+      } else if (unattended) armFirstLook()
       // A stop request ends the live claude; the exit below then returns
       // instead of relaunching. Checked once more after registering, because an
       // abort that already happened fires no event.
@@ -4047,9 +4228,18 @@ export async function superviseClaude(args, opts = {}) {
         // Never let the pending pin hold the process open past the child.
         if (pinTimer && typeof pinTimer === 'object' && typeof pinTimer.unref === 'function') pinTimer.unref()
       }
+      // A restart asked for while Claude Code leaves the plugin out, a note hoai cannot take away, would only
+      // come up without its channel: it waits until the note runs out or is gone, spending nothing meanwhile. The
+      // marker stays on disk, and on Windows the daemon's takeover waits by the same look (lib/marker-takeover.mjs).
+      let markerHeldUntil = 0
+      let markerHeldBy = null
       const poller = setInterval(() => {
         if (restartRequested || !childRef) return
         if (!exists(markerPath)) return
+        if (now() < markerHeldUntil) {
+          markerHeldBy = connectFailureStanding(markerHeldBy, connectCache())
+          if (markerHeldBy) return
+        }
         // A person pressed Save on a new brain: never counted against the cap,
         // and never held back by it (review rvproviderfix3 F1).
         const brainSaved = isBrainRestartMarker(readFile(markerPath))
@@ -4057,6 +4247,13 @@ export async function superviseClaude(args, opts = {}) {
           // The cap is per rolling hour: the marker waits until the hour frees.
           if (!decideMarkerRelaunch(relaunchesAt, now()).allow) return
           exhausted = false
+        }
+        const remembered = clearRememberedFailure()
+        if (remembered.state === 'blocked') {
+          markerHeldUntil = remembered.untilMs
+          markerHeldBy = { atMs: remembered.atMs, untilMs: remembered.untilMs, fresh: true }
+          print(`[hoai] restart requested by the daemon, but ${skippedUntil(remembered)}. A restart now would come up without its channel, so the restart waits until then.`)
+          return
         }
         removeFile(markerPath)
         if (!brainSaved) {
@@ -4115,6 +4312,13 @@ export async function superviseClaude(args, opts = {}) {
       // the flag (plugin review 2).
       if (elapsedMs >= healthyMs) identityFastDeaths = 0
       if (restartRequested) {
+        // A restart asked for while hoai was already ending this claude for its health is this same
+        // relaunch: left for the next claude, the marker would end that one seconds into its start. A
+        // saved brain keeps its own restart.
+        if (!markerRestart && exists(markerPath) && !isBrainRestartMarker(readFile(markerPath))) {
+          removeFile(markerPath)
+          markerRestart = true
+        }
         // A restart someone asked for (the app, a plugin update) gives back
         // an identity this launcher dropped, and asks again a CLI that did
         // not know the flag: either may have been updated since. Only the
@@ -5367,6 +5571,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
       hasExpect: opts.hasExpect,
       expectExists: opts.expectExists,
       idleRollback: opts.idleRollback,
+      connectCacheFs: opts.connectCacheFs,
     })
   } finally {
     unwireStop()

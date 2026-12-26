@@ -1480,6 +1480,7 @@ test('runWatcher: the keep-alive sweep runs after every heartbeat (not inside jo
     sleep: async () => {
       throw STOP
     },
+    bootedAtMs: () => 1_234,
     keepAliveSweep: async (ctx: any) => {
       sweeps.push(ctx)
       const res = await ctx.fetchKeepAlive()
@@ -1501,6 +1502,7 @@ test('runWatcher: the keep-alive sweep runs after every heartbeat (not inside jo
   assert.equal(ctx.nodePath, '/usr/local/bin/node')
   assert.equal(typeof ctx.kill, 'function')
   assert.equal(ctx.scrub(`${HOME}/x ${TOKEN}`), '~/x <redacted>')
+  assert.equal(ctx.bootedAtMs(), 1_234, 'when the computer started, for the deaf restart limits')
 })
 
 test('runWatcher: a sweep that throws is logged and the loop goes on polling', async () => {

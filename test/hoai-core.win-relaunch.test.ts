@@ -17,7 +17,7 @@
  *      Such a relaunch is no verdict on the fresh session: it resumes the fresh one, judged again.
  *   4. Health relaunches (exit 6, no heartbeat) have their own budget, 3 per hour, apart from the
  *      update restarts' 3 per hour: neither can use up the other's.
- *   5. The 3 minute rule does not relaunch when the Claude login every agent of this computer shares
+ *   5. The 4 minute rule does not relaunch when the Claude login every agent of this computer shares
  *      has failed (the CLI's own `authentication_failed` record in their transcripts, the rule
  *      lib/claude-login.ts reads): no relaunch fixes that, so it alerts and says how.
  *
@@ -79,7 +79,7 @@ const BASE_ARGS = ['--dangerously-skip-permissions', '--dangerously-load-develop
 const PIN = '88888888-8888-4888-8888-888888888888'
 const FRESH = 'f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0'
 const UNPROVEN = 6
-const THREE_MIN = 3 * 60_000
+const FOUR_MIN = 4 * 60_000
 const HEALTHY_MS = 25_000
 const T0 = Date.UTC(2026, 9, 18, 7, 0, 0)
 const GATE_TEXT = 'WARNING: Loading development channels'
@@ -326,10 +326,10 @@ test('an unproven gate (exit 6) on Windows ends the whole tree before the relaun
   await h.end()
 })
 
-test('no channel heartbeat at 3 minutes on Windows ends the whole tree before the relaunch', async () => {
+test('no channel heartbeat at 4 minutes on Windows ends the whole tree before the relaunch', async () => {
   const h = harness()
   await launched(h, 1)
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await launched(h, 2)
   assert.deepEqual(h.treeEnds, [h.claudes[0]!.pid])
   assert.equal(h.claudes[0]!.killed, false)
@@ -573,7 +573,7 @@ test('every relaunch path clears first: unproven gate, no heartbeat, keep-alive 
   await launched(h, 2)
   assert.equal(h.helpers[1]!.sawAtStart, false, 'after an unproven gate')
   h.drawGate()
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await launched(h, 3)
   assert.equal(h.helpers[2]!.sawAtStart, false, 'after no heartbeat')
   h.drawGate()
@@ -720,10 +720,10 @@ test('the health budget still bounds itself: the fourth health relaunch in an ho
     h.helpers[n - 1]!.emit('exit', UNPROVEN, null)
   }
   await launched(h, 4)
-  h.fire(THREE_MIN)
+  h.helpers[3]!.emit('exit', UNPROVEN, null)
   await settle()
   assert.equal(h.claudes.length, 4)
-  assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=health-relaunch-refused reason=no-channel-heartbeat/)
+  assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=health-relaunch-refused reason=gate-accept-unproven/)
   assert.ok(h.prints.some((line) => line.includes('3 health relaunches in the last hour')), h.prints.join('\n'))
   await h.end()
 })
@@ -743,10 +743,10 @@ test('the health budget is a rolling hour too', async () => {
 
 // -- 5. a Claude login every agent here shares has failed -------------------------------------------
 
-test('no heartbeat at 3 minutes while the shared Claude login has failed: an alert, no relaunch', async () => {
+test('no heartbeat at 4 minutes while the shared Claude login has failed: an alert, no relaunch', async () => {
   const h = harness({ claudeLoginFailure: () => ({ at: T0 + 30_000, text: 'Login expired · Please run /login' }) })
   await launched(h, 1)
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
   assert.equal(h.claudes.length, 1, 'no relaunch: a new claude meets the same expired login')
   assert.deepEqual(h.treeEnds, [])
@@ -819,7 +819,7 @@ test('the login alert spends nothing: once the login works again, a launch witho
     generateId: () => PIN,
   } as never)
   await waitUntil(() => claudes.length === 1, 'launch 1')
-  const check = timers.find((t) => t.ms === THREE_MIN && !t.cleared)!
+  const check = timers.find((t) => t.ms === FOUR_MIN && !t.cleared)!
   clock.now = check.at + check.ms
   check.fired = true
   check.fn()
@@ -830,7 +830,7 @@ test('the login alert spends nothing: once the login works again, a launch witho
   failure = null
   files.set(MARKER_PATH, '{}')
   await waitUntil(() => claudes.length === 2, 'the update restart')
-  const next = timers.filter((t) => t.ms === THREE_MIN && !t.cleared && !t.fired).at(-1)!
+  const next = timers.filter((t) => t.ms === FOUR_MIN && !t.cleared && !t.fired).at(-1)!
   clock.now = next.at + next.ms
   next.fired = true
   next.fn()
@@ -851,11 +851,11 @@ test('the check comes back after a login alert: alerted once while the login sta
     },
   })
   await launched(h, 1)
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
   const alerts = () => h.prints.filter((line) => line.includes('ALERT (claude-login-expired)')).length
   assert.equal(alerts(), 1)
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
   assert.equal(h.claudes.length, 1, 'still failing: no relaunch')
   assert.equal(alerts(), 1, 'and no second alert for the same launch')
@@ -863,7 +863,7 @@ test('the check comes back after a login alert: alerted once while the login sta
   // Someone runs /login and an agent answers; this launch's channel is still silent: a different
   // cause, the one relaunch.
   answered = true
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await launched(h, 2)
   assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=health-relaunch reason=no-channel-heartbeat/)
   await h.end()
@@ -875,11 +875,11 @@ test('a failure stays a failure: once it is older than 10 minutes and nobody has
   let fresh: { at: number; text: string } | null = { at: T0 + 30_000, text: 'Login expired · Please run /login' }
   const h = harness({ claudeLoginFailure: () => fresh, claudeLoginBackSince: () => false })
   await launched(h, 1)
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
   fresh = null
   for (let n = 0; n < 5; n += 1) {
-    h.fire(THREE_MIN)
+    h.fire(FOUR_MIN)
     await settle()
   }
   assert.equal(h.claudes.length, 1, 'no relaunch: a dead login stays dead until an answer proves otherwise')
@@ -891,26 +891,26 @@ test('a heartbeat that arrives after a login alert ends the checks: nothing rela
   let failure: { at: number; text: string } | null = { at: T0 + 30_000, text: 'Login expired · Please run /login' }
   const h = harness({ claudeLoginFailure: () => failure })
   await launched(h, 1)
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
   failure = null
   h.files.set(`${HOME}\\.bgos-plugin-state\\888\\channel-beacon.json`, JSON.stringify({ beaconAt: T0 + 4 * 60_000, pid: 7140 }))
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
   assert.equal(h.claudes.length, 1)
-  assert.equal(h.armed(THREE_MIN), undefined)
+  assert.equal(h.armed(FOUR_MIN), undefined)
   await h.end()
 })
 
 test('the login alert names the failure it was made for, first seen when, and says hoai looks again', async () => {
   const h = harness({ claudeLoginFailure: () => ({ at: T0 + 30_000, text: 'Login expired · Please run /login' }) })
   await launched(h, 1)
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
-  assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=claude-login-expired waited=180s failedAt=2026-10-18T07:00:30.000Z /)
+  assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=claude-login-expired waited=240s failedAt=2026-10-18T07:00:30.000Z /)
   const alert = h.prints.find((line) => line.includes('ALERT (claude-login-expired)')) ?? ''
   assert.ok(alert.includes('first seen failing at 2026-10-18T07:00:30.000Z'), alert)
-  assert.match(alert, /looks again every 3 minutes/)
+  assert.match(alert, /looks again every 4 minutes/)
   await h.end()
 })
 
@@ -924,7 +924,7 @@ test('a heartbeat in time never asks about the login', async () => {
   })
   await launched(h, 1)
   h.files.set(`${HOME}\\.bgos-plugin-state\\888\\channel-beacon.json`, JSON.stringify({ beaconAt: T0 + 20_000, pid: 7140 }))
-  h.fire(THREE_MIN)
+  h.fire(FOUR_MIN)
   await settle()
   assert.equal(h.claudes.length, 1)
   assert.equal(h.files.has(STATUS_PATH), false)
@@ -1155,7 +1155,7 @@ function bare(env: Record<string, string>, listDir: (path: string) => string[]) 
     generateId: () => PIN,
   } as never)
   const fireHeartbeatCheck = () => {
-    const check = timers.filter((t) => t.ms === THREE_MIN && !t.cleared && !t.fired).at(-1)!
+    const check = timers.filter((t) => t.ms === FOUR_MIN && !t.cleared && !t.fired).at(-1)!
     clock.now = check.at + check.ms
     check.fired = true
     check.fn()
@@ -1189,7 +1189,7 @@ test('the default detector reads real transcripts: an expired login another agen
   const agent = join(store, 'projects', 'C--agents-871')
   mkdirSync(agent, { recursive: true })
   // Written now (a fresh mtime), recorded 30 s before the fake clock's launch check.
-  writeFileSync(join(agent, 'b.jsonl'), `${record('activity', T0 - 60_000)}\n${record('failed', T0 + THREE_MIN - 30_000)}\n`)
+  writeFileSync(join(agent, 'b.jsonl'), `${record('activity', T0 - 60_000)}\n${record('failed', T0 + FOUR_MIN - 30_000)}\n`)
   const b = bare({ ...SUPERVISED, CLAUDE_CONFIG_DIR: store }, (path) => (path.startsWith(store) ? readdirSync(path) : []))
   await waitUntil(() => b.claudes.length === 1, 'launch 1')
   b.fireHeartbeatCheck()
@@ -1212,7 +1212,7 @@ test('the default detector sees a sign-in on disk: the CLI rewrote the store s c
   const store = scratchDir('hoai-login-signin-')
   const agent = join(store, 'projects', 'C--agents-871')
   mkdirSync(agent, { recursive: true })
-  writeFileSync(join(agent, 'b.jsonl'), `${record('failed', T0 + THREE_MIN - 30_000)}\n`)
+  writeFileSync(join(agent, 'b.jsonl'), `${record('failed', T0 + FOUR_MIN - 30_000)}\n`)
   const b = bare({ ...SUPERVISED, CLAUDE_CONFIG_DIR: store }, (path) => (path.startsWith(store) ? readdirSync(path) : []))
   await waitUntil(() => b.claudes.length === 1, 'launch 1')
   b.fireHeartbeatCheck()
