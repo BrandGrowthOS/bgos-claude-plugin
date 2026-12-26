@@ -430,7 +430,7 @@ test('runWatcher: an idle cycle posts the heartbeat (exact shape) then long-poll
         status: 'ok',
         bootsLastHour: 0,
         keepAlive: { enabled: false, agents: [] },
-        helperAccounts: {accounts:[], defaultAccountId:null, agents:[], modes:['now', 'limit', 'auto']},
+        helperAccounts: {accounts:[], defaultAccountId:null, agents:[], modes:['now', 'limit', 'auto'], keepsAgents:true},
         // board row 0c659c85: the bundle against the installed plugin (this fixture's root holds no
         // package.json, so no installed version; its fingerprint is the manifest's, so not stale).
         bundle: { bundleVersion: '0.38.3', installedVersion: null, stale: false },
@@ -1480,6 +1480,7 @@ test('runWatcher: the keep-alive sweep runs after every heartbeat (not inside jo
     sleep: async () => {
       throw STOP
     },
+    bootedAtMs: () => 1_234,
     keepAliveSweep: async (ctx: any) => {
       sweeps.push(ctx)
       const res = await ctx.fetchKeepAlive()
@@ -1501,6 +1502,7 @@ test('runWatcher: the keep-alive sweep runs after every heartbeat (not inside jo
   assert.equal(ctx.nodePath, '/usr/local/bin/node')
   assert.equal(typeof ctx.kill, 'function')
   assert.equal(ctx.scrub(`${HOME}/x ${TOKEN}`), '~/x <redacted>')
+  assert.equal(ctx.bootedAtMs(), 1_234, 'when the computer started, for the deaf restart limits')
 })
 
 test('runWatcher: a sweep that throws is logged and the loop goes on polling', async () => {
@@ -1879,7 +1881,7 @@ test('runWatcher: the heartbeat carries the recorded boots and the last fatal (d
     bootsLastHour: 1,
     lastFatal: { at: new Date(T0 - 6 * 60_000).toISOString(), message: 'Cannot find module ~/x.mjs' },
     keepAlive: { enabled: false, agents: [] },
-    helperAccounts: {accounts:[], defaultAccountId:null, agents:[], modes:['now', 'limit', 'auto']},
+    helperAccounts: {accounts:[], defaultAccountId:null, agents:[], modes:['now', 'limit', 'auto'], keepsAgents:true},
     bundle: { bundleVersion: '0.38.3', installedVersion: null, stale: false },
     windows: { mode: 'none', reason: 'no_screen' },
   })

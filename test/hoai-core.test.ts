@@ -259,7 +259,7 @@ test('buildRunPlan: a clone launch carries the task tools flag AND the hook entr
   })
   assert.equal(plan.ok, true)
   if (!plan.ok) return
-  assert.deepEqual(plan.env, { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' })
+  assert.deepEqual(plan.env, { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', MCP_TIMEOUT: '120000' })
   assert.deepEqual(plan.hooks, {
     settingsPath: `${cwd}/.claude/settings.local.json`,
     forwarderPath: `${CLONE_SCRIPT_DIR}/hoai-hook.mjs`,

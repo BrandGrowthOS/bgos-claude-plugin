@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.92.83
+## Unreleased (0.92.89)
 
 An agent that starts again after the Claude login on its computer changed now asks you in its chat. After an update, a reboot or a move to a saved account, Claude Code can open on "This session belongs to another account". On macOS and Linux the agent used to stop there and wait for someone at the computer. It now leaves the question open and sends the same **Copy and continue** card as a running agent. One tap answers it. A move to a saved account that ends in this question stays on the new account while you decide. Without tmux the agent still stops, and a checkup says what to do.
 
@@ -12,8 +12,6 @@ Start up screens: the folder a trust question names must now be the folder the a
 
 A folder whose name holds an emoji, or a name with spaces that is too long for one row, can leave the trust question to you.
 
-## 0.92.82
-
 Steer, `/goal` and `/compact` reach an agent again while it is in a turn. HOAI did not know the line Claude Code 2.1.354 draws under the message box during a turn, or the effort marker beside it, and sent no key. A long goal that takes more than one row in the box is now sent too.
 
 After **Copy and continue**, Claude Code can put the chat's title in the top line of the message box and give the copy an id of its own. HOAI took both for a copy that failed, told you it could not confirm it, and kept automatic typing off. It now sees that the chat is back.
@@ -21,8 +19,6 @@ After **Copy and continue**, Claude Code can put the chat's title in the top lin
 The account question as Claude Code 2.1.354 draws it gets its card, also when it names no earlier login and says only "another account". If a stop still cannot be offered as a card, you are told once, after about five minutes, to finish in the agent's window.
 
 Automatic typing now comes back by itself after you answer the question in the agent's window, also when the Helper does not keep that agent running, and after the agent restarts.
-
-## 0.92.81
 
 The launcher now leaves the question "This session belongs to another account" to you, also after a restart and after a move to a saved account. If a running agent stops on it, the Helper offers **Copy and continue** once in your own chat, and only when it can verify the screen. Your tap shares the conversation history with the current Claude account on that computer. The login stays local. If the screen cannot be verified, the copy cannot be confirmed or your tap arrives too late to use safely, nothing more is pressed, and the Helper tells you to finish in the agent's window.
 
@@ -33,6 +29,44 @@ Copy and continue, automatic typing and the recovery check recognize a real agen
 Start up screens: the trust, bypass and development channels screens are answered only when the whole screen, from its first row to its last, is word for word one HOAI knows, read twice before every key. One row more or a changed word gets no key, and the screen is reported to you as one nobody answered. A folder path that takes more than one row counts only when it is the folder the agent was started in, or for a repository one that folder is in. The Windows helper reads the development channels screen the same way. The question about an old chat is answered as in 0.92.77, with the chat above it.
 
 Start up logs record the result and the exit code, and no text from the session. On computers without tmux, the background service keeps the session transcript out of its log.
+
+## 0.92.88
+
+On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
+
+## 0.92.87
+
+An agent's own browser now asks you before it presses "Place your order", "Confirm order", "Book now", "Complete booking", "Confirm booking" or a PayPal button on a site you only answered Always allow. It knew "Place order", but not these, so it pressed them without a question. HOAI's desktop browser already asked.
+
+A site you trust still pays with no question in this browser, as before. Words that buy nothing, such as "Order history", "Booking details", "Sort order" and "Reorder columns", still do not ask.
+
+## 0.92.86
+
+After a computer restarts, every HOAI agent on it comes back by itself, even when the plugin is slow to start the first time. Claude Code gave the plugin 30 seconds, which is often too short right after a restart, and then left it out of every agent on that computer for 15 minutes. An agent started again in that time could not hear you, and HOAI tried only once more.
+
+An agent HOAI starts now gives the plugin 2 minutes. When Claude Code has left the plugin out, HOAI undoes that before it starts an agent, and leaves everything else Claude Code remembers exactly as it was. A start that runs out of even those 2 minutes is started again 3 minutes after it began, so the agent hears you within about 5 minutes of the computer starting. An agent that still does not hear you at all is started again by itself: after 10, 20 and 40 minutes, then about once an hour, until it does. The first tries, three as a rule, do not wait for anyone, even if someone is typing in the agent's own window. After those, HOAI and its Helper wait until nothing new has been written there for 30 minutes, also after `/clear`, `/cd` or `/resume`. An agent that heard you and then went silent is started again by the Helper, up to three times. A restart made before the computer restarted no longer makes the Helper wait half an hour after it. While HOAI has the next try in hand, the Helper leaves it to HOAI, so the tries do not start over and the agent is not started more often. When plugin files are missing, which no restart brings back, HOAI says which ones after its third try. From then on the Helper adds no tries of its own, and HOAI starts the agent again once they are there.
+
+Restart and Fix do the same. When Claude Code still leaves the plugin out and HOAI cannot undo that, they say so in plain words and say how long to wait, and a restart asked for in that time waits until it can work. Restarts asked for by the app or an update stay at most 3 an hour. Restart also waits longer for an agent that is only slow.
+
+The Helper's log now says once which agents on the computer it does not bring back after a restart, because the server does not name them as kept running.
+
+## 0.92.85
+
+Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.
+
+The Helper writes that account down for each agent within about a minute of this update, and again when a default changes. An agent that has not restarted since the update is kept too, and so is one that still uses the old shared credentials file or one started with `BGOS_CREDENTIALS_PATH`. If the account an agent was kept on is gone, the agent starts on the computer's own sign in instead of refusing to start. An agent you connect again counts as new until it starts. An account you chose for one agent works as before.
+
+A default change is refused, and the old default stays, when the agents on a computer cannot be listed, or when one that is running now cannot be read, so the Helper cannot tell which account to keep it on. For an agent that cannot be read, the reason now says so and asks you to restart your agents on that computer. Once that agent can be read again, the change goes through. An agent run by a launcher of your own (`BGOS_SUPERVISOR_KIND=launcher`) never takes the default, so it does not hold up a change.
+
+When you connect the computer itself again, its agents keep their accounts too: the first change you make after that, or restoring your saved accounts, writes them down again from each agent's last start. An account you had chosen for one agent then becomes the account it is kept on. Between connecting the computer and that first change, an agent that restarts uses its own sign in, as today.
+
+Three cases need one restart of the agent on this version first:
+
+- An agent that has not restarted since this update refuses to start if the account it was kept on is gone. Its older launcher does not know such a note. Once it runs the new version it starts normally.
+- An agent that uses a Claude folder of its own through a link (or whose settings file there is a link) follows the default as before until it has restarted. Its older launcher would refuse to start on the note.
+- An agent started with `BGOS_CREDENTIALS_PATH` follows the default as before until it has restarted. Its older launcher does not write down which file it was given.
+
+The Helper's report now says `keepsAgents`, so the app can tell which computers keep their agents. The report also lists the agent an old shared credentials file names and the agents started with `BGOS_CREDENTIALS_PATH`, running or not, as it already did for every other agent with a pairing on the computer.
 
 ## 0.92.77
 
