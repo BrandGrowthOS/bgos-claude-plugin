@@ -229,6 +229,7 @@ import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, assi
 import { LOOP_TOOL_DECLS, handleLoopTool, loopPreviewRefusal } from './lib/open-loops.js'
 import { redactLoopGrants } from './lib/loop-grant.mjs'
 import { agentSigningSecret, APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
+import { handleSuperAgentTool, subscriptionMoveTurn, SUPER_AGENT_TOOL_DECLS } from './lib/super-agent-tools.js'
 import { WATCH_TOOL_DECLS, handleWatchTool } from './lib/watch-service.js'
 import { removeLeftoverKeyFiles, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
@@ -7284,6 +7285,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // make_assigned_image, listed only while its switch is on (empty otherwise).
     ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
+    // What a computer's Super Agent can do from chat (lib/super-agent-tools.ts). Always listed: the server says who
+    // holds the role, and any agent may read its status and move itself near its own limit.
+    ...SUPER_AGENT_TOOL_DECLS,
     ...LOOP_TOOL_DECLS,
     ...WATCH_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
@@ -7484,7 +7488,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
   const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
   const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read'].includes(req.params.name)) {
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read', 'super_agent_status', 'subscriptions_list', 'super_agent_suggest'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -7512,6 +7516,15 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       } catch { /* A diagnostic line never changes the refusal. */ }
       const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : String((err as Error).message)
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
+    }
+  } else if (req.params.name === 'subscription_move' || req.params.name === 'subscription_move_self') {
+    // Never refused for its turn here: a move that is not on the owner's own turn goes to the server named so, and
+    // the server makes it the owner's card (lib/super-agent-tools.ts). Its own move near a limit belongs to no turn.
+    try {
+      if (!lockHeld) throw new Error('The move did not start because this daemon does not hold the active agent connection.')
+      privateCall = subscriptionMoveTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
+    } catch (err) {
+      return Promise.resolve({ content: [{ type: 'text' as const, text: String((err as Error).message) }], isError: true })
     }
   } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply', 'list_peers'].includes(req.params.name)) {
     // Known main and group chats keep their ordinary reply unless a peer or meeting record names the chat.
@@ -7599,6 +7612,18 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       actingUserId: privateCall!.actingUserId,
       apiBase: API_BASE,
       authHeaders: authHeaders(AUTH),
+      signingKey: () => agentSigningSecret(homedir(), ASSISTANT_ID),
+      call: bgosCall,
+    })
+  }
+
+  if (['super_agent_status', 'subscriptions_list', 'subscription_move', 'subscription_move_self', 'super_agent_suggest'].includes(req.params.name)) {
+    return handleSuperAgentTool(req.params.name, rawArgs ?? {}, {
+      assistantId: ASSISTANT_ID,
+      ownerId: USER_ID,
+      turn: privateCall,
+      apiBase: API_BASE,
+      pairingToken: AUTH.mode === 'pairing' ? AUTH.pairingToken : '',
       signingKey: () => agentSigningSecret(homedir(), ASSISTANT_ID),
       call: bgosCall,
     })
