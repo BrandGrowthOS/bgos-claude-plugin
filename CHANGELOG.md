@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased (0.92.89)
+## 0.92.89
 
 An agent that starts again after the Claude login on its computer changed now asks you in its chat. After an update, a reboot or a move to a saved account, Claude Code can open on "This session belongs to another account". On macOS and Linux the agent used to stop there and wait for someone at the computer. It now leaves the question open and sends the same **Copy and continue** card as a running agent. One tap answers it. A move to a saved account that ends in this question stays on the new account while you decide. Without tmux the agent still stops, and a checkup says what to do.
 

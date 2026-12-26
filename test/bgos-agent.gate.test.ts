@@ -173,8 +173,9 @@ function generate(
     firstPaintWait,
     signedOutWaitSeconds = 3,
     termCols,
+    workdir,
     terminal = false,
-  }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number; signedOutWaitSeconds?: number; termCols?: number; terminal?: boolean } = {},
+  }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number; signedOutWaitSeconds?: number; termCols?: number; workdir?: string; terminal?: boolean } = {},
 ): { dir: string; script: string } {
   const root = scratchDir('hoai-agent-gate-')
   const dir = join(root, 'state')
@@ -194,9 +195,10 @@ function generate(
     // that has painted nothing yet, so that a screen painted after it is reached in seconds.
     // A recording replayed into this launch's terminal, which has no size (no tmux, no terminal): the width
     // it was drawn at, as test/gate-block.test.ts declares it (round 5, B4: the gate reads its terminal's
-    // width, and with none it reads 80, the width Claude Code then draws at).
-    ...(firstPaintWait === undefined && termCols === undefined ? {} : {
-      gateBlock: `${firstPaintWait === undefined ? '' : `set hoai_first_paint_wait ${firstPaintWait}\n`}${termCols === undefined ? '' : `set hoai_cols ${termCols}\n`}${readGateBlock()}`,
+    // width, and with none it reads 80, the width Claude Code then draws at). And the folder it was drawn in:
+    // a trust question is answered only when it names the folder this launch was started in (THE PATH RULE).
+    ...(firstPaintWait === undefined && termCols === undefined && workdir === undefined ? {} : {
+      gateBlock: `${firstPaintWait === undefined ? '' : `set hoai_first_paint_wait ${firstPaintWait}\n`}${termCols === undefined ? '' : `set hoai_cols ${termCols}\n`}${workdir === undefined ? '' : `set hoai_workdir {${workdir}}\n`}${readGateBlock()}`,
     }),
     // A launchd job with no tmux: no terminal, so the live session is held with expect eof.
     // The 60 s an unanswered gate is given (gatefix1), shortened so a test does not wait a minute, and the
@@ -678,9 +680,9 @@ test('the supervised script reads the unanswered count, settles 5 s more per una
 
 test('behaviour: the trust screen RECORDED on Claude Code 2.1.353 gets Down then Enter and the agent comes up; its notice that it is signed out, 10 s later, ends it by name', SLOW, async (t) => {
   if (!expectOrSkip(t)) return
-  // both recordings are 100 columns wide
-  const waited = generate(undefined, { signedOutWaitSeconds: 20, termCols: 100 })
-  const held = generate(undefined, { termCols: 100 })
+  // both recordings are 100 columns wide, one drawn in a folder and one in a subfolder of a repository
+  const waited = generate(undefined, { signedOutWaitSeconds: 20, termCols: 100, workdir: '/home/you/project' })
+  const held = generate(undefined, { termCols: 100, workdir: '/home/you/project/sub' })
   const keys = (dir: string) => readFileSync(join(dir, 'sim.keys'), 'utf8')
   const started = Date.now()
   const [out, up] = await Promise.all([runExpect(waited.dir, 'paint:trust-2.1.353'), runExpect(held.dir, 'paint:trust-repo-2.1.353')])

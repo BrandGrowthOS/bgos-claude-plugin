@@ -37,7 +37,8 @@ test('the supervised launcher never prints its launch line into a live session (
   const tail = script.slice(script.indexOf(readGateBlock()) + readGateBlock().length)
   const puts = tail.split('\n').filter((l) => l.includes('\\[hoai\\] launch:'))
   assert.equal(puts.length, 1)
-  assert.match(puts[0]!, /^if \{\$hoai_outcome ne "live"\} \{ puts /)
+  // Nor onto the account question left open for the owner ($hoai_asking): their card is read from that screen.
+  assert.match(puts[0]!, /^if \{\$hoai_outcome ne "live" && !\$hoai_asking\} \{ puts /)
   // The status file still records every outcome, live included.
   assert.match(tail, /open "\$hoai_statedir\/launch-status" w/)
 })
