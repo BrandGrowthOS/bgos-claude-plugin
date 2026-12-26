@@ -28,6 +28,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import * as core from '../bin/hoai-core.mjs'
+import { twinGate } from './helpers/gate-known-screens.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const { spawnClaude, win32GateHelperArgs } = core
@@ -250,8 +251,15 @@ test('endWin32ShimTree ends the fake claude under the shim (its MCP server with 
 
 // -- the console a killed claude leaves behind -------------------------------------------------------
 
-/** The gate's rows as a program that writes them, the cursor left on the marked one as Claude Code leaves it. */
-const GATE_ROWS = ['WARNING: Loading development channels', '', '\u276f 1. I am using this for local development', '  2. Exit', '', 'enter to confirm \u00b7 esc to cancel']
+/** The recorded 2.1.341 warning (gate-paints.json, channels-2.1.341) in a window of 80 columns, as a program that writes
+ *  it, the cursor left on the marked row as Claude Code leaves it. The helper presses on a whole known screen only. */
+const GATE_ROWS = [
+  '  WARNING: Loading development channels', '',
+  '  --dangerously-load-development-channels is for local channel development only.', '  Do not use this option to run channels you have downloaded off the internet.', '',
+  '  Please use --channels to run a list of approved channels.', '',
+  '  Channels: server:bgos', '',
+  '  \u276f 1. I am using this for local development', '    2. Exit', '', '  enter to confirm \u00b7 esc to cancel',
+]
 const DRAW_GATE = `process.stdout.write(${JSON.stringify(`${GATE_ROWS.join('\r\n')}\r\n\u001b[4A\u001b[2C`).replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)});`
 
 /** A console host: it starts a fake claude that draws the gate (in the alternate screen when asked,
@@ -311,6 +319,11 @@ const logged = (logFile: string) =>
     .split(/\r?\n/)
     .filter(Boolean)
     .map((line) => line.replace(/^\S+ pid=\d+ /, '').replace(/^(start) console=\d+ timeout=\d+$/, '$1'))
+
+test('the warning the controls below draw is one the helper knows, so an Enter there is about the console and not the words', () => {
+  assert.match(GATE_ROWS.join('\n'), twinGate())
+  assert.ok(GATE_ROWS.every((row) => row.length <= 80), 'no row wraps in the console')
+})
 
 for (const screen of ['alt', 'main'] as const) {
   // The helper goes on watching after the gate's Enter, for the question about an old chat (AnswerOldChat). Here the

@@ -11,8 +11,9 @@ import { readRaw, writeWhole } from './watcher-limit.mjs'
 const RETRY_MS = 60_000
 const POLL_MS = 10_000
 const TAP_MAX_AGE_MS = 90_000
-/** How long a stop that cannot be offered stands before the owner is told to look in the window. */
-const UNOFFERED_MS = 5 * 60_000
+/** How long a stop that cannot be offered stands before the owner is told to look in the window: long enough for a
+ *  redraw or a wrong read to pass, and short enough that they hear of it within five minutes of the question. */
+const UNOFFERED_MS = 3 * 60_000
 /**
  * The owner's own tap on this card, too late to authorize a key: what they are told. One card per stop
  * (round 6, rvacctscreen5 N1): the card is retired then, never posted again, so the notice promises none.

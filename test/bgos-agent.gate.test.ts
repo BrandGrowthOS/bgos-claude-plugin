@@ -173,7 +173,8 @@ function generate(
     firstPaintWait,
     signedOutWaitSeconds = 3,
     termCols,
-  }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number; signedOutWaitSeconds?: number; termCols?: number } = {},
+    terminal = false,
+  }: { gateTries?: number; gateWaitSeconds?: number; firstPaintWait?: number; signedOutWaitSeconds?: number; termCols?: number; terminal?: boolean } = {},
 ): { dir: string; script: string } {
   const root = scratchDir('hoai-agent-gate-')
   const dir = join(root, 'state')
@@ -200,15 +201,36 @@ function generate(
     // A launchd job with no tmux: no terminal, so the live session is held with expect eof.
     // The 60 s an unanswered gate is given (gatefix1), shortened so a test does not wait a minute, and the
     // 20 s a live start is given to say it is signed out, the 3 s it had before unless a test asks for more.
-    supervised: { stateDir: dir, interactive: false, compact: 'compact=off reason=no-tmux', gateWaitSeconds, signedOutWaitSeconds },
+    supervised: { stateDir: dir, interactive: terminal, compact: terminal ? 'compact=on' : 'compact=off reason=no-tmux', gateWaitSeconds, signedOutWaitSeconds },
   })
   writeFileSync(join(dir, 'supervised.exp'), script)
   return { dir, script }
 }
 
-function runExpect(state: string, mode: string, simEnv: Record<string, string> = {}): Promise<{ status: number | null; launchStatus: string; out: string }> {
+/** `terminal`: the launch runs in a terminal of its own, as in tmux, which types one Enter once launch-status holds these
+ *  words (and notes in before.keys what the session had been sent by then), and ends with the launch's own code. */
+function runExpect(state: string, mode: string, simEnv: Record<string, string> = {}, terminal?: string): Promise<{ status: number | null; launchStatus: string; out: string }> {
+  const inTerminal = [
+    'set stty_init {rows 50 cols 200}',
+    `spawn -noecho {${expectBin}} -f {${join(state, 'supervised.exp')}}`,
+    'set typed 0',
+    'proc text {path} { if {[catch {open $path} f]} { return "" }; set t [read $f]; close $f; return $t }',
+    'expect {',
+    '  -timeout 1',
+    '  eof {}',
+    '  -re {.+} { exp_continue -continue_timer }',
+    '  timeout {',
+    `    if {!$typed && [string first {${terminal}} [text {${join(state, 'launch-status')}}]] >= 0} {`,
+    `      set typed 1; set f [open {${join(state, 'before.keys')}} w]; puts -nonewline $f [text {${join(state, 'sim.keys')}}]; close $f`,
+    '      send "\\r"',
+    '    }',
+    '    exp_continue',
+    '  }',
+    '}',
+    'exit [lindex [wait] 3]',
+  ].join('\n')
   return new Promise((resolve, reject) => {
-    const child = spawn(expectBin!, ['-f', join(state, 'supervised.exp')], {
+    const child = spawn(expectBin!, terminal === undefined ? ['-f', join(state, 'supervised.exp')] : ['-c', inTerminal], {
       stdio: ['ignore', 'pipe', 'ignore'],
       env: {
         ...process.env,
@@ -374,6 +396,30 @@ test('behaviour: the "Started as another account" screen stops the agent on the 
   const run = await runExpect(dir, 'account')
   assert.equal(run.status, EXIT_SUPERVISED_GATE)
   assert.match(run.launchStatus, /outcome=gate-held:account why=gate-refused:account answered=\[\] tries=3 killed=\d+/)
+})
+
+test('behaviour: with a terminal (tmux) the account question stays up on the first launch, no key goes to it, and the owner\'s own key reaches it', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate(undefined, { terminal: true })
+  // The terminal around it types one Enter, once the launch says what it stands on: tmux and the owner's tap do that.
+  const run = await runExpect(dir, 'account', {}, 'gate-refused:account')
+  assert.match(run.launchStatus, /^\S+ \S+ outcome=gate-refused:account answered=\[\] compact=on$/)
+  assert.equal(readFileSync(join(dir, 'before.keys'), 'utf8'), '', 'nothing was pressed before')
+  assert.equal(keysOf(dir), '0d', 'the key typed in the terminal, and no other')
+  assert.equal(run.status, 0, 'the launch ended with the session, not with a refusal')
+  assert.equal(readFileSync(join(dir, 'gate-unanswered'), 'utf8').trim(), '0', 'a question for the owner is no failed launch')
+  assert.doesNotMatch(run.out, /\[hoai\] launch:/, 'no line of the launcher over the screen the card is read from')
+  // Found with real Claude Code 2.1.355: expect's echo of the command stood above a short chat, and no button was offered.
+  assert.doesNotMatch(run.out, /spawn|fake-claude/, 'and none above it')
+  assert.ok(run.out.startsWith('\x1b[2J\x1b[H'), 'the session starts on an empty screen')
+})
+
+test('behaviour: with a terminal every other screen nobody can answer is still ended and counted', SLOW, async (t) => {
+  if (!expectOrSkip(t)) return
+  const { dir } = generate(undefined, { terminal: true })
+  const run = await runExpect(dir, 'unknown', {}, 'never')
+  assert.equal(run.status, EXIT_SUPERVISED_GATE, run.launchStatus)
+  assert.match(run.launchStatus, /outcome=gate-unreadable:unknown why=gate-unrecognised answered=\[\] tries=1 killed=\d+/)
 })
 
 // -- gatefix2: a gate whose key claude ignores -------------------------------------------------

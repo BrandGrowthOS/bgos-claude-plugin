@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.83
+
+An agent that starts again after the Claude login on its computer changed now asks you in its chat. After an update, a reboot or a move to a saved account, Claude Code can open on "This session belongs to another account". On macOS and Linux the agent used to stop there and wait for someone at the computer. It now leaves the question open and sends the same **Copy and continue** card as a running agent. One tap answers it. A move to a saved account that ends in this question stays on the new account while you decide. Without tmux the agent still stops, and a checkup says what to do.
+
+The card comes within five minutes of the question, also when nothing was waiting for an answer, and you get one card for one stop. A moment in which the agent cannot name its conversation, a computer that wakes up, or a plugin process that starts again no longer sends a second one.
+
+Start up screens: the folder a trust question names must now be the folder the agent was started in, or the repository that folder belongs to. HOAI used to check that only for a path that took more than one row. Anything after the path, or another folder, gets no key. The trust questions of Claude Code 2.1.318 to 2.1.346 and the one for a git worktree are now known whole, so a lane on 2.1.318 starts again. A folder called "experimental" or "connecting" no longer leaves that question open for good. A no-break space around a known screen counts as a difference on Linux too, as it did on a Mac.
+
+A folder whose name holds an emoji, or a name with spaces that is too long for one row, can leave the trust question to you.
+
 ## 0.92.82
 
 Steer, `/goal` and `/compact` reach an agent again while it is in a turn. HOAI did not know the line Claude Code 2.1.354 draws under the message box during a turn, or the effort marker beside it, and sent no key. A long goal that takes more than one row in the box is now sent too.

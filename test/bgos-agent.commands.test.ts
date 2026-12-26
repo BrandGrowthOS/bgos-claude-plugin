@@ -354,6 +354,13 @@ test('status names a crash loop: an installed, loaded unit is not an agent that 
   writeFileSync(join(m.state, 'launch-status'), '2026-10-12 10:41:03 outcome=starting\n')
   assert.match(m.run(['status', '--assistant', '42']).out, /NOT RUNNING HEALTHY: 12 consecutive fast fails, this agent is crash looping/)
 
+  // A session that stands on the owner's own question is up, and status says whose turn it is.
+  writeFileSync(join(m.state, 'launch-status'), '2026-10-12 10:41:03 outcome=gate-refused:account answered=[] compact=on\n')
+  writeFileSync(join(m.state, 'failcount'), '0\n')
+  const asks = m.run(['status', '--assistant', '42']).out
+  assert.doesNotMatch(asks, /NOT RUNNING HEALTHY/)
+  assert.match(asks, /WAITING FOR YOU: Claude Code asks which login/)
+
   // A healthy launch says nothing of the kind.
   writeFileSync(join(m.state, 'launch-status'), '2026-10-12 10:41:03 outcome=live answered=[channels] compact=on\n')
   writeFileSync(join(m.state, 'failcount'), '0\n')

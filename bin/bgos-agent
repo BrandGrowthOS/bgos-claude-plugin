@@ -1253,7 +1253,8 @@ fi
 # pid and writes outcome=gate-held:<gate> on the third). Another launch would show
 # the same screen: STOP, say so once in plain words with the screen's own words,
 # and wait for a person. The words follow hoai's verdict (why=): the login and theme
-# screens, and an account screen hoai did not answer, are held on their first
+# screens, and without tmux the account question (in tmux it stays up, outcome=gate-refused:account, and the agent asks
+# the owner in the chat), are held on their first
 # sighting and only the owner may answer them, and a gate whose key claude ignored (why=key-ignored:<gate>, set only when
 # a key went out and claude painted nothing after it) was pressed, so "nothing was
 # pressed" would be false there. The count is cleared here, so a restart (which
@@ -1854,6 +1855,9 @@ cmd_status() {
   case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
   last="$(cat "$statedir/launch-status" 2>/dev/null || true)"
   case "$last" in
+    *" outcome=gate-refused:account "*|*" outcome=gate-refused:copy "*)
+      warn "WAITING FOR YOU: Claude Code asks which login to continue this agent's chat on. Answer the card in the agent's chat, or choose in its window: hoai-agent attach --assistant $ASSISTANT_ID"
+      ;;
     *outcome=exited-during-startup*|*outcome=plugin-root-missing*|*outcome=node-missing*|*outcome=gate-*|*outcome=live-but-not-signed-in*)
       warn "NOT RUNNING HEALTHY: the last launch did not come up ($fails consecutive fast fail(s)): $last"
       ;;

@@ -425,6 +425,23 @@ test('C10: neither a dead connector nor a pending upgrade restarts through conse
   assert.ok(!causes(diagnoseAgent(obs({ accountScreen, claudeAlive: false }))).includes('C10'))
 })
 
+for (const gate of ['account', 'copy']) {
+  test(`C10: a start that was held on the ${gate} question, with nothing running, is that question, and no start goes over it`, () => {
+    const pass = checkupPass(obs({ claudeAlive: false, daemonAlive: false, launchStatus: { outcome: `gate-held:${gate}` } }))
+    assert.deepEqual(pass.findings.map((f: any) => [f.cause, f.code]), [['C10', 'account_screen']])
+    assert.deepEqual(steps(pass.actions), ['report:planned'])
+    assert.equal(pass.actions[0].ownerAction?.kind, 'account_screen')
+    assert.match(pass.actions[0].ownerAction?.text ?? '', /agent's folder[^]*hoai/, 'no window is open: it says where to choose')
+  })
+}
+
+test('C10: a session that stands on the question since its start is no stuck screen, even when its window cannot be read', () => {
+  const launchStatus = { outcome: 'gate-refused:account', atMs: NOW - 20 * MIN }
+  const pass = checkupPass(obs({ launchStatus, messagesDeliveredAtMs: NOW - 15 * MIN }))
+  assert.deepEqual(causes(pass.findings), ['C10'])
+  assert.equal(plannedRestart(pass.actions), false)
+})
+
 test('C9: rate_limit in the transcript is usage_limit, with the reset time', () => {
   const findings = diagnoseAgent(obs({ transcriptError: { kind: 'rate_limit', resetAt: '2026-10-23T15:00:00Z' } }))
   assert.deepEqual(causes(findings), ['C9'])

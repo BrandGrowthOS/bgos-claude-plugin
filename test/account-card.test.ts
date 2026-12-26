@@ -413,7 +413,7 @@ test('rvplug533 3: every stop that cannot be offered is told once, with the wind
     const h = rig()
     change(h)
     const card = h.intake()
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       await card.tick()
       h.advance()
     }

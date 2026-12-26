@@ -396,7 +396,7 @@ function runBlock(
     paints = paintsPath,
     // a recorded start (walk:<name>): the window and the folder it was recorded in
     cols = walkOf(mode, paints)?.size[0] ?? 100,
-    workdir = mode.startsWith('walk:') ? startedIn(walkOf(mode, paints)!) : recordedFolder(cols ?? 80),
+    workdir = mode.startsWith('walk:') ? startedIn(walkOf(mode, paints)!) : paintedIn(mode.startsWith('paint:') ? JSON.parse(readFileSync(paints, 'utf8')).paints[mode.slice(6)].screen : '', cols ?? 80),
   }: { recordsKeys?: boolean; login?: string; saved?: boolean; signedOutWait?: number | null; cols?: number | null; paints?: string; workdir?: string | null } = {},
 ): Promise<{ outcome: string; answered: string; screen: string; keys: string }> {
   const dir = scratchDir('hoai-gate-')
@@ -1289,6 +1289,10 @@ function blockProc(name: string): string {
 const RECORDED_FOLDER_80 = '/home/you/made-up-home-folder-made-up-home-folder-made-up-h/workspace-for-a-made-up-owner/project'
 const RECORDED_FOLDER = '/home/you/made-up-home-folder-made-up-home-folder-made-up-ho/workspace-for-a-made-up-owner/project'
 const recordedFolder = (cols: number) => (cols === 80 ? RECORDED_FOLDER_80 : RECORDED_FOLDER)
+/** The folders the short recordings of gate-paints.json were drawn in, the innermost first. Every path a screen names is
+ *  compared with the session's folder, so each recording is read in its own: the one of these it names, else the long one. */
+const PAINTED_IN = ['/home/you/project/sub', '/home/you/work', '/home/you/project']
+const paintedIn = (raw: string, cols = 100) => PAINTED_IN.find((folder) => raw.includes(folder)) ?? recordedFolder(cols)
 
 function runAccountProcs(calls: { raw?: string; bytes?: boolean; tcl: string }[], more: string[] = []): Promise<string[]> {
   const dir = scratchDir('hoai-gate-account-')
@@ -2009,7 +2013,7 @@ function runFlow(flow: Flow): Promise<FlowRun> {
     // are 100 columns wide. A real launch reads it off its own terminal (hoai_width).
     `set hoai_cols ${flow.termCols ?? 100}`,
     // And the folder they were drawn in (round 9). A real launch's gate reads its own working folder (hoai_session_folder).
-    ...(flow.workdir === null ? [] : [`set hoai_workdir {${flow.workdir ?? recordedFolder(flow.termCols ?? 100)}}`]),
+    ...(flow.workdir === null ? [] : [`set hoai_workdir ${read(flow.workdir ?? paintedIn(paints.join(''), flow.termCols ?? 100))}`]),
     block.slice(from),
     ...(flow.wait === false ? [] : ['if {$hoai_outcome eq "no-live-marker" || [string match "gate-*" $hoai_outcome]} { hoai_wait_unanswered 60 }']),
     `set out [open {${out}} w]`,
@@ -2169,8 +2173,22 @@ const TRUST_352 = ['trust-2.1.352', 'trust-repo-2.1.352', 'trust-home-repo-2.1.3
 function trustFlow(name: string, { edit = (s: string) => s, notice = false, ...flow }: Flow & { edit?: (s: string) => string; notice?: boolean } = {}) {
   const r = recorded(name)
   const onYes = notice ? [r.live!, r.notice!] : r.live!
-  return runFlow({ first: 'paint', paint: edit(r.screen), steps: [['\\x1b\\[B', edit(r.down![0]!), ''], ['\\r', onYes, 'Yes']], redrawGap: r.noticeAfterLiveMs! / 1000, ...flow })
+  // a folder of another name is the session's own by that name
+  return runFlow({ first: 'paint', paint: edit(r.screen), workdir: edit(paintedIn(r.screen)), steps: [['\\x1b\\[B', edit(r.down![0]!), ''], ['\\r', onYes, 'Yes']], redrawGap: r.noticeAfterLiveMs! / 1000, ...flow })
 }
+test('trust: a folder called by a word of a live session is still asked about, and only the whole known question is answered', async () => {
+  if (!tclBin) return requireExpect()
+  const called = (word: string) => (s: string) => s.replaceAll('/home/you', `/home/you/${word}`)
+  const words = ['experimental-bot', 'connecting']
+  const known = await Promise.all(TRUST_353.flatMap((name) => words.map((word) => trustFlow(name, { edit: called(word) }))))
+  known.forEach((run, i) => assert.deepEqual([...told(run), run.pressed], ['live', 'trust', D + E, ['Yes']], `${TRUST_353[Math.floor(i / 2)]} ${words[i % 2]}`))
+  // One row more that nobody read: no key, as in any other folder.
+  const paint = recorded('trust-2.1.353').screen
+  const more = await Promise.all(words.map((word) => runFlow({
+    first: 'paint', paint: withRowAfter(called(word)(paint), '\u001b]8;;\u0007\r\r\n', UNREAD_ROW), workdir: called(word)(paintedIn(paint)), steps: [],
+  })))
+  more.forEach((run, i) => assert.deepEqual([run.outcome, run.keys, run.pressed], ['gate-unreadable:trust', '', []], words[i]))
+})
 /** A recorded start, painted when it came, its notice as long after the live footer as it came. */
 function signedOutFlow(name: string, flow: Flow = {}, late?: string) {
   const r = recorded(name)
@@ -2191,7 +2209,7 @@ test('trust: the folder\'s path, painted between 2.1.353\'s heading and its opti
   // Room for "No, exit" only: no key, though the path says Yes.
   const narrow = recorded('trust-narrow-2.1.353').screen
   assert.ok(narrow.includes('/home/you/project') && !narrow.includes('Yes'), 'the recording paints no Yes')
-  const unread = await runFlow({ first: 'paint', paint: named(narrow) })
+  const unread = await runFlow({ first: 'paint', paint: named(narrow), workdir: named('/home/you/project') })
   assert.deepEqual([unread.outcome, unread.answered, unread.keys, unread.pressed], ['gate-unreadable:trust', '', '', []])
   // A marker glyph this block does not know: where the marker stands cannot be read, so no key at all, no arrow either.
   const unknownMark = (s: string) => named(s).replaceAll('\u276f', '\u25b8')
@@ -2526,6 +2544,7 @@ test('round 5 G1: the recorded trust screen changing between the gate\'s two rea
   const trust = paintsFile()['trust-2.1.353']!.screen
   // the second read drains what is queued: here, the bytes the test hands the stand-in expect
   const more = [
+    `set hoai_workdir {${paintedIn(trust)}}`,
     'if {[llength [info commands expect]]} { rename expect {} }',
     'proc expect {args} { upvar 1 body body; append body $::queued; set ::queued "" }',
     'proc choose {raw queued} { global hoai_outcome; set hoai_outcome ""; set ::queued $queued; lassign [hoai_read_twice hoai_question raw] gate state; return "$gate|$state|$hoai_outcome" }',
@@ -2563,7 +2582,7 @@ test('round 4 a clipped trust border invalidates even an otherwise complete gate
   const trust = paintsFile()['trust-2.1.353']!.screen
   const results = await runAccountProcs([trust, trust.replace('─', ''), trust.replace('─', '──')].map(raw => ({
     raw, tcl: 'expr {[llength [hoai_gate_frame trust $raw]] > 0}',
-  })))
+  })), [`set hoai_workdir {${paintedIn(trust)}}`])
   assert.deepEqual(results, ['1', '0', '0'])
 })
 
@@ -2586,9 +2605,9 @@ function withRowAfter(screen: string, at: string, row: string): string {
   return screen.replace(at, () => at + row)
 }
 /** What the gate reads off `raw` for `gate`: the trust option, keys (a frame), or none. */
-const frameAt = (gate: string) =>
+const frameAt = (gate: string, folder = '') =>
   gate === 'trust'
-    ? 'apply {{raw} { set f [hoai_gate_frame trust $raw]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw'
+    ? 'apply {{raw} { set ::hoai_workdir {' + folder + '}; set f [hoai_gate_frame trust $raw]; if {![llength $f]} { return none }; return [hoai_known_screen trust $f] }} $raw'
     : `apply {{raw} { expr {[llength [hoai_gate_frame ${gate} $raw]] ? "keys" : "none"} }} $raw`
 /** A screen as the Windows console helper sees it: each row trimmed, blank rows kept, the whole trimmed. */
 const consoleOf = (rows: string[]) => rows.map((row) => row.trim()).join('\n').trim()
@@ -2606,7 +2625,7 @@ async function trustRound7(name: string, at: string, yes: string) {
   const unread = withRowAfter(p.screen, at, UNREAD_ROW)
   const steps: [string, string, string][] = [['\\x1b\\[B', p.down![0]!, ''], ['\\r', (p as Paint & { live: string }).live, 'Yes']]
   const [read, flowControl, flowUnread] = await Promise.all([
-    runAccountProcs([{ raw: p.screen, tcl: frameAt('trust') }, { raw: unread, tcl: frameAt('trust') }]),
+    runAccountProcs([p.screen, unread].map((raw) => ({ raw, tcl: frameAt('trust', paintedIn(p.screen)) }))),
     runFlow({ first: 'paint', paint: p.screen, steps }),
     runFlow({ first: 'paint', paint: unread, steps }),
   ])
@@ -2732,7 +2751,7 @@ type KnownFrame = { name: string; gate: string; cols: number; raw: string; folde
  */
 function knownFrames(): KnownFrame[] {
   const out: KnownFrame[] = []
-  const add = (name: string, gate: string, cols: number, p: { screen: string; down?: string[] }, folder = recordedFolder(cols)) => {
+  const add = (name: string, gate: string, cols: number, p: { screen: string; down?: string[] }, folder = paintedIn(p.screen, cols)) => {
     out.push({ name, gate, cols, folder, raw: p.screen })
     p.down?.forEach((_, i) => out.push({ name: `${name} after Down ${i + 1}`, gate, cols, folder, raw: p.screen + p.down!.slice(0, i + 1).join('') }))
   }
@@ -2755,8 +2774,8 @@ function knownFrames(): KnownFrame[] {
   return out
 }
 /** What the gate's frame read says of `raw` at `cols`: keys (a known screen), none, or same (the rows did not change).
- *  The session's folder is the one the recordings at that width were drawn in (round 9), or `folder` when given. */
-const r8Read = (gate: string, cols: number, original?: string, folder = recordedFolder(cols)) =>
+ *  The session's folder is the one `original`, or the recordings at that width, were drawn in (round 9), or `folder` when given. */
+const r8Read = (gate: string, cols: number, original?: string, folder = paintedIn(original ?? '', cols)) =>
   `apply {{raw} { global hoai_cols hoai_workdir; set hoai_cols ${cols}; set hoai_workdir {${folder}}; ` +
   (original === undefined ? '' : `if {[hoai_drawn_rows $raw] eq [hoai_drawn_rows [encoding convertfrom utf-8 [binary format H* ${Buffer.from(original, 'utf8').toString('hex')}]]]} { return same }; `) +
   `expr {[llength [hoai_gate_frame ${gate} $raw]] ? "keys" : "none"} }} $raw`
@@ -2791,7 +2810,7 @@ test('round 8: the reviews\' probes press nothing and are reported: round 5\'s b
   const [read, flowBypass, flowResume, flowOne, flowPara, control] = await Promise.all([
     runAccountProcs([
       { raw: bypass, tcl: r8Read('bypass', 100) }, { raw: resume, tcl: r8Read('resume', 100) },
-      { raw: one, tcl: r8Read('trust', 100) }, { raw: para, tcl: r8Read('trust', 100) }, { raw: p.screen, tcl: r8Read('trust', 100) },
+      ...[one, para, p.screen].map((raw) => ({ raw, tcl: r8Read('trust', 100, undefined, '/home/you/work') })),
     ]),
     flowNoSteps(bypass), flowNoSteps(resume),
     runFlow({ first: 'paint', paint: one, steps }), runFlow({ first: 'paint', paint: para, steps }),
@@ -2936,7 +2955,7 @@ test('round 8 twin parity: the C# twin answers the dev channels warning only whe
   // the two lists are one list: the gate's dev channels screens, each with the marker on its first option, are the twin's
   const [gateList] = await runAccountProcs([{
     raw: '',
-    tcl: 'apply {{} { set out {}; foreach {g head options want} [hoai_known_screens] { if {$g eq "channels"} { lappend out "$head <MARK> [lindex $options 0] [lindex $options 1] <FOOTER>" } }; return [join $out "\\x7c"] }}',
+    tcl: 'apply {{} { set out {}; foreach {g head options want footers} [hoai_known_screens] { if {$g eq "channels"} { lappend out "$head <MARK> [lindex $options 0] [lindex $options 1] [expr {[llength $footers] > 1 ? "<FOOTER>" : "<OLDFOOTER>"}]" } }; return [join $out "\\x7c"] }}',
   }])
   assert.deepEqual(gateList!.split('|'), twinKnownScreens())
   const tcl = await runAccountProcs(screens.map((rs) => ({ raw: paint(rs), tcl: r8Read('channels', 100) })))
@@ -3045,7 +3064,7 @@ test('round 9: a real long folder wrapped in the box presses only when it is the
     // the recorded 80 column screen, the gate told its folder, then told none
     runFlow({ first: 'paint', paint: widthPaint(80).screen, steps: [['\\x1b\\[B', widthPaint(80).down[0]!, ''], ['\\r', widthPaint(80).live!, 'Yes']], termCols: 80 }),
     runFlow({ first: 'paint', paint: widthPaint(80).screen, steps: [['\\x1b\\[B', widthPaint(80).down[0]!, ''], ['\\r', widthPaint(80).live!, 'Yes']], termCols: 80, workdir: '' }),
-    // a box of one row (2.1.352's repository) is not a wrapped path: read as before, folder known or not
+    // a box of one row (2.1.352's repository) in its own folder, and with none known: a path on one row is compared too
     ...[undefined, ''].map((workdir) => runFlow({ first: 'paint', paint: r9BoxScreens()[0]!.raw, steps: r9BoxScreens()[0]!.steps, workdir })),
     // the recorded wrapped screen with no folder set: the gate's own working folder is this test's, not the recorded one
     runFlow({ first: 'paint', paint: p.screen, steps, termCols: 100, workdir: null }),
@@ -3060,7 +3079,7 @@ test('round 9: a real long folder wrapped in the box presses only when it is the
   const got = (run: FlowRun) => [...told(run), run.pressed]
   assert.deepEqual(
     { own: got(own), other: got(other), unknown: got(unknown), told80: got(told80), unknown80: got(unknown80), oneRow: got(oneRow), oneRowUnknown: got(oneRowUnknown), ownFolderUnset: got(ownFolderUnset), spacedOwn: got(spacedOwn), spacedOther: got(spacedOther), spacedUnknown: got(spacedUnknown) },
-    { own: pressed, other: none, unknown: none, told80: pressed, unknown80: none, oneRow: pressed, oneRowUnknown: pressed, ownFolderUnset: none, spacedOwn: pressed, spacedOther: none, spacedUnknown: none },
+    { own: pressed, other: none, unknown: none, told80: pressed, unknown80: none, oneRow: pressed, oneRowUnknown: none, ownFolderUnset: none, spacedOwn: pressed, spacedOther: none, spacedUnknown: none },
   )
 })
 
@@ -3087,7 +3106,9 @@ test('round 9 (review rvacctscreen8 finding 2): a path row holding ">" or "│",
     ['the recorded dev channels warning read for trust', channels, 'trust'],
     ['the recorded dev channels warning', channels, 'channels'],
   ]
-  const out = await runAccountProcs(calls.map(([, raw, gate]) => ({ raw, tcl: r8Read(gate, 100) })))
+  // each in the folder its recording was drawn in, the changed ones too, and a changed path in the folder it then spells
+  const folder = (name: string, raw: string) => (raw === trust || name.startsWith('its path') ? raw.match(/\/home\/you\/pro.?ject/)![0] : raw === home || name.startsWith('"Opened') ? '/home/you/work' : paintedIn(raw))
+  const out = await runAccountProcs(calls.map(([name, raw, gate]) => ({ raw, tcl: r8Read(gate, 100, undefined, folder(name, raw)) })))
   const known = new Set(['the recorded trust screen', 'the recorded home folder screen', 'the recorded dev channels warning'])
   assert.deepEqual(calls.map(([name], i) => `${name}: ${out[i]}`), calls.map(([name]) => `${name}: ${known.has(name) ? 'keys' : 'none'}`))
 })
@@ -3168,7 +3189,7 @@ const KEEPS_CHAT = { summary: '1. Resume from summary (instant, recommended)', c
 function startedIn(walk: Walk): string {
   const shown = shownAfter(walk, 1).map((row) => row.trim().replace(/^\u2502 /, '')).join('')
   const long = '/tmp/helper-check/a-throwaway-folder-with-a-long-name-made-fo/asked-channels-abcdef'
-  return [`${long}/home/work`, `${long}/repo/work`, `${long}/repo`, `${long}/project`].find((folder) => shown.includes(folder)) ?? ''
+  return [`${long}/home/work`, `${long}/repo/work`, `${long}/repo`, `${long}/project`, '/tmp/helper-check/asked-channels/project'].find((folder) => shown.includes(folder)) ?? ''
 }
 
 /** The block (this file's, or `text`) on the first `n` parts of a recorded start and the keys between them. */
@@ -3398,11 +3419,12 @@ test('recorded: the account question after the warning is left to the owner, and
   assert.deepEqual([limit.next, limit.outcome, limit.answered], [null, 'live', []])
 })
 
-test('old chat rule: a word of a live session opens it and the account rule, and nothing else', () => {
+test('old chat rule: a word of a live session opens it, the account rule and the trust question of a folder called by that word, and nothing else', () => {
   const proc = (name: string) => code.slice(code.indexOf(`proc ${name} {`), code.indexOf('\n}\n', code.indexOf(`proc ${name} {`)))
   // hoai_saw_live hands the frame to the account rule or to this one, or it is the live session: it never goes back empty handed.
   const live = proc('hoai_saw_live')
-  assert.deepEqual([...live.matchAll(/hoai_answer (\S+)/g)].map((m) => m[1]), ['$up', '$old'])
+  assert.deepEqual([...live.matchAll(/hoai_answer (\S+)/g)].map((m) => m[1]), ['$up', '$old', 'trust'])
+  assert.match(live, /set stands \[hoai_named_trust /)
   assert.match(live, /lassign \[hoai_old_chat [^\n]+\] old state\n/)
   assert.match(live, /if \{\(\$state eq "yes" \|\| \$state eq "no"\) && !\[regexp "bypass\$\{hoai_gap\}permissions\$\{hoai_gap\}on" \$raw\]\} \{\n\s*hoai_answer \$old "[^"\n]+" "" hoai_old_chat\n/)
   assert.match(live, /\n\s*set hoai_outcome live$/)

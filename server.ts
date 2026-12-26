@@ -548,7 +548,7 @@ import {
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
 import { createAccountCardIntake, findAccountCardRow } from './lib/account-card.js'
-import { ACCOUNT_STOP_FILE_NAME, ACCOUNT_STOP_TEND_MS, accountStopPending, copyAccountForOwner, tendAccountStop } from './lib/watcher-account.mjs'
+import { ACCOUNT_STOP_FILE_NAME, ACCOUNT_STOP_TEND_MS, accountStopPending, copyAccountForOwner, startAsksOwner, tendAccountStop } from './lib/watcher-account.mjs'
 import { agentLoginEmail } from './lib/claude-login-email.mjs'
 import { defaultLimitHelperDir, limitTmuxPath } from './lib/limit-keys.mjs'
 import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
@@ -844,6 +844,8 @@ import {
   AGENT_STATE_FILE_NAME,
   AGENT_STATE_MAX_INTERVAL_MS,
   AgentStatePublisher,
+  ACCOUNT_SESSION_FILE_NAME,
+  createAccountSessionStore,
   createAccountSessionTracker,
   hookTurnSignal,
   memoizeAncestorReading,
@@ -17703,7 +17705,20 @@ function sessionStatusFacts(): SessionFacts {
   }
 }
 
-const accountSession = createAccountSessionTracker()
+// The daemon after this one, under the same claude, goes on with the same conversation (one stop, one card). It is taken up
+// only once the hook lines written in between were read, and only the lock holder reads or writes it.
+let accountClaude: { pid: number; startedAtMs: number | null } | null = null
+const accountSession = createAccountSessionTracker(createAccountSessionStore({
+  path: pathJoin(pathDirname(CURSOR_FILE_PATH), ACCOUNT_SESSION_FILE_NAME),
+  claude: () => {
+    const pid = lockHeld && hookIntake !== null ? agentClaudePid() : null
+    if (pid === null) return null
+    if (accountClaude?.pid !== pid) {
+      accountClaude = { pid, startedAtMs: readClaudeStartMs({ platform: process.platform, pid, execSync: defaultExecSync, win32StartedAtMs: claudeAncestorStartedAtMs }) }
+    }
+    return accountClaude
+  },
+}))
 function currentAccountSession() {
   return accountSession.current(liveSessionId ?? agentTranscript().sessionId)
 }
@@ -23196,7 +23211,8 @@ async function main(): Promise<void> {
       // hold this agent's typing back for good (rvplug533).
       let nextAccountTend = 0
       const tendAccount = async () => {
-        if (Date.now() < nextAccountTend || !accountFs.exists(pathJoin(accountNoticeDir, ACCOUNT_STOP_FILE_NAME))) return
+        // Also a start that left the question up: this daemon came up beside it and nothing else asks the owner.
+        if (Date.now() < nextAccountTend || (!accountFs.exists(pathJoin(accountNoticeDir, ACCOUNT_STOP_FILE_NAME)) && !startAsksOwner(accountFs, accountNoticeDir))) return
         nextAccountTend = Date.now() + ACCOUNT_STOP_TEND_MS
         const screen = accountScreen()
         if (screen) await tendAccountStop(screen.row, screen.ctx)

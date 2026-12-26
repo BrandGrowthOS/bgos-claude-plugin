@@ -115,6 +115,7 @@ import {
   runsHoaiLauncher,
   writeLaunchRecipe,
 } from '../lib/agent-inventory.mjs'
+import { OWNER_ASKED_OUTCOMES } from '../lib/keepalive-plan.mjs'
 import { readChildProcesses, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
 import { WIN32_PROCESS_ROWS_SCRIPT, parseWin32ProcessRows, win32ShimTargets } from '../lib/process-tree.mjs'
 export { decideWatchdogAction, startLauncherWatchdog } from '../lib/launcher-liveness.mjs'
@@ -1993,7 +1994,9 @@ export function readGateBlock(read = (p) => readFileSync(p, 'utf8')) {
  * time, measured 2026-09-22); the measured outcome, plus the remote compact
  * state, is written to <stateDir>/launch-status; and a screen nobody can
  * answer, an exit during startup and a signed-out claude each stop with a
- * NAMED exit (EXIT_SUPERVISED_*) instead of waiting for a person. A live
+ * NAMED exit (EXIT_SUPERVISED_*) instead of waiting for a person. The one
+ * exception is Claude Code's question about the account, where there is a
+ * terminal: it stays up, and the agent's daemon asks the owner in the chat. A live
  * session is then relayed with `interact` when there is a terminal (tmux,
  * where /compact is typed in, finding 8) and HELD with `expect eof` when there
  * is none (no tmux, stdin is /dev/null): interact would read EOF there at once
@@ -2043,8 +2046,11 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       'set hoai_dropped 0',
       // Without a terminal both streams go to agent.log. Keep the child PTY
       // private from spawn onward, including the live session after the gates.
-      ...(!supervised.interactive ? ['log_user 0'] : []),
-      spawnLine,
+      // In a terminal the session starts on an empty screen, without expect's own echo of the command: a question that
+      // comes up in a short chat stands under whatever is at the top, and the owner's card is offered only under rows
+      // Claude Code drew (lib/account-screen.mjs). tmux keeps what was there in its scrollback.
+      ...(supervised.interactive ? ['puts -nonewline "\\033\\[2J\\033\\[H"', 'flush stdout'] : ['log_user 0']),
+      supervised.interactive ? spawnLine.replace(/^spawn /, 'spawn -noecho ') : spawnLine,
       // The pid of THIS launch's claude: the only process an unanswered gate may end.
       'set hoai_claude_pid [exp_pid]',
       // Kill the spawned claude on SIGTERM so a supervisor kill never orphans it.
@@ -2055,13 +2061,21 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // a launch that never showed a live footer, gets hoai_gate_wait seconds to go live.
       // hoai_gate_wait 0 (lanes: they have their own watcher) keeps the old tail: a gate exits
       // at once, uncounted, and no-live-marker goes on.
-      'if {$hoai_gate_wait > 0 && [llength [info procs hoai_wait_unanswered]] && ([string match "gate-*" $hoai_outcome] || $hoai_outcome eq "no-live-marker")} { hoai_wait_unanswered $hoai_gate_wait }',
+      // The account question is the owner's and nobody else's: in a terminal (tmux) this claude is left standing on it.
+      // Its own daemon runs beside it, asks in the chat and carries the owner's tap to this very screen
+      // (lib/watcher-account.mjs). A lane (no wait) and a launch with no terminal, where no key could reach it, go on as below.
+      `set hoai_can_ask [expr {${supervised.interactive ? 1 : 0} && $hoai_gate_wait > 0}]`,
+      `set hoai_asks {^(?:${OWNER_ASKED_OUTCOMES.join('|')})$}`,
+      'if {$hoai_gate_wait > 0 && [llength [info procs hoai_wait_unanswered]] && !($hoai_can_ask && [regexp $hoai_asks $hoai_outcome]) && ([string match "gate-*" $hoai_outcome] || $hoai_outcome eq "no-live-marker")} { hoai_wait_unanswered $hoai_gate_wait }',
+      // Found by the wait instead: the same question, and the reason names it.
+      'if {$hoai_can_ask && [string match "gate-*" $hoai_outcome] && [regexp $hoai_asks $hoai_why]} { set hoai_outcome $hoai_why }',
+      'set hoai_asking [expr {$hoai_can_ask && [regexp $hoai_asks $hoai_outcome]}]',
       'set hoai_killed ""',
       'if {$hoai_gate_wait == 0 && [string match "gate-*" $hoai_outcome]} {',
       '  catch {close}',
-      '} elseif {[string match "gate-*" $hoai_outcome]} {',
-      // A screen the block refuses by rule (the other-account screen) comes back on every
-      // relaunch of the same session: it stops the agent on the first sighting.
+      '} elseif {!$hoai_asking && [string match "gate-*" $hoai_outcome]} {',
+      // A screen the block refuses by rule (login, theme, the account question with no terminal) comes
+      // back on every relaunch of the same session: it stops the agent on the first sighting.
       '  if {[string match "gate-refused:*" $hoai_why] && $hoai_gate_tries < 2} { set hoai_gate_tries 2 }',
       '  incr hoai_gate_tries',
       '  if {$hoai_gate_tries >= 3} { regsub {^gate-[a-z-]+:} $hoai_outcome {gate-held:} hoai_outcome }',
@@ -2077,7 +2091,7 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       '  catch {close}',
       '  catch {wait}',
       '  set hoai_killed $hoai_claude_pid',
-      '} elseif {[string match "live*" $hoai_outcome]} {',
+      '} elseif {$hoai_asking || [string match "live*" $hoai_outcome]} {',
       '  catch { set hoai_fh [open "$hoai_statedir/gate-unanswered" w]; puts $hoai_fh 0; close $hoai_fh }',
       '}',
       // The exit code and named outcome are sufficient. Child text stays in the PTY.
@@ -2119,9 +2133,9 @@ export function buildGateAutoAcceptExpect({ claudePath, args, gateBlock = readGa
       // Not into a LIVE session: Claude Code has drawn its screen by then, the line
       // lands on the message box's bottom rule and is never repainted, so the
       // model picker can no longer find the box (seen on 2026-11-12). launch-status
-      // above records every outcome, live included.
-      'if {$hoai_outcome ne "live"} { puts "\\n\\[hoai\\] launch: $hoai_line" }',
-      `if {[string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
+      // above records every outcome, live included. Nor onto the question the owner's card is read from.
+      'if {$hoai_outcome ne "live" && !$hoai_asking} { puts "\\n\\[hoai\\] launch: $hoai_line" }',
+      `if {!$hoai_asking && [string match "gate-*" $hoai_outcome]} { exit ${EXIT_SUPERVISED_GATE} }`,
       `if {$hoai_outcome eq "exited-during-startup"} { exit ${EXIT_SUPERVISED_STARTUP_EXIT} }`,
       `if {$hoai_outcome eq "live-but-not-signed-in"} { catch {close}; exit ${EXIT_SUPERVISED_SIGNED_OUT} }`,
       // A live session whose claude ended during the block's signed out wait: the end the wait below is

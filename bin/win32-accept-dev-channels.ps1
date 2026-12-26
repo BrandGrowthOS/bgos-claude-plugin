@@ -148,13 +148,15 @@ $in = [HoaiConsole]::CreateFileW('CONIN$', $GENERIC_RW, $SHARE_RW, [IntPtr]::Zer
 # when the whole visible console, whitespace aside (rows joined by one space, every run of spaces one space), is
 # one of the dev channels warnings below word for word, with the selection on option 1, the one wanted. Only
 # the channel's name varies (<CHANNEL>), and the selection marker may be drawn as ">" by the console's font.
-# <RULE> is the line over the question on 2.1.352 and newer: a row with that line in every one of its cells.
+# <RULE> is the line over the question: a row with that line in every one of its cells. <OLDFOOTER> is the last
+# row as 2.1.318 and 2.1.330 draw it, <FOOTER> as newer ones do.
 # Anything else at all (a row more, a changed word, text after a blank row, a row nobody read (U+FFFD), the
 # selection on Exit) presses nothing: the helper times out (exit 4) and hoai reports the start as for any screen
 # nobody answered.
 # test/gate-block.test.ts (round 8 twin parity) runs this section in PowerShell beside the gate's own list.
 $KnownGates = @(
   '<RULE> WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL> <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
+  '<RULE> WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL> <MARK> 1. I am using this for local development 2. Exit <OLDFOOTER>'
   'WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL> <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
   'WARNING: Loading development channels is for local channel development only. <MARK> 1. I am using this for local development 2. Exit <FOOTER>'
 )
@@ -164,7 +166,7 @@ function Test-KnownGate([string]$screen) {
   $text = ((($screen -split '\r?\n') | ForEach-Object { if ($_ -cmatch '^\u2500+$') { [string][char]1 } else { $_.Trim(' ') } }) -join ' ') -replace ' +', ' '
   $text = $text.Trim(' ')
   foreach ($known in $KnownGates) {
-    $pattern = '^' + [regex]::Escape($known).Replace('<RULE>', '\u0001').Replace('<CHANNEL>', '[A-Za-z0-9_.-]+').Replace('<MARK>', '(?:\u276f|>)').Replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)') + '$'
+    $pattern = '^' + [regex]::Escape($known).Replace('<RULE>', '\u0001').Replace('<CHANNEL>', '[A-Za-z0-9_.-]+').Replace('<MARK>', '(?:\u276f|>)').Replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)').Replace('<OLDFOOTER>', 'Enter to confirm \u00b7 Esc to cancel') + '$'
     if ($text -cmatch $pattern) { return $true }
   }
   return $false

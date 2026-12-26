@@ -936,6 +936,17 @@ proc hoai_old_chat {raw} {
   set read [hoai_question $raw]
   return [expr {[lsearch -exact {resume conversation} [lindex $read 0]] >= 0 ? $read : [list "" "" {} ""]}]
 }
+# The state of the trust question (hoai_question) that stands alone in `raw`, the word of a live session in its own rows
+# only: the name of the folder it asks about. "" for any other screen, one with such a word above the question included.
+# The older layouts draw the folder over the question: there the whole of what stands must be a known screen.
+proc hoai_named_trust {raw} {
+  lassign [hoai_question $raw] name state rows
+  if {$name ne "trust"} { return "" }
+  if {[llength [hoai_gate_frame trust $raw]]} { return $state }
+  set all [hoai_menu_rows $raw 2]
+  set above [lrange $all 0 [expr {[llength $all] - [llength $rows] - 1}]]
+  return [expr {[hoai_is_live [join $above "\n"]] ? "" : $state}]
+}
 # Which screen stands in `raw`, all that was painted since it began, and its rows, from the last
 # heading of either screen down: {account <rows>} or {copy <rows>} when they read as the recorded
 # screen, or end in a gate's footer (other words under that heading: the plan refuses them);
@@ -993,9 +1004,8 @@ proc hoai_width {} {
 #
 # A screen is its heading, its two options in their recorded order, and its footer. The selection marker
 # stands before exactly one option and nowhere else. Only these vary within a recorded screen, each in a slot
-# of its own: the folder's path (<PATH>: a row of its own, or more than one only when they are the session's own
-# folder wrapped, hoai_path_box), a repository's (<REPO>: the same, or a folder the session's own is in), the
-# folder "Opened from" (<ONEPATH>: the rest of that row, or the session's own folder wrapped), the channel's name
+# of its own: the session's own folder (<PATH>), its repository or that folder (<REPO>), the same folder after
+# "Opened from" (<ONEPATH>), each compared letter for letter (THE PATH RULE, hoai_path_sign), the channel's name
 # (<CHANNEL>), the rule over the question (<RULE>: exactly as wide as the terminal, hoai_width), and the address
 # after "Learn more" and "Security guide", which Claude Code leaves out where it does not fit the row (<MORE>,
 # <GUIDE>). Rows are joined by one space and every run of spaces is one space, so a paragraph wrapped at any
@@ -1004,17 +1014,20 @@ proc hoai_width {} {
 # Recorded: folder trust on 2.1.352 to 2.1.355 (test/fixtures/gate-paints.json trust-*, gate-starts.json trust-*,
 # and trust-widths-2.1.353.json at 80, 100, 120 and 200 columns), the bypass warning on 2.1.354 and 2.1.355
 # (gate-starts.json bypass-*), the dev channels warning on 2.1.341 (channels-2.1.341) and, with the rule over it,
-# on 2.1.352 to 2.1.355 (gate-starts.json). The short bypass, trust and channels screens are the forms this gate
-# has answered since 2.1.278 (test/gate-block.test.ts). The old chat questions are not here: a chat stands above
-# them (hoai_questions). As a list: gate, heading, options, the option wanted. The C# twin
-# (bin/win32-accept-dev-channels.ps1) keeps the dev channels warning the same way.
+# on 2.1.352 to 2.1.355 (gate-starts.json). All three on 2.1.318, the version the lane tests install, whose footer is
+# another; folder trust with no word of what files here can do, on 2.1.318 to 2.1.346; and the trust question in a git
+# worktree, which names two folders (gate-folders.json). The short bypass, trust and channels screens are the forms this
+# gate has answered since 2.1.278 (test/gate-block.test.ts). The old chat questions are not here: a chat stands above
+# them (hoai_questions). As a list: gate, heading, options, the option wanted, the footers it was recorded with. The C#
+# twin (bin/win32-accept-dev-channels.ps1) keeps the dev channels warning the same way.
 proc hoai_known_screens {} {
   set files "Files here can run code without asking. Learn more<MORE>"
   set quick [join [list \
       "Quick safety check: Is this a project you created or one you trust? (Like your own code, a" \
       "well-known open source project, or work from your team). If not, take a moment to review what's in" \
-      "this folder first. Claude Code'll be able to read, edit, and execute files here. Files here can run" \
-      "code and change settings without asking. Security guide<GUIDE>"] " "]
+      "this folder first. Claude Code'll be able to read, edit, and execute files here."] " "]
+  set guide "Security guide"
+  set runs "Files here can run code and change settings without asking. Security guide<GUIDE>"
   set repo "This folder is part of the repository at: <REPO>"
   set bypass [join [list \
       "WARNING: Claude Code running in Bypass Permissions mode In Bypass Permissions mode, Claude Code will not ask" \
@@ -1024,23 +1037,37 @@ proc hoai_known_screens {} {
       "https://code.claude.com/docs/en/security"] " "]
   set warning "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: server:<CHANNEL>"
   set channels "I am using this for local development"
+  set whole "Saying yes trusts that whole repository, including anything added there later, and its settings can run commands."
+  set home "This repository holds your home folder. Saying yes trusts every folder in it, including anything added later, but not other repositories. This repository's settings can run commands."
+  # The footers, each a regular expression: today's, and the one 2.1.318 and 2.1.330 draw, for the screens recorded on them.
+  set now [list "Enter to confirm" "enter to confirm \u00b7 esc to cancel"]
+  set old [list "Enter to confirm \u00b7 Esc to cancel"]
   return [list \
-    trust "<RULE> Trust this folder? <PATH> $files" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
-    trust "<RULE> Trust this repository? <REPO> $files" {{No, exit} {Yes, I trust this repository}} "Yes, I trust this repository" \
+    trust "<RULE> Trust this folder? <PATH> $files" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" $now \
+    trust "<RULE> Trust this repository? <REPO> $files" {{No, exit} {Yes, I trust this repository}} "Yes, I trust this repository" $now \
+    trust "<RULE> Trust this repository? <REPO> Opened from <ONEPATH> $files" {{No, exit} {Yes, I trust this repository}} "Yes, I trust this repository" $now \
     trust "<RULE> Trust this repository and your home folder? <REPO> Opened from <ONEPATH> $files" \
-      {{No, exit} {Yes, I trust this repository and my home folder}} "Yes, I trust this repository and my home folder" \
-    trust "<RULE> Accessing workspace: <PATH> $quick" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
-    trust "<RULE> Accessing workspace: <PATH> $quick $repo Saying yes trusts that whole repository, including anything added there later, and its settings can run commands." \
-      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" \
-    trust "<RULE> Accessing workspace: <PATH> $quick $repo This repository holds your home folder. Saying yes trusts every folder in it, including anything added later, but not other repositories. This repository's settings can run commands." \
-      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" \
-    trust "Accessing workspace: Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
-    trust "Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" \
-    bypass "<RULE> $bypass" {{No, exit} {Yes, I accept}} "Yes, I accept" \
-    bypass "WARNING: Claude Code running in Bypass Permissions mode" {{No, exit} {Yes, I accept}} "Yes, I accept" \
-    channels "<RULE> $warning" [list "1. $channels" "2. Exit"] "1. $channels" \
-    channels $warning [list "1. $channels" "2. Exit"] "1. $channels" \
-    channels "WARNING: Loading development channels is for local channel development only." [list "1. $channels" "2. Exit"] "1. $channels" \
+      {{No, exit} {Yes, I trust this repository and my home folder}} "Yes, I trust this repository and my home folder" $now \
+    trust "<RULE> Accessing workspace: <PATH> $quick $runs" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" $now \
+    trust "<RULE> Accessing workspace: <PATH> $quick $runs $repo $whole" \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" $now \
+    trust "<RULE> Accessing workspace: <PATH> $quick $runs $repo $home" \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" $now \
+    trust "<RULE> Accessing workspace: <PATH> $quick $guide" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" $now \
+    trust "<RULE> Accessing workspace: <PATH> $quick $guide $repo $whole" \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" $now \
+    trust "<RULE> Accessing workspace: <PATH> $quick $guide $repo $home" \
+      {{No, exit} {Yes, I trust this folder and its repository}} "Yes, I trust this folder and its repository" $now \
+    trust "<RULE> Accessing workspace: <PATH> $quick $guide" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" $old \
+    trust "Accessing workspace: Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" $now \
+    trust "Quick safety check: Is this a project you trust?" {{No, exit} {Yes, I trust this folder}} "Yes, I trust this folder" $now \
+    bypass "<RULE> $bypass" {{No, exit} {Yes, I accept}} "Yes, I accept" $now \
+    bypass "<RULE> $bypass" {{No, exit} {Yes, I accept}} "Yes, I accept" $old \
+    bypass "WARNING: Claude Code running in Bypass Permissions mode" {{No, exit} {Yes, I accept}} "Yes, I accept" $now \
+    channels "<RULE> $warning" [list "1. $channels" "2. Exit"] "1. $channels" $now \
+    channels "<RULE> $warning" [list "1. $channels" "2. Exit"] "1. $channels" $old \
+    channels $warning [list "1. $channels" "2. Exit"] "1. $channels" $now \
+    channels "WARNING: Loading development channels is for local channel development only." [list "1. $channels" "2. Exit"] "1. $channels" $now \
   ]
 }
 # `text` as a regular expression that matches only itself.
@@ -1053,62 +1080,94 @@ proc hoai_literal {text} {
 # folder (bin/hoai-core.mjs spawnExpectScript: hoai's own working folder; lib/lane-supervisor.mjs: the lane's
 # workDir), so the gate knows the folder as its own. `hoai_workdir`, when set, is the folder instead (a test's
 # stand in for a launch in a recorded folder, as hoai_cols is for its width). "" when it cannot be read (the
-# folder removed under it): then no path that wraps is this folder, and its screen is not known.
+# folder removed under it): then no path is this folder, and no screen that names a folder is known.
 proc hoai_session_folder {} {
   global hoai_workdir
   if {[info exists hoai_workdir]} { return $hoai_workdir }
   if {[catch {pwd} folder]} { return "" }
   return $folder
 }
-# A path box of the rows `box` (each with U+2502 and a space before it), as hoai_screen_text puts it: one sign when
-# it is one path, else its rows as drawn. One row with no space in it is a path, the slot's own (a repository's path
-# is drawn so on 2.1.352). More rows are a path too long for one row only when every row but the last fills the box
-# (two cells in from the terminal's edge, so as wide as the terminal less two: 78 at 80 columns, 98 at 100, as
-# recorded) and the rows, joined, are the session's own folder exactly (hoai_session_folder): U+0002, or "Opened
-# from" and U+0003 where those words stand before it. A folder the session's own is in is U+0004: it is a repository's
-# (recorded on 2.1.352 and 2.1.355), and only a screen that names a repository takes it. Any other box (a word or a
-# second path under the path, a path above it) is rows nobody read, and no known screen holds them.
-proc hoai_path_box {box} {
-  if {[llength $box] == 1 && [regexp {^\u2502 /[^ ]+$} [lindex $box 0]]} { return [list "\u0002"] }
-  set folder [hoai_session_folder]
-  set path ""
-  set i 0
-  foreach row $box {
-    if {[incr i] < [llength $box] && [string length $row] != [hoai_width] - 2} { return $box }
-    append path [string range $row 2 end]
-  }
-  if {$folder eq ""} { return $box }
-  if {$path eq $folder} { return [list "\u0002"] }
-  if {$path eq "Opened from $folder"} { return [list "Opened from \u0003"] }
-  if {[string index $path 0] eq "/" && [string first "$path/" $folder] == 0} { return [list "\u0004"] }
-  return $box
+# `path` with every link in it followed, as Claude Code draws a folder; as it is where that cannot be done.
+proc hoai_no_links {path} {
+  if {[catch {file dirname [file normalize [file join $path _]]} folder]} { return $path }
+  return $folder
 }
-# How many of `rows`, from the first on, are the session's own folder on plain rows, with no bar before them (2.1.352
-# draws it so where it does not fit one row): every row but the last as wide as the box above, and all of them, joined,
-# that folder exactly. 0 when they are not.
-proc hoai_path_rows {rows} {
+# The repository a worktree belongs to, "" for any other folder. A repository is a folder the session's own is in
+# (hoai_path_sign), but for a git worktree, which stands anywhere: its .git is a file that names the repository's own
+# (<repository>/.git/worktrees/<name>, or <repository>/worktrees/<name> where the repository is a bare one), and that is
+# the folder Claude Code draws (recorded on 2.1.346 to 2.1.358). `hoai_repodir`, when set, is it instead (a test's stand
+# in, as hoai_workdir is).
+proc hoai_session_repository {} {
+  global hoai_repodir
+  if {[info exists hoai_repodir]} { return $hoai_repodir }
+  set at [hoai_session_folder]
+  if {$at eq ""} { return "" }
+  set at [hoai_no_links $at]
+  while {![file exists [file join $at .git]]} {
+    if {[file dirname $at] eq $at} { return "" }
+    set at [file dirname $at]
+  }
+  if {![file isfile [file join $at .git]]} { return "" }
+  set line ""
+  catch {
+    set f [open [file join $at .git]]
+    gets $f line
+    close $f
+  }
+  if {![regexp {^gitdir: *(.+)$} $line -> store]} { return "" }
+  if {![regexp {^(.+)/worktrees/[^/]+$} [hoai_no_links [file join $at $store]] -> store]} { return "" }
+  return [expr {[file tail $store] eq ".git" ? [file dirname $store] : $store}]
+}
+# `text` without its spaces. A letter two cells wide, or a sign drawn over the letter before it, moves what Claude Code
+# places after it on the row, so where a folder's name holds one the spaces drawn are more or fewer than its own
+# (recorded: test/fixtures/gate-folders.json folder-*). Every other letter and sign of a path is compared. Where Tcl
+# counts more cells than the terminal does (an emoji is four to it) the next word is placed over some of them: that path
+# reads as another, and its screen gets no key.
+proc hoai_no_spaces {text} { return [string map {" " ""} $text] }
+# THE PATH RULE, one for every row that names a folder: on a row of its own, in a box, after "Opened from", on one row
+# or on more. The path must BE a folder this session knows, letter for letter, or it is a row nobody read and no known
+# screen holds it: a word after it, another folder, a second path. As one sign (no drawn cell is any of them):
+#   U+0002                the session's own folder (hoai_session_folder, or the folder a link to it leads to)
+#   "Opened from" U+0003  the same, after those words
+#   U+0004                its repository: a folder the session's own is in, or a worktree's (hoai_session_repository).
+#                         Only a screen that names a repository takes it.
+# "" when it is none of these.
+proc hoai_path_sign {path} {
+  set opened [regsub {^Opened from +} $path "" path]
+  set path [hoai_no_spaces $path]
   set folder [hoai_session_folder]
+  if {$folder eq "" || [string index $path 0] ne "/"} { return "" }
+  set own [list [hoai_no_spaces $folder] [hoai_no_spaces [hoai_no_links $folder]]]
+  if {$path in $own} { return [expr {$opened ? "Opened from \u0003" : "\u0002"}] }
+  if {$opened} { return "" }
+  foreach folder $own { if {[string first "$path/" $folder] == 0} { return "\u0004" } }
+  if {$path eq [hoai_no_spaces [hoai_session_repository]]} { return "\u0004" }
+  return ""
+}
+# The path that starts on the first of `rows`, as {<its sign> <how many rows it takes>}, or {"" 0}. A path too long for
+# one row goes on in the next: every row of it but the last is then as wide as the window less two, as recorded (78
+# cells at 80 columns, 98 at 100, the bar of a box and its space counted). In a box (`bar` 2, the cells that bar takes)
+# the rows are the whole box.
+proc hoai_path_read {rows {bar 0}} {
+  set read [list "" 0]
   set path ""
   set n 0
   foreach row $rows {
-    append path $row
+    if {$row eq ""} { break }
+    append path [string range $row $bar end]
     incr n
-    if {$folder eq "" || $row eq "" || [string first $path $folder] != 0} { return 0 }
-    if {$path eq $folder} { return $n }
-    if {[string length $row] != [hoai_width] - 2} { return 0 }
+    set sign [hoai_path_sign $path]
+    if {$sign ne "" && (!$bar || $n == [llength $rows])} { set read [list $sign $n] }
+    if {[string length $row] != [hoai_width] - 2} { break }
   }
-  return 0
+  return $read
 }
 # The rows of a frame as one line: each row as drawn, joined by one space, every run of spaces one space; the
-# rule over a question (exactly as wide as the terminal) as one U+0001, and the folder's path as one U+0002 (no
-# drawn cell is either). The path is a row of its own that starts with "/" (spaces and all: a folder may be
-# called anything), or more such rows (hoai_path_rows), or its box: a row of U+2502, a space and "/" or "Opened
-# from /", and each next row of U+2502 and a space, up to the first other row, a second "Opened from /" or a blank
-# row ("" in `rows`, hoai_gate_frame),
-# read whole by hoai_path_box (ACCTSCREEN9, review rvacctscreen8 finding 1: round 8 took every such row as the
-# path going on, so a word, a second path or rows after a blank under the box, or a path above it, were never
-# read). A second path where a screen shows one is a row more, and the screen is not known.
-# The folder a home folder trust screen was "Opened from" is the rest of that one row, or its box, as U+0003.
+# rule over a question (exactly as wide as the terminal) as one U+0001, and a folder's path as its sign (THE PATH RULE).
+# A path starts on a row that starts with "/" or "Opened from /", with U+2502 and a space before it where Claude Code
+# draws it in a box; the box is each next row of U+2502 and a space, up to the first other row, a second "Opened from /"
+# or a blank row ("" in `rows`, hoai_gate_frame), and it is read whole. A path that is no folder of this session stays as
+# drawn, and so does a second one where a screen shows one: a row more, and the screen is not known.
 proc hoai_screen_text {rows} {
   set rule [string repeat "\u2500" [hoai_width]]
   set out {}
@@ -1121,17 +1180,18 @@ proc hoai_screen_text {rows} {
   foreach row $all {
     incr at
     if {$skip} { incr skip -1; continue }
-    set opens [regexp {^\u2502 (?:Opened from )?/[^>\u276f\u2502]+$} $row]
     if {[llength $box] && [regexp {^\u2502 [^>\u276f\u2502]+$} $row] && ![regexp {^\u2502 Opened from /} $row]} { lappend box $row; continue }
-    if {[llength $box]} { foreach part [hoai_path_box $box] { lappend out $part } }
+    if {[llength $box]} {
+      set sign [lindex [hoai_path_read $box 2] 0]
+      if {$sign ne ""} { lappend out $sign } else { foreach part $box { lappend out $part } }
+    }
     set box {}
-    if {$opens} {
+    if {[regexp {^\u2502 (?:Opened from )?/[^>\u276f\u2502]+$} $row]} {
       set box [list $row]
-    } elseif {[regexp {^/[^>\u276f\u2502]+$} $row]} {
-      lappend out "\u0002"
-      set skip [expr {max(0, [hoai_path_rows [lrange $all $at end]] - 1)}]
-    } elseif {[regexp {^Opened from /[^>\u276f\u2502]+$} $row]} {
-      lappend out "Opened from \u0003"
+    } elseif {[regexp {^(?:Opened from )?/[^>\u276f\u2502]+$} $row]} {
+      lassign [hoai_path_read [lrange $all $at end]] sign n
+      lappend out [expr {$n ? $sign : $row}]
+      set skip [expr {max(0, $n - 1)}]
     } elseif {$row eq $rule} {
       lappend out "\u0001"
     } else {
@@ -1139,7 +1199,8 @@ proc hoai_screen_text {rows} {
     }
   }
   regsub -all { +} [join $out " "] " " text
-  return [string trim $text]
+  # Spaces only: with no list of its own, string trim takes a no-break space off too on Tcl 8.6, and not on 8.5.
+  return [string trim $text " "]
 }
 # The option recorded as the answer of the known screen `rows` show for `gate`, or "" when the rows are not,
 # word for word, a screen this gate knows.
@@ -1148,11 +1209,11 @@ proc hoai_known_screen {gate rows} {
   if {[regexp -all "\u276f" $text] != 1} { return "" }
   set slots [list <RULE> "\u0001" <PATH> "\u0002" <REPO> "\[\u0002\u0004\]" <ONEPATH> "\u0003" <CHANNEL> {[A-Za-z0-9_.-]+} \
     <MORE> {(?:: https://code\.claude\.com/docs/en/permissions)?} <GUIDE> {(?:: https://code\.claude\.com/docs/en/security)?}]
-  foreach {g head options want} [hoai_known_screens] {
+  foreach {g head options want footers} [hoai_known_screens] {
     if {$g ne $gate} { continue }
     set re "^[string map $slots [hoai_literal $head]] "
     foreach option $options { append re "(?:\u276f )?[hoai_literal $option] " }
-    append re "(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)\$"
+    append re "(?:[join $footers |])\$"
     if {[regexp -- $re $text]} { return $want }
   }
   return ""
@@ -1226,9 +1287,10 @@ proc hoai_read_on {} {
 # below that word is what is up, and gets the account rule; anything else is the live session.
 #
 # So is an old chat question (THE QUESTIONS ANSWERED BY THEIR ROWS): the channels notice in its own frame holds such a
-# word, and taken for a live session the question stood there for good. It gets the row rule, and nothing else is opened
-# by such a word (hoai_old_chat): any other question under it is left alone, as before. With the live footer in the
-# frame a session was up already, and what stands under it is that session's own.
+# word, and taken for a live session the question stood there for good. It gets the row rule (hoai_old_chat). So does
+# the trust question whose own path row holds the word, the folder being called by it (hoai_named_trust). Any other
+# question under such a word is left alone, as before. With the live footer in the frame a session was up already, and what stands under it
+# is that session's own.
 #
 # Of a live session, only its footer's own part is kept for the signed out check after the main loop:
 # from the last footer on, or with no footer what came after the matched word. The old chat above it
@@ -1247,11 +1309,16 @@ proc hoai_saw_live {} {
     if {$hoai_outcome ne ""} { set hoai_screen [hoai_plain $raw]; return }
     lassign [hoai_shown "$hoai_account_raw$hoai_pending$raw"] up rows
     lassign [hoai_old_chat "$hoai_account_raw$hoai_pending$raw"] old state
-    if {$up ne "" || (![llength $rows] && $state ne "wait") || [clock seconds] >= $until} { break }
+    set stands [hoai_named_trust "$hoai_account_raw$hoai_pending$raw"]
+    if {$up ne "" || (![llength $rows] && $state ne "wait" && $stands ne "wait") || [clock seconds] >= $until} { break }
   }
   if {$up eq "account" || $up eq "copy"} { hoai_answer $up $raw; return }
   if {($state eq "yes" || $state eq "no") && ![regexp "bypass${hoai_gap}permissions${hoai_gap}on" $raw]} {
     hoai_answer $old "$hoai_account_raw$hoai_pending$raw" "" hoai_old_chat
+    return
+  }
+  if {($stands eq "yes" || $stands eq "no") && ![regexp "bypass${hoai_gap}permissions${hoai_gap}on" $raw]} {
+    hoai_answer trust "$hoai_account_raw$hoai_pending$raw"
     return
   }
   set foot [regexp -all -inline -indices "bypass${hoai_gap}permissions${hoai_gap}on" $raw]

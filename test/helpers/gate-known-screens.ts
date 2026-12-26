@@ -32,7 +32,8 @@ export function twinGate(): RegExp {
       .replace('<RULE>', '\u2500+')
       .replace('<CHANNEL>', '[A-Za-z0-9_.-]+')
       .replace('<MARK>', '(?:\u276f|>)')
-      .replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)'.replace(/ /g, '\\s+')),
+      .replace('<FOOTER>', '(?:Enter to confirm|enter to confirm \u00b7 esc to cancel)'.replace(/ /g, '\\s+'))
+      .replace('<OLDFOOTER>', 'Enter to confirm \u00b7 Esc to cancel'.replace(/ /g, '\\s+')),
   )
   return new RegExp(`^\\s*(?:${screens.join('|')})\\s*$`)
 }

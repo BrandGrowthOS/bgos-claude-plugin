@@ -17,8 +17,8 @@ import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { createAccountCardIntake } from '../lib/account-card.ts'
+import { createAccountSessionTracker } from '../lib/agent-state.ts'
 import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, accountStopPending, copyAccountForOwner, decideAccountLook, dropEndedAccountStop, loginToken, runAccountPass, tendAccountStop } from '../lib/watcher-account.mjs'
-import { START_WATCH_SECONDS } from '../lib/account-keys.mjs'
 import { recoveredChat } from '../lib/account-screen.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
@@ -225,7 +225,7 @@ test('an agent whose login did not change and who owes no message is never looke
   assert.deepEqual(c.execs, [], 'no process at all')
 })
 
-test('the login changed under a running agent: its screen is looked at, a minute apart five times, then every ten minutes, and for a day at most', async () => {
+test('the login changed under a running agent: its screen is looked at every round for a day, then every four minutes for as long as the login differs', async () => {
   const c = computer()
   await c.settle()
   switched(c)
@@ -235,8 +235,12 @@ test('the login changed under a running agent: its screen is looked at, a minute
     await c.pass()
     if (c.looks() > before) at.push(i)
   }
-  assert.deepEqual(at.slice(0, 7), [1, 2, 3, 4, 5, 15, 25])
-  assert.ok(at.at(-1)! <= 24 * 60 + 1 && at.at(-1)! > 23 * 60, `the last look was in minute ${at.at(-1)}`)
+  const day = at.filter((minute) => minute <= 24 * 60)
+  assert.deepEqual(day, Array.from({ length: 24 * 60 }, (_, i) => i + 1))
+  const after = at.slice(day.length)
+  assert.ok(after.at(-1)! > 26 * 60 - 5, `the last look was in minute ${after.at(-1)}`)
+  // A look takes a second or two of its own, so a round can fall just short of the four minutes.
+  for (let i = 1; i < after.length; i++) assert.ok(after[i]! - after[i - 1]! <= 4, `minute ${after[i - 1]} to ${after[i]}`)
 })
 
 test('a message that waits a minute is a reason to look whatever the login did; one that just came is not', async () => {
@@ -257,7 +261,7 @@ test('a message that waits a minute is a reason to look whatever the login did; 
   assert.ok(peer.looks() > 0)
 })
 
-test('a stalled message gets one look, then one every ten minutes while it stays so; a new one gets its own look', () => {
+test('a stalled message gets one look, then one every four minutes while it stays so; a new one gets its own look', () => {
   const base = { session: 'claude:1', login: 'b', pending: 1 }
   let prev: any = { session: 'claude:1', login: 'b', sinceMs: 0, spell: '', spellSinceMs: 0, looks: 0, lastLookMs: null, pendingSinceMs: null }
   const at: number[] = []
@@ -267,7 +271,7 @@ test('a stalled message gets one look, then one every ten minutes while it stays
     if (decided.look) assert.equal(decided.look, 'message_stalled')
     prev = decided.watch
   }
-  assert.deepEqual(at, [101, 111, 121])
+  assert.deepEqual(at, [101, 105, 109, 113, 117, 121, 125])
   assert.equal(decideAccountLook({ nowMs: 126 * MIN, prev, ...base, waitingSinceMs: 124 * MIN }).look, 'message_stalled', 'another message')
 })
 
@@ -346,17 +350,18 @@ test('only the agents the switch cleared, and nothing at all for none', async ()
   }
 })
 
-test('the window at a start outlasts hoai\'s own watch there: a session met five and a half minutes ago is still not looked at', async () => {
-  assert.ok(START_WINDOW_MS > START_WATCH_SECONDS * 1_000, 'hoai watches a start for START_WATCH_SECONDS')
+test('the window at a start is one minute: a session met half a minute ago is not looked at, one met a minute ago is, and no look presses a key', async () => {
+  // hoai's own watch at a start on Windows runs longer than this. Both only read the screen, so they may overlap.
   const c = computer({ claude: { start: 'account' } })
   await c.pass()
   switched(c)
   c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(T0).toISOString() })
-  for (let i = 0; i < 5; i++) await c.pass()
   await c.pass({}, MIN / 2)
   assert.equal(c.watch().sinceMs, T0 + MIN)
-  assert.equal(c.clock.now() - c.watch().sinceMs, 5.5 * MIN)
   assert.equal(c.looks(), 0)
+  await c.pass({}, MIN / 2)
+  assert.ok(c.looks() > 0)
+  assert.deepEqual(c.keyOrder, [])
 })
 
 for (const platform of ['linux', 'darwin', 'win32'] as const) {
@@ -1180,8 +1185,15 @@ for (const platform of ['darwin', 'win32'] as const) {
       await card.tick()
       assert.deepEqual(c.keyOrder, [])
       assert.notEqual(c.answer()?.outcome, 'answered')
-      assert.notEqual(c.stop()?.key, first)
+      // A conversation nobody can name now pauses the card, and another one is a stop of its own.
+      if (changed === 'end') assert.deepEqual([c.stop().key, c.stop().actionable, c.stop().sessionId], [first, false, SESSION])
+      else assert.notEqual(c.stop()?.key, first)
       assert.equal(posts.length, changed === 'end' ? 1 : 2)
+      assert.notEqual((await c.copy(first)).outcome, 'answered')
+      if (changed !== 'end') return
+      c.daemon({ sessionId: '1' + SESSION.slice(1), sessionGeneration: 'b'.repeat(32) })
+      await c.pass()
+      assert.notEqual(c.stop().key, first, 'the conversation after it does not take the card over')
       assert.notEqual((await c.copy(first)).outcome, 'answered')
     })
   }
@@ -1344,6 +1356,170 @@ test('round 4 the original approval cannot be handed to a reactivated stop', asy
   assert.equal(c.stop().key, approval.key)
   assert.equal((await c.copy(approval.key, { approval })).outcome, 'ended')
   assert.deepEqual(c.keyOrder, [])
+})
+
+/** The agent's own card intake over the stop on disk, as its daemon runs it. A daemon that starts again gets a new one. */
+function ownCard(c: ReturnType<typeof computer>, posts: string[] = [], notices: string[] = []) {
+  const card = createAccountCardIntake({
+    dir: c.stateDir, fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12', agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE,
+    session: () => {
+      const state = c.session()
+      return state?.sessionId && state.sessionGeneration ? state : null
+    },
+    log: () => {},
+    post: async (_chat, _text, button) => {
+      posts.push(button.callbackData)
+      return 200 + posts.length
+    },
+    readMessage: async () => null, findCard: async () => null, notify: async (_chat, text) => void notices.push(text), copy: key => c.copy(key),
+  })
+  return { card, posts, notices, again: () => ownCard(c, posts, notices).card }
+}
+
+test('one stop, one card: a look that finds no session known pauses the card and keeps its key, and the same session known again brings it back', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  const { card, posts, notices } = ownCard(c)
+  await c.settle()
+  switched(c)
+  for (let i = 0; i < 3; i++) { await c.pass(); await card.tick() }
+  assert.equal(posts.length, 1)
+  const offered = c.stop()
+  const { sessionId, sessionGeneration } = c.session()
+  c.daemon({ sessionId: null, sessionGeneration: null })
+  await c.pass()
+  await card.tick()
+  assert.deepEqual([c.stop().key, c.stop().actionable, c.stop().sessionId], [offered.key, false, offered.sessionId], 'paused')
+  assert.equal((await c.copy(offered.key)).outcome, 'ended', 'a paused card authorizes nothing')
+  c.daemon({ sessionId, sessionGeneration })
+  for (let i = 0; i < 3; i++) { await c.pass(); await card.tick() }
+  assert.deepEqual([c.stop().key, c.stop().actionable], [offered.key, true])
+  assert.deepEqual([posts.length, notices.length, c.keyOrder], [1, 0, []])
+})
+
+test('one stop, one card: a computer that slept for hours looks before its daemon has published again, and the card stays the same one', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  const { card, posts } = ownCard(c)
+  await c.settle()
+  switched(c)
+  for (let i = 0; i < 3; i++) { await c.pass(); await card.tick() }
+  const { key } = c.stop()
+  await c.clock.sleep(180 * MIN)
+  const look = () => tendAccountStop({ assistantId: '912', stateDir: c.stateDir, launcherLive: true }, { ...c.context({}), claude: () => CLAUDE })
+  await look()
+  await card.tick()
+  assert.deepEqual([c.stop().key, c.stop().actionable], [key, false])
+  for (let i = 0; i < 3; i++) { await c.tend(); await card.tick() }
+  assert.deepEqual([c.stop().key, c.stop().actionable, posts.length], [key, true, 1])
+})
+
+test('one stop, one card: a session that becomes known after a stop was first seen without one keeps that stop\'s key', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  const { card, posts, notices } = ownCard(c)
+  c.daemon({ sessionId: null, sessionGeneration: null })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  await card.tick()
+  const { key } = c.stop()
+  c.daemon({ sessionId: SESSION, sessionGeneration: 'a'.repeat(32) })
+  for (let i = 0; i < 3; i++) { await c.pass(); await card.tick() }
+  assert.deepEqual([c.stop().key, c.stop().actionable, posts.length, notices.length], [key, true, 1, 0])
+})
+
+test('one stop, one card: the agent\'s daemon starts again under the same claude and the same conversation', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  const { card, posts, again } = ownCard(c)
+  let kept: { sessionId: string; sessionGeneration: string } | null = null
+  const store = { read: () => kept, write: (session: typeof kept) => void (kept = session) }
+  await c.settle()
+  switched(c)
+  c.daemon(createAccountSessionTracker(store).current(SESSION)!)
+  for (let i = 0; i < 3; i++) { await c.pass(); await card.tick() }
+  assert.equal(posts.length, 1)
+  c.daemon(createAccountSessionTracker(store).current(SESSION)!)
+  const second = again()
+  for (let i = 0; i < 3; i++) { await c.pass(); await second.tick() }
+  assert.equal(posts.length, 1)
+})
+
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
+  test(`an agent that started onto the question gets one card from its own daemon, and the tap answers it (${platform})`, async () => {
+    // Every restart after a login change: the start presses nothing and leaves the question up. No watcher and no message.
+    const c = computer({ platform, claude: { start: 'account' } })
+    const { card, posts, notices } = ownCard(c)
+    switched(c)
+    const status = c.at('.bgos-agent', '912', 'launch-status')
+    const line = '2026-08-25 11:58:00 outcome=gate-refused:account answered=[] compact=on\n'
+    c.fs.writeFile(status, line)
+    assert.equal((await c.tend({}, 0)).outcome, 'account_screen')
+    await card.tick()
+    assert.deepEqual([posts.length, notices.length, c.keyOrder], [1, 0, []], 'one card at the first look, and no key')
+    for (let i = 0; i < 4; i++) { await c.tend(); await card.tick() }
+    assert.equal(posts.length, 1)
+    assert.equal(c.fs.readFile(status), line, 'the start is still waiting')
+    assert.equal((await c.copy(c.stop().key)).outcome, 'answered')
+    await c.tend()
+    assert.equal(c.stop(), null)
+    assert.equal(c.fs.readFile(status), line.replace('gate-refused:account', 'live'), 'nothing reads this start as unanswered any more')
+    const looks = c.looks()
+    for (let i = 0; i < 3; i++) assert.equal((await c.tend()).outcome, 'none')
+    assert.equal(c.looks(), looks, 'and nobody looks again')
+  })
+}
+
+test('a start that stands on the question is looked at only where a card can answer it, and its line is changed only by a live chat', async () => {
+  const line = '2026-08-25 11:58:00 outcome=gate-refused:account why=other-login answered=[]\n'
+  // a person's own window on Windows: they are sitting in front of the question
+  const own = computer({ platform: 'win32', claude: { start: 'account' }, command: '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs"' })
+  own.fs.writeFile(own.at('.bgos-agent', '912', 'launch-status'), line)
+  assert.equal((await own.tend()).outcome, 'no_key_path')
+  assert.equal(own.stop(), null)
+  // a screen that shows neither the question nor a chat
+  const c = computer({ claude: { start: 'account' } })
+  c.fs.writeFile(c.at('.bgos-agent', '912', 'launch-status'), line)
+  c.claude.screen = () => ''
+  await c.tend()
+  assert.equal(c.fs.readFile(c.at('.bgos-agent', '912', 'launch-status')), line)
+  // any other start is not looked at
+  for (const outcome of ['live', 'gate-held:account', 'gate-refused:login', 'gate-unreadable:account']) {
+    const other = computer({ claude: { start: 'account' } })
+    other.fs.writeFile(other.at('.bgos-agent', '912', 'launch-status'), `2026-08-25 11:58:00 outcome=${outcome} answered=[]\n`)
+    assert.equal((await other.tend()).outcome, 'none', outcome)
+    assert.equal(other.looks(), 0, outcome)
+  }
+})
+
+for (const waits of [true, false]) {
+  test(`the card comes within five minutes of the question, however long ago the login changed: ${waits ? 'with a message waiting' : 'opened by the agent\'s own work, nothing waiting'}`, async () => {
+    for (const quietFor of [0, 6, 45, 25 * 60]) {
+      const c = computer()
+      const { card, posts } = ownCard(c)
+      await c.settle()
+      switched(c)
+      for (let i = 0; i < quietFor; i++) await c.pass()
+      c.claude.screen = () => accountScreen()
+      if (waits) c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now()).toISOString() })
+      const opened = c.clock.now()
+      while (!posts.length && c.clock.now() - opened < 30 * MIN) { await c.pass(); await card.tick() }
+      assert.equal(posts.length, 1)
+      assert.ok(c.clock.now() - opened <= 5 * MIN, `${quietFor} quiet minutes, then ${(c.clock.now() - opened) / MIN} minutes to the card`)
+    }
+  })
+}
+
+test('a session the watcher met a moment ago gets its card within five minutes too, and a screen it cannot verify its notice', async () => {
+  for (const verified of [true, false]) {
+    const c = computer({ claude: { start: 'chat' } })
+    const { card, posts, notices } = ownCard(c)
+    await c.pass()
+    switched(c)
+    if (!verified) c.daemon({ sessionId: null, sessionGeneration: null })
+    c.claude.screen = () => accountScreen()
+    const opened = c.clock.now()
+    while (!posts.length && !notices.length && c.clock.now() - opened < 30 * MIN) { await c.pass(); await card.tick() }
+    assert.deepEqual([posts.length, notices.length], verified ? [1, 0] : [0, 1])
+    assert.ok(c.clock.now() - opened <= 5 * MIN, `${(c.clock.now() - opened) / MIN} minutes`)
+  }
 })
 
 test('round 4 repaint above a retained box cannot retire and duplicate a card', async () => {

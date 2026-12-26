@@ -81,7 +81,11 @@ test('round 5 V1: every admitted hook event reaches the account session tracker,
   assert.ok(before.length > 0, 'hookSessionId is the event\'s own session id')
   assert.doesNotMatch(before.split('\n').slice(2).join('\n'), /^  (?:if|return|for|while|try)\b/m, 'nothing between them can skip the call')
   // the one tracker the daemon has, read by both the card intake and the copy walk
-  assert.match(text, /\nconst accountSession = createAccountSessionTracker\(\)\nfunction currentAccountSession\(\) \{\n  return accountSession\.current\(liveSessionId \?\? agentTranscript\(\)\.sessionId\)\n\}/)
+  // the one kept for the daemon after it is read once the hook lines were, by the lock holder, and is this claude's
+  const kept = text.slice(text.indexOf('\nconst accountSession = createAccountSessionTracker(createAccountSessionStore({'), text.indexOf('\nfunction currentAccountSession() {'))
+  assert.match(kept, /const pid = lockHeld && hookIntake !== null \? agentClaudePid\(\) : null/)
+  assert.match(kept, /startedAtMs: readClaudeStartMs\(/)
+  assert.match(text, /\nfunction currentAccountSession\(\) \{\n  return accountSession\.current\(liveSessionId \?\? agentTranscript\(\)\.sessionId\)\n\}/)
   const card = text.slice(text.indexOf('createAccountCardIntake({'), text.indexOf('createAccountNoticeIntake({'))
   assert.match(card, /session: currentAccountSession\b/)
   const walk = text.slice(text.indexOf('await copyAccountForOwner(row, {'), text.indexOf('await copyAccountForOwner(row, {') + 1500)

@@ -318,7 +318,7 @@ agent comes back by itself once the cause is fixed.
 | 6 | `identity-conflict` (and, with no service id to fall back on, `identity-ambiguous` or no identity at all) | The folder does not say which ONE agent it is: its `.bgos-agent-id` pin and `.mcp.json` name different agents, or nothing names one on a host with several. Make them agree, or pair the folder (`hoai pair <CODE>` from inside it). |
 | 7 | `identity-mismatch` | The folder belongs to another agent than the one the service was installed for. Reinstall the service from this agent's own folder. |
 | 8 | `expect-missing` | No `expect` on the service PATH, so claude would sit on its first screen. Install expect (`apt install expect`; macOS ships it). |
-| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:copy`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`). The status line names the screen and never holds its words. `gate-unreadable:resume` and `gate-unreadable:conversation` are the question about an old chat in other words than the ones hoai answers: it may name a price, and with any price on it no key is pressed. How much of the 5-hour limit the chat takes does not matter: at "about N%" and at "all of your 5-hour usage limit" hoai goes on, also with extra usage switched on in the Claude account, where work past the limit is billed. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered, or an account screen hoai did not answer, `gate-refused:account` or `gate-refused:copy`: see below) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
+| 9 | `gate-unrecognised`, `gate-unreadable:<gate>`, `gate-repeated:<gate>`, `gate-selection-stuck:<gate>`, `gate-refused:account`, `gate-refused:copy`, `gate-refused:login`, `gate-refused:theme`, `gate-held:<gate>` | A Claude Code startup screen hoai will not answer for anyone, or one that stayed up after the key hoai read off it (`why=key-ignored:<gate>`). The status line names the screen and never holds its words. `gate-unreadable:resume` and `gate-unreadable:conversation` are the question about an old chat in other words than the ones hoai answers: it may name a price, and with any price on it no key is pressed. How much of the 5-hour limit the chat takes does not matter: at "about N%" and at "all of your 5-hour usage limit" hoai goes on, also with extra usage switched on in the Claude account, where work past the limit is billed. After 60 s unanswered, that launch's claude is ended (by its recorded pid) and the next launch waits longer; the third in a row (or the first "Select login method" or "Choose the text style" screen, which are never answered, or, without tmux, the account question, `gate-refused:account` or `gate-refused:copy`: see below) is `gate-held:<gate>`, and run.sh stops relaunching and says why in `agent.log`. Answer it once by hand (`hoai` in the folder), then `hoai-agent restart`. |
 | 10 | `exited-during-startup` | claude exited before its session was up (the screens it answered first are listed). A resume gets one fresh retry. Run `hoai doctor` in the folder. |
 | 11 | `live-but-not-signed-in` | claude came up signed out. Run `claude` in a terminal, sign in with the subscription account, then restart. |
 
@@ -327,15 +327,22 @@ to copy an existing conversation to the current account. This shares its history
 and any files in it. Only you can decide. A saved account, a matching login and
 a restart never authorize a copy.
 
-If you start `hoai` yourself, choose in its window. On macOS and Linux an
-unattended service stops at the first account prompt (`gate-refused:account` or
-`gate-refused:copy`). Run `hoai` in the agent's folder, choose there, then run
-`hoai-agent restart`. On Windows the launcher leaves the question open.
+If you start `hoai` yourself, choose in its window. An agent that runs by itself
+can start on this question, after an update, a reboot or a move to a saved
+account. It presses nothing, leaves the question open in tmux or in its Windows
+console, and asks you in its own chat with the card below. `launch-status` says
+`gate-refused:account` or `gate-refused:copy` until the chat is back, and
+`hoai-agent status` says it waits for you. Without tmux on macOS or Linux nothing
+could carry your answer to the question, so the service stops there. Run `hoai` in
+the agent's folder, choose there, then run `hoai-agent restart`.
 
 A running agent can meet the same question at its next message. The Helper
-checks quiet agents in tmux or a verified Windows console. A checkup reports
-`account_screen` and leaves the session running while you decide. If the pane
-temporarily becomes unreadable, a known stop still protects the same process.
+checks quiet agents in tmux or a verified Windows console: about every minute for
+a day after the login changed, then every four minutes. The card comes within five
+minutes of the question. A checkup reports `account_screen` and leaves the session
+running while you decide. If the pane temporarily becomes unreadable, or the
+agent's plugin process starts again, a known stop still protects the same process
+and keeps its one card.
 
 When the Helper can verify the destination against the current Claude login
 and read the choices and selection, it offers **Copy and continue** once in
