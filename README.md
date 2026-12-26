@@ -1729,13 +1729,19 @@ Manual updates remain supported:
 
 ```bash
 cd ~/bgos-claude-plugin
-git pull origin main
-bun install
-bun bin/bgos-daemon-wrapper.mjs --install "$HOME/.bgos-agent/runtime/bgos-daemon-wrapper.mjs"
+./bin/bgos-agent update
 ```
 
-Then restart the agent: type `/exit` in its session and run `hoai` from the
-same folder. The wrapper path in `.mcp.json` stays unchanged.
+It moves the checkout to the published release, the same tag the automatic
+updater takes, and restarts the agents it supervises (`--assistant <id>` for one).
+A checkout already ahead of that release stays where it is, one with commits of
+its own is refused, and a manifest that cannot be read changes nothing. When the
+new release's dependencies or its own script fail, the checkout goes back to the
+commit it started from. It has no option for main: to run unreleased code, move
+the checkout yourself with git.
+
+Any other agent restarts by hand: type `/exit` in its session and run `hoai`
+from the same folder. The wrapper path in `.mcp.json` stays unchanged.
 
 ## Running the tests
 
