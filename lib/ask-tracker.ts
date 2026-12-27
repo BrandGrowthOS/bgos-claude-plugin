@@ -199,11 +199,13 @@ export interface AskAnswer {
   answeredBy?: string
   /** A signed in person gave the answer, as the server stamped it (humanPrincipal); absent otherwise. In memory only, like answeredBy. */
   person?: true
+  /** When it was answered, as the server stamped it (the row's answeredAt), for the tap window. In memory only, like answeredBy. */
+  answeredAt?: string
 }
 
 /** An answer without the server's stamps: what pending-asks.json holds, and all that is ever taken from it. */
 function withoutStamps(answer: AskAnswer): AskAnswer {
-  const { answeredBy: _by, person: _person, ...rest } = answer ?? {}
+  const { answeredBy: _by, person: _person, answeredAt: _at, ...rest } = answer ?? {}
   return rest
 }
 
@@ -322,6 +324,7 @@ export function askAnswerFromRow(row: AskRow): AskAnswer | null {
   const by = typeof camel === 'string' && camel.trim() !== '' ? camel : typeof snake === 'string' && snake.trim() !== '' ? snake : null
   if (by !== null && (snake === undefined || snake === by) && (camel === undefined || camel === by)) answer.answeredBy = by
   if (m.humanPrincipal === true) answer.person = true
+  answer.answeredAt = m.answeredAt
   return answer
 }
 
@@ -957,6 +960,20 @@ export class AskTracker {
       if (answeredBy && answeredBy !== ownerUserId) return answeredBy
     }
     return null
+  }
+
+  /**
+   * When this group was last answered: the newest answeredAt of the answers THIS process read off backend rows, or
+   * null when it read none. The owner's answer counts for its window from here, never from a late read (server.ts
+   * announceCompleteAsks).
+   */
+  answeredAt(askId: string): string | null {
+    let newest: string | null = null
+    for (const { answeredAt } of this.readHere.get(askId)?.values() ?? []) {
+      if (answeredAt === undefined || !Number.isFinite(Date.parse(answeredAt))) continue
+      if (newest === null || Date.parse(answeredAt) > Date.parse(newest)) newest = answeredAt
+    }
+    return newest
   }
 
   /**

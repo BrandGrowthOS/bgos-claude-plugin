@@ -211,14 +211,16 @@ test('a picked option reads back as the agent\'s own value and label', () => {
   assert.deepEqual(askAnswerFromRow(row({ answerPayload: { optionId: 7, skipped: false } })), {
     optionValue: 'yes',
     optionLabel: 'Yes',
+    answeredAt: '2026-10-27T09:15:00Z',
   })
 })
 
 test('typed words and a skip read back as themselves', () => {
   assert.deepEqual(askAnswerFromRow(row({ answerPayload: { freeText: 'tomorrow', skipped: false } })), {
     freeText: 'tomorrow',
+    answeredAt: '2026-10-27T09:15:00Z',
   })
-  assert.deepEqual(askAnswerFromRow(row({ answerPayload: { skipped: true } })), { skipped: true })
+  assert.deepEqual(askAnswerFromRow(row({ answerPayload: { skipped: true } })), { skipped: true, answeredAt: '2026-10-27T09:15:00Z' })
 })
 
 test('an unanswered row is no answer', () => {
@@ -1240,6 +1242,7 @@ test('several picked options read back as arrays of the agent\'s own values and 
     optionLabels: ['Postgres', 'S3'],
     optionValue: 'pg',
     optionLabel: 'Postgres',
+    answeredAt: '2026-10-27T09:15:00Z',
   })
 })
 
@@ -1269,8 +1272,9 @@ test('an option id the row no longer carries is dropped; none left reads as a sk
     optionLabels: ['Redis'],
     optionValue: 'redis',
     optionLabel: 'Redis',
+    answeredAt: '2026-10-27T09:15:00Z',
   })
-  assert.deepEqual(askAnswerFromRow(multiRow({ optionIds: [98, 99], optionId: 98, skipped: false })), { skipped: true })
+  assert.deepEqual(askAnswerFromRow(multiRow({ optionIds: [98, 99], optionId: 98, skipped: false })), { skipped: true, answeredAt: '2026-10-27T09:15:00Z' })
 })
 
 function multiGroup() {

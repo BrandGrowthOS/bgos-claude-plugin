@@ -447,13 +447,14 @@ function askCard(host: Host, ask: PendingAsk, ownerAnswered: boolean = askAnswer
 
 test('askAnswerFromRow keeps the server\'s stamps: who answered (answeredByUserId) and whether a person did (humanPrincipal)', () => {
   const row = (message: Record<string, any>) => ({ message: { id: 409001, answeredAt: '2026-11-28T19:50:00Z', ...message }, messageOptions: [{ id: 1, text: 'Yes', callbackData: 'yes' }] })
+  const answeredAt = '2026-11-28T19:50:00Z'
   assert.deepEqual(askAnswerFromRow(row({ answerPayload: { optionId: 1, answeredByUserId: OWNER }, humanPrincipal: true }) as any),
-    { optionValue: 'yes', optionLabel: 'Yes', answeredBy: OWNER, person: true })
+    { optionValue: 'yes', optionLabel: 'Yes', answeredBy: OWNER, person: true, answeredAt })
   assert.deepEqual(askAnswerFromRow(row({ answerPayload: { optionId: 1, answeredByUserId: OWNER }, humanPrincipal: false }) as any),
-    { optionValue: 'yes', optionLabel: 'Yes', answeredBy: OWNER })
-  // A stamp inside the answer payload is the caller's words, never the server's.
-  assert.deepEqual(askAnswerFromRow(row({ answerPayload: { optionId: 1, answeredByUserId: OWNER, humanPrincipal: true } }) as any),
-    { optionValue: 'yes', optionLabel: 'Yes', answeredBy: OWNER })
+    { optionValue: 'yes', optionLabel: 'Yes', answeredBy: OWNER, answeredAt })
+  // A stamp inside the answer payload is the caller's words, never the server's: not the person, and not the time.
+  assert.deepEqual(askAnswerFromRow(row({ answerPayload: { optionId: 1, answeredByUserId: OWNER, humanPrincipal: true, answeredAt: '2099-01-01T00:00:00Z' } }) as any),
+    { optionValue: 'yes', optionLabel: 'Yes', answeredBy: OWNER, answeredAt })
 })
 
 test('askAnswerFromRow names an answerer only when both spellings of the stamp agree, and a person only on exactly true', () => {
