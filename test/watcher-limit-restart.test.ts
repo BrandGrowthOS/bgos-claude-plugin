@@ -79,7 +79,7 @@ function world(
   ids: string[],
   o: {
     screen?: (id: string, entered: number) => Screen
-    restart?: (id: string, nowMs: number, fs: MemoryFs) => { ok: boolean; back: boolean; how?: string; message?: string; refused?: { resetsAtMs: number | null } }
+    restart?: (id: string, nowMs: number, fs: MemoryFs) => { ok: boolean; back: boolean; how?: string; message?: string; refused?: { resetsAtMs: number | null }; held?: unknown }
     seen?: boolean
     over?: Record<string, unknown>
   } = {},
@@ -1024,7 +1024,8 @@ function leftOut(fs: MemoryFs, atMs: number, stuck: boolean) {
 function restartAsTheAuthority(w: () => World) {
   return (id: string, at: number, fs: MemoryFs) => {
     const held = pluginSkipped(rowOf(w(), id), { fs, now: at, env: w().ctx.env })
-    if (held) return { ok: false, back: false, how: 'none', message: held.message }
+    // As lib/agent-relaunch.mjs relaunchOnNewLogin answers it: the refusal names the note.
+    if (held) return { ok: false, back: false, how: 'none', message: held.message, held }
     write(fs, id, at + 1000, turn(at + 1000))
     return { ok: true, back: true }
   }
@@ -1168,6 +1169,338 @@ test('a check up that meets the held restart says why in the words of its restar
   assert.match(freeLimitResult({ ...out, pressedAtMs: w.now() }).detail, /^Not fixed yet: one Enter was pressed on its usage limit screen, and after a slow start, .* tap Restart\.$/)
   // The session at work is another case, with its own words.
   assert.equal(freeLimitResult({ outcome: 'restart_due', reason: 'x' }).held, undefined)
+})
+
+// -- a restart that was put off is made only on what is still so (checker round 9) ---------------------------------
+
+/** What Claude Code's note looks like while the restart itself looks at the agent: it came up after the Helper asked. */
+function noteComesUpDuringTheRestart(w: () => World) {
+  const authority = restartAsTheAuthority(w)
+  let written = false
+  return (id: string, at: number, fs: MemoryFs) => {
+    if (!written) leftOut(fs, at, true)
+    written = true
+    return authority(id, at, fs)
+  }
+}
+
+/**
+ * The picker takes the Enter and the very same limit answers it, `afterMs` after the look began. `note`: Claude Code
+ * leaves HOAI out since a minute before that look, and nobody can take the note away.
+ */
+function sameLimitAnswers(o: { afterMs?: number; note?: boolean; restart?: (w: () => World) => NonNullable<NonNullable<Parameters<typeof world>[1]>['restart']> } = {}) {
+  const w: World = world(['912'], { screen: () => limitScreen('week-picker-near'), restart: (o.restart ?? restartAsTheAuthority)(() => w) })
+  const beganAt = w.now()
+  if (o.note !== false) leftOut(w.fs, beganAt - MIN, true)
+  let refused = false
+  w.onSleep.push((nowMs) => {
+    if (w.entered['912'] === 1 && !refused && nowMs >= beganAt + (o.afterMs ?? 0)) {
+      refused = true
+      write(w.fs, '912', nowMs, limitRecord(nowMs))
+    }
+  })
+  return w
+}
+
+/** The Helper's reads around that refusal: B was signed in before it and at the first read after it; `login()` is signed in now (null: nobody). */
+function readsAfterTheRefusal(w: World, login: () => string | null) {
+  w.ctx.readAccount = Object.assign(() => (login() === null ? { ok: false, why: 'signed_out' } : { ok: true, token: seatToken(login()!), readAt: w.now() }), {
+    before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken('B') }),
+    after: (_input: unknown, atMs: number) => ({ readAt: atMs + 30_000, account: seatToken('B') }),
+  })
+}
+
+test('the restart was put off, and by the time it can be made the other login is not signed in any more: the Helper reads the login again, restarts nothing and writes nothing off, and makes the restart once the other login is back', async () => {
+  const cases: Array<[string, string | null]> = [['back on the login that is at its limit', 'A'], ['signed out', null]]
+  for (const [name, then] of cases) {
+    const w = sameLimitAnswers()
+    assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, name)
+    // While the note stands the other login, B, is still signed in: the look after the refusal reads it at that refusal too.
+    let login: string | null = 'B'
+    readsAfterTheRefusal(w, () => login)
+    w.set(w.now() + 6 * MIN)
+    assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, name)
+    assert.equal(w.watch('912').limitAccount.token, seatToken('B'), `${name}: the login read at that refusal is B, which says nothing about the stop the Enter was pressed for`)
+    // The note is over. Only now could the restart go out, a quarter of an hour after the proof it was put off on.
+    login = then
+    w.set(w.now() + 12 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'limited', name)
+    assert.deepEqual(w.restarts, [], `${name}: no restart on a login nothing proves now`)
+    assert.equal(w.watch('912').loginProofOff, undefined, `${name}: nothing is written off, the other login may be signed in again`)
+    assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
+    assert.equal(w.notice('912'), null, `${name}: the owner is told nothing`)
+    assert.ok(w.logs.some((line) => /limit-watch 912: the same limit answered its Enter, and no other login is read now \((the_same_login|signed_out)\); not restarted, and nothing is written off$/.test(line)), w.logs.join('\n'))
+    // The other login is signed in again: the restart that was put off is made.
+    login = 'B'
+    w.set(w.now() + 5 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', name)
+    assert.equal(w.restarts.length, 1, name)
+    assert.equal(w.entered['912'], 1, `${name}: one Enter in all`)
+  }
+})
+
+test('somebody else restarted the agent a moment before the put off restart can be made: the Helper adds none on top, and makes its own only if the agent is still stopped three minutes later', async () => {
+  for (const stamp of ['lastRestartAt', 'lastUpdateRestartAt']) {
+    const w = sameLimitAnswers()
+    assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, stamp)
+    w.set(w.now() + 18 * MIN)
+    // The owner's Restart (or an update's) went out four seconds ago: watcher/keepalive-state.json has its time.
+    w.fs.writeFile(`${HOME}/.bgos-agent/watcher/keepalive-state.json`, JSON.stringify({ schemaVersion: 1, enabled: true, agents: { 912: { state: 'restarted', reason: 'owner_restart', [stamp]: iso(w.now() - 4000) } } }))
+    const out = (await w.pass())['912']
+    assert.equal(out.outcome, 'restart_due', stamp)
+    assert.equal(out.held, undefined, `${stamp}: it waits for the session that was just started, not for Claude Code`)
+    assert.deepEqual(w.restarts, [], `${stamp}: no second restart on top`)
+    assert.equal(w.watch('912').loginProofOff, undefined, `${stamp}: nothing is written off`)
+    assert.equal(w.watch('912').limitRestart, undefined, `${stamp}: no try is spent`)
+    w.set(w.now() + 3 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', stamp)
+    assert.equal(w.restarts.length, 1, stamp)
+  }
+})
+
+test('the Helper pressed on the agent daemon\'s word because its own read of the login failed, and it fails still: that word stands, and the put off restart is made as before', async () => {
+  // `seen`: whether the Helper knows which login was at the limit. Its own reads fail either way, so the change is the daemon's word.
+  for (const seen of [false, true]) {
+    const w: World = world(['912'], { seen, screen: () => limitScreen('week-picker-near'), restart: restartAsTheAuthority(() => w) })
+    w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+    w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+    daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+    leftOut(w.fs, w.now() - MIN, true)
+    let refused = false
+    w.onSleep.push((nowMs) => {
+      if (w.entered['912'] === 1 && !refused) {
+        refused = true
+        write(w.fs, '912', nowMs, limitRecord(nowMs))
+      }
+    })
+    assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, `seen ${seen}`)
+    assert.equal(w.watch('912').lastEnterOwnRead, false, `seen ${seen}: that Enter was not pressed on a read of the Helper's own`)
+    assert.equal(w.watch('912').lastEnterAccount ?? null, seen ? seatToken('A') : null, `seen ${seen}: the login at that stop, where the Helper knows it`)
+    w.set(w.now() + 18 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', `seen ${seen}`)
+    assert.equal(w.restarts.length, 1, `seen ${seen}`)
+  }
+})
+
+test('Claude Code\'s note comes up after the Helper asked and before the agent is restarted: its restart authority refuses, the try that was written is taken back, the owner is told nothing, and the restart is made at the first look after', async () => {
+  const w: World = world(['912'], { screen: pointerMoved, restart: noteComesUpDuringTheRestart(() => w) })
+  const beganAt = w.now()
+  const out = (await w.pass())['912']
+  assert.equal(out.outcome, 'restart_due')
+  assert.equal(out.held, 'after a slow start, Claude Code leaves HOAI out for about 15 more minutes, so a restart now would not help. If it is still stopped after that, tap Restart.')
+  assert.equal(w.restarts.length, 1, 'handed to the restart once, which refused it')
+  assert.equal(w.watch('912').limitRestart, undefined, 'the try is taken back: none of the three is spent')
+  assert.equal(w.notice('912'), null, 'no "Tap Restart now" for a restart the Helper makes itself')
+  assert.ok(w.logs.some((line) => /limit-watch 912: that restart was refused because Claude Code leaves HOAI out until 2026-12-21T07:17:00\.000Z after a slow start; its try is not counted$/.test(line)), w.logs.join('\n'))
+  // While the note stands the Helper asks before it writes anything, as at any other look.
+  w.set(beganAt + 8 * MIN)
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out for about 7 more minutes/)
+  assert.equal(w.restarts.length, 1, 'not handed to the restart again')
+  w.set(beganAt + 16 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.deepEqual(w.restarts.map((r) => r.record.limitRestart.tries), [1, 1], 'the restart that is made is the first of its three')
+})
+
+test('the same refusal after an Enter the same limit answered: the try and the login proof are both as they were, so the restart is still due; with a turn in between only the try is taken back', async () => {
+  const quiet = sameLimitAnswers({ note: false, restart: noteComesUpDuringTheRestart })
+  const out = (await quiet.pass())['912']
+  assert.equal(out.outcome, 'restart_due')
+  assert.match(out.held, /Claude Code leaves HOAI out for about 15 more minutes/)
+  assert.equal(typeof out.pressedAtMs, 'number', 'the Enter of this look is reported')
+  assert.equal(quiet.watch('912').limitRestart, undefined, 'the try is taken back')
+  assert.equal(quiet.watch('912').loginProofOff, undefined, 'and the login proof is not written off for a restart that only waits')
+  assert.equal(quiet.notice('912'), null)
+  quiet.set(quiet.now() + 18 * MIN)
+  assert.equal((await quiet.pass())['912'].outcome, 'restarted')
+  assert.equal(quiet.restarts.length, 2, 'the one that was refused, and the one that was made')
+  assert.equal(quiet.entered['912'], 1, 'one Enter in all')
+
+  // A turn got through between the Enter and the refusal: no later look would know that refusal, so the proof stays written off.
+  const busy: World = world(['912'], { screen: () => limitScreen('week-picker-near'), restart: noteComesUpDuringTheRestart(() => busy) })
+  let refused = false
+  busy.onSleep.push((nowMs) => {
+    if (busy.entered['912'] === 1 && !refused) {
+      refused = true
+      write(busy.fs, '912', nowMs, turn(nowMs - 1000), limitRecord(nowMs))
+    }
+  })
+  assert.equal((await busy.pass())['912'].outcome, 'still_limited')
+  assert.equal(busy.watch('912').limitRestart, undefined, 'the try is taken back all the same')
+  assert.equal(typeof busy.watch('912').loginProofOff?.since, 'string', 'the login proof stays written off')
+  assert.match(said(busy, '912'), /still refuses .* waits for the limit to reset at 2026-12-27 10:10 UTC/)
+})
+
+test('a check up with too little time left for a restart when the same limit answers its Enter: nothing is written off, the check up says so, and the next look makes the restart', async () => {
+  for (const note of [false, true]) {
+    const name = note ? 'while Claude Code leaves HOAI out' : 'with nothing else in the way'
+    const w = sameLimitAnswers({ afterMs: 45_000, note })
+    const beganAt = w.now()
+    // A check up has 75 s, less 3 s for its report (lib/watcher-core.mjs): the refusal comes with 27 s of that left.
+    const out = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true, deadlineAt: beganAt + 72_000 })
+    assert.deepEqual([out.outcome, out.late, typeof out.pressedAtMs], ['restart_due', true, 'number'], name)
+    const words = freeLimitResult(out)
+    assert.deepEqual([words.step, words.outcome, words.held], ['skip', 'not_fixed', 'pass_deadline'], name)
+    assert.equal(words.detail, 'Not fixed yet: one Enter was pressed on its usage limit screen and the same limit answered it. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.', name)
+    assert.equal(w.watch('912').loginProofOff, undefined, `${name}: the login proof is not written off`)
+    assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
+    assert.deepEqual(w.restarts, [], name)
+    assert.equal(w.notice('912'), null, `${name}: the owner is not told that only the reset counts now`)
+    assert.ok(w.logs.some((line) => /limit-watch 912: the login changed and the same limit answered its Enter, but this check up has no time left for a restart; nothing is written off, and the next look makes it$/.test(line)), w.logs.join('\n'))
+    // The sweep's look, once the session is quiet (and the note over).
+    w.set(beganAt + (note ? 16 : 6) * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', name)
+    assert.equal(w.restarts.length, 1, name)
+    assert.equal(w.entered['912'], 1, `${name}: one Enter in all`)
+  }
+  // Five seconds earlier there are 32 s left, which is enough: the restart is made in the check up itself.
+  const w = sameLimitAnswers({ afterMs: 40_000, note: false })
+  const out = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true, deadlineAt: w.now() + 72_000 })
+  assert.deepEqual([out.outcome, out.late], ['restarted', undefined])
+  assert.equal(w.restarts.length, 1)
+})
+
+test('a restart for this limit was made five minutes ago and the same limit answers the Enter while Claude Code leaves HOAI out: no restart is due, so nothing is said to wait for one', async () => {
+  const w = sameLimitAnswers()
+  const madeAt = iso(w.now() - 5 * MIN)
+  const stop = { at: iso(LIMIT_AT), account: seatToken('A') }
+  w.fs.writeFile(WATCH, JSON.stringify({ schemaVersion: 1, agents: { 912: { limitAccount: { limitAt: iso(LIMIT_AT), token: seatToken('A') }, limitRestart: { limitAt: iso(LIMIT_AT), resetsAt: iso(RESETS_AT), at: madeAt, tries: 1, why: 'x', stop, recent: [madeAt], back: false } } } }))
+  const out = (await w.pass())['912']
+  assert.equal(out.outcome, 'still_limited')
+  assert.equal(out.held, undefined)
+  assert.deepEqual(w.restarts, [])
+  assert.equal(typeof w.watch('912').loginProofOff?.since, 'string', 'the login proof is written off, as without the note')
+  assert.match(said(w, '912'), /still refuses .* waits for the limit to reset at 2026-12-27 10:10 UTC/)
+})
+
+// No check up plans the limit step in this state today (after the refusal usage does not count as back, so the step
+// is not planned, and the sweep gives no deadline). The rule is kept for whoever calls with a deadline.
+test('a later look with no time left for the put off restart (a check up at its end) keeps it due as well: nothing is written off, and the next look makes it', async () => {
+  const w = sameLimitAnswers()
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/)
+  // The note is over and the session quiet. A check up looks, with 20 s of its time left.
+  w.set(w.now() + 18 * MIN)
+  const out = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true, deadlineAt: w.now() + 20_000 })
+  assert.deepEqual([out.outcome, out.late, out.pressedAtMs], ['restart_due', true, undefined], 'the Enter was an earlier look\'s')
+  assert.equal(w.watch('912').loginProofOff, undefined, 'the login proof is not written off')
+  assert.equal(w.watch('912').limitRestart, undefined, 'no try is spent')
+  assert.deepEqual(w.restarts, [])
+  assert.equal(w.notice('912'), null, 'the owner is not told that only the reset counts now')
+  w.set(w.now() + MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.equal(w.restarts.length, 1)
+  assert.equal(w.entered['912'], 1, 'one Enter in all')
+})
+
+test('Claude Code\'s note comes up during a put off restart that a later look makes: the try and the login proof are put back, and the restart stays due', async () => {
+  // Put off by a check up that had no time for it. Nothing is in the way at the sweep's look, until the restart itself looks.
+  const w = sameLimitAnswers({ afterMs: 45_000, note: false, restart: noteComesUpDuringTheRestart })
+  const beganAt = w.now()
+  assert.equal((await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true, deadlineAt: beganAt + 72_000 })).late, true)
+  w.set(beganAt + 6 * MIN)
+  const out = (await w.pass())['912']
+  assert.equal(out.outcome, 'restart_due')
+  assert.match(out.held, /Claude Code leaves HOAI out for about 15 more minutes/)
+  assert.equal(out.pressedAtMs, undefined, 'the Enter was an earlier look\'s')
+  assert.equal(w.restarts.length, 1, 'handed to the restart once, which refused it')
+  assert.equal(w.watch('912').limitRestart, undefined, 'the try is taken back')
+  assert.equal(w.watch('912').loginProofOff, undefined, 'and the login proof is put back')
+  assert.equal(w.notice('912'), null)
+  assert.ok(w.logs.some((line) => /its try is not counted, and the login proof is as it was$/.test(line)), w.logs.join('\n'))
+  w.set(w.now() + 16 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.equal(w.restarts.length, 2, 'the one that was refused, and the one that was made')
+  assert.equal(w.entered['912'], 1, 'one Enter in all')
+})
+
+test('the Helper pressed on the agent daemon\'s word, and by the time the put off restart can be made its own read of the login works: back on the login at the limit or signed out restarts nothing, another login is restarted', async () => {
+  const cases: Array<[string, string | null, string]> = [['back on the login that was at its limit', 'A', 'limited'], ['signed out', null, 'limited'], ['another login', 'B', 'restarted']]
+  for (const [name, then, outcome] of cases) {
+    const w: World = world(['912'], { screen: () => limitScreen('week-picker-near'), restart: restartAsTheAuthority(() => w) })
+    w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+    w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+    daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+    leftOut(w.fs, w.now() - MIN, true)
+    let refused = false
+    w.onSleep.push((nowMs) => {
+      if (w.entered['912'] === 1 && !refused) {
+        refused = true
+        write(w.fs, '912', nowMs, limitRecord(nowMs))
+      }
+    })
+    assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, name)
+    // The note is over, and the Helper can read the login again.
+    readsAfterTheRefusal(w, () => then)
+    w.set(w.now() + 18 * MIN)
+    assert.equal((await w.pass())['912'].outcome, outcome, name)
+    assert.equal(w.restarts.length, outcome === 'restarted' ? 1 : 0, name)
+    if (outcome === 'limited') {
+      assert.equal(w.watch('912').loginProofOff, undefined, `${name}: nothing is written off`)
+      assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
+    }
+  }
+})
+
+test('the first look after the refusal has only a read of the login from before it: the Helper waits for a read of its own time, writes nothing, and makes the put off restart at the look that has one', async () => {
+  const w = sameLimitAnswers()
+  const beganAt = w.now()
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/)
+  // As the real reader answers a look: with its last read, here one that began before the refusal.
+  let readAt = beganAt - MIN
+  w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken('B'), readAt }), {
+    before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken('B') }),
+    after: (_input: unknown, atMs: number) => ({ readAt: atMs + 30_000, account: seatToken('B') }),
+  })
+  w.set(beganAt + 18 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'limited')
+  assert.deepEqual(w.restarts, [], 'a read from before the refusal says nothing of now')
+  assert.equal(w.watch('912').loginProofOff, undefined, 'nothing is written off')
+  assert.equal(w.watch('912').limitRestart, undefined, 'no try is spent')
+  assert.ok(w.logs.some((line) => /no other login is read now \(before_limit\); not restarted, and nothing is written off$/.test(line)), w.logs.join('\n'))
+  w.set(w.now() + MIN)
+  readAt = w.now()
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.equal(w.restarts.length, 1)
+})
+
+test('the owner stays on the login that was at its limit: the Helper says once why it does not restart, not at every look until the reset, and a switch to another login later is still restarted', async () => {
+  const w = sameLimitAnswers()
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/)
+  // What an earlier Enter left behind, in the same words, says nothing of this one.
+  const file = JSON.parse(w.fs.readFile(WATCH)!)
+  file.agents['912'].lastEnterNoRestart = { at: new Date(LIMIT_AT - 60 * MIN).toISOString(), why: 'the_same_login' }
+  w.fs.writeFile(WATCH, JSON.stringify(file))
+  readsAfterTheRefusal(w, () => 'A')
+  w.set(w.now() + 18 * MIN)
+  for (let look = 0; look < 4; look++) {
+    assert.equal((await w.pass())['912'].outcome, 'limited', `look ${look}`)
+    w.set(w.now() + MIN)
+  }
+  const said = w.logs.filter((line) => /no other login is read now \(the_same_login\)/.test(line))
+  assert.equal(said.length, 1, `said once in four looks:\n${w.logs.join('\n')}`)
+  assert.deepEqual(w.restarts, [])
+  assert.equal(w.watch('912').loginProofOff, undefined, 'nothing is written off')
+  assert.equal(w.watch('912').limitRestart, undefined, 'no try is spent')
+  readsAfterTheRefusal(w, () => 'B')
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.equal(w.restarts.length, 1)
+})
+
+test('the Helper read the login change itself, and by the time the put off restart can be made its read of the login fails: nothing is restarted on a read that fails, nothing is written off, and the restart is made once another login is read', async () => {
+  const w = sameLimitAnswers()
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/)
+  assert.equal(w.watch('912').lastEnterOwnRead, true, 'that Enter was pressed on reads of the Helper\'s own')
+  const works = w.ctx.readAccount
+  w.ctx.readAccount = Object.assign(() => ({ ok: false, why: 'failed' }), { before: works.before, after: works.after })
+  w.set(w.now() + 18 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'limited')
+  assert.deepEqual(w.restarts, [], 'a read that fails proves no other login')
+  assert.equal(w.watch('912').loginProofOff, undefined, 'nothing is written off')
+  assert.equal(w.watch('912').limitRestart, undefined, 'no try is spent')
+  assert.ok(w.logs.some((line) => /no other login is read now \(failed\); not restarted, and nothing is written off$/.test(line)), w.logs.join('\n'))
+  readsAfterTheRefusal(w, () => 'B')
+  w.set(w.now() + MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.equal(w.restarts.length, 1)
 })
 
 // -- the check up ----------------------------------------------------------------------------------------------

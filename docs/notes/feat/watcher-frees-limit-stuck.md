@@ -427,6 +427,39 @@ It holds for every way of restarting, as the sweep, the check up and the owner's
 lets a start through its task or its recipe go ahead, since that hoai waits the note out by itself. The limit
 restart's proof that the agent is back would run out before that, and the try would count.
 
+### What a restart that was put off is made on (checker round 9, 27 Dec 2026)
+
+A restart that was put off is made many minutes after the proof it was put off on, so four rules were added.
+
+- **The login is read again.** With the Enter the watch record keeps the login at that stop where the Helper knows it
+  (`lastEnterAccount`), and whether the Helper read the change itself (`lastEnterOwnRead`; false where the Enter went
+  out on the daemon's word). At the look that would make the restart, `observeLimit` reads the login and compares it
+  with that one (`loginSinceEnter`). The login recorded at the refusal cannot serve: it is the one in use then, and
+  says nothing about the stop. A read that answers is believed, whoever proved the change: back on the login at its
+  limit, or signed out, is `limited`, with no restart and nothing written off, and the next look asks again. A read
+  with no answer (failed, still running, or begun before the refusal) is treated the same, with one exception: after
+  an Enter on the daemon's word a read that fails is no news, since the Helper's read was failing when it pressed,
+  and the restart is made as before. Why nothing is restarted is logged once for each Enter and reason
+  (`lastEnterNoRestart`, which names the Enter it is for), because this can stand at every look until the reset. An
+  agent restarted by other hands in the last three minutes (`startedJustNow`, the rule `restartWhenQuiet` already
+  had) is given that time first.
+- **Asked again before the wake.** `relaunchOnNewLogin` asks `pluginSkipped` once more, after its look at the agent's
+  processes and before anything is woken. The restart authority's own refusal names the note as well (`held`, passed
+  on by `relaunchAgent`). `restartOnNewLogin` then puts the record back as it was before its try, and where the login
+  proof had been written off for this very restart also before that (`unspent`), and answers like any held restart.
+  The owner gets the words of the wait, not "Tap Restart now".
+- **Out of time is not a write off.** Where the same limit answered an Enter and a check up has less than
+  `LIMIT_RESTART_MIN_MS` left, nothing is written off (`restartLate`): `restart_due` with `late`, which the check up
+  reports as not fixed yet (`pass_deadline`). The sweep's next look finds that refusal and makes the restart.
+- **One check up, one restart.** Once its limit step restarted the agent, `runCheckupJob` makes no other restart.
+  At the restart step it had planned it looks at the agent again. A cause is recorded as fixed only when three things
+  hold: that restart proved the agent back; this look sees a connector that is alive and is not the old session's (a
+  claude in its first five minutes is never named for a connector that is down, so a cause that is merely not named
+  proves nothing); and the cause is no longer found. A restart planned to apply files that this check up installed
+  after that restart (an update or a repair) is still owed, whatever the look shows. Everything else is recorded as
+  not fixed yet (`restarted_on_new_login`), and the words send the owner to Restart after a few minutes: the check
+  up's own next restart is held for half an hour by the one just made.
+
 Not covered, each left as it was before this section:
 
 - A turn that got through between the Enter and the refusal. No later look would know that refusal
@@ -435,8 +468,11 @@ Not covered, each left as it was before this section:
   bring the agent back once Claude Code's note is gone; the notice does not say so.
 - An agent the Helper's own pass does not look after gets no later look, so its held restart is made only by the
   owner's Restart. The check up's words end on that button for this reason.
-- A check up whose time is nearly over (`LIMIT_RESTART_MIN_MS`) writes the login proof off with no restart, where
-  the same limit answered the Enter.
+- An agent somebody restarted more than three minutes ago, which sits idle with that refusal as the last line of
+  its transcript, still gets the restart that was put off, as `restartWhenQuiet` restarts such a session. To know
+  that the session running now began after the refusal the limit pass would need its start time, on three platforms.
+- Claude Code's note with a time ahead of this computer's clock is read as written now (lib/claude-preseed.mjs
+  `connectFailureIn`, which main's own test pins), so it holds a restart for as long as that stays so.
 - The wait has no end of its own. It lasts as long as Claude Code's note does, and the sweep tells the owner nothing
   meanwhile: one line in the Helper's log at each look.
 - A restart put off after an Enter is made by the look for a refusal seen late, which also wants the session quiet.

@@ -82,11 +82,12 @@ for (const name of ['A', 'A2', 'B', 'C'] as const) {
   const hashes = [tokenOf(name), byIdOf(name), loginTokenOf(accountFile(name, 1))!].map((token) => token.split(':')[1]!)
   for (const secret of [UUID[name], emailOf(name), orgOf(name), stampOf(name), ...hashes]) for (let i = 0; i + PIECE <= secret.length; i++) accountPieces.add(secret.slice(i, i + PIECE))
 }
-/** The watch record may hold a one way token in two places, where it says whose limit it was. Nowhere else, and no other file. */
+/** The watch record may hold a one way token in three places, where it says whose limit it was: at the limit, at the stop a restart
+ *  was made for, and at the stop an Enter was pressed for (kept until that episode ends). Nowhere else, and no other file. */
 function withoutItsTokens(text: string) {
   const record = JSON.parse(text)
   for (const agent of Object.values(record.agents ?? {}) as any[]) {
-    for (const [holder, key] of [[agent.limitAccount, 'token'], [agent.limitRestart?.stop, 'account']] as const) {
+    for (const [holder, key] of [[agent.limitAccount, 'token'], [agent.limitRestart?.stop, 'account'], [agent, 'lastEnterAccount']] as const) {
       if (typeof holder?.[key] === 'string') assert.match(holder[key], /^(seat|account):[0-9a-f]{32}$/)
       if (holder) delete holder[key]
     }
@@ -284,6 +285,7 @@ for (const platform of ['win32', 'linux', 'darwin'] as const) {
     const out = await w.look()
     assert.deepEqual([out.outcome, out.how, w.entered()], ['freed', 'login_changed', 1])
     assert.deepEqual(w.record().limitAccount, { limitAt: iso(LIMIT_AT), token: seatToken('A') }, 'the limit was on the old account')
+    assert.equal(w.record().lastEnterAccount, undefined, 'it works again: the login that Enter was pressed for is not kept')
     assert.doesNotMatch(w.logs.join('\n'), /only the reset time counts/)
     assert.match(w.logs.join('\n'), /the limit was on the login from before it .*2026-12-23T16:55:24\.052Z, after it/)
     assert.equal((await looks(w, 2 * HOUR)).outcome, 'none')
@@ -414,6 +416,7 @@ test('a second limit after the press: no second Enter on a login change, only th
   const w = night({ onEnter: (ms) => (ms < RESETS_AT ? `${requestLine(ms + SEC, 'B')}\n${limitLine(ms + 2 * SEC, secondReset)}` : turnLine(ms + 2 * SEC)) })
   assert.equal((await w.look()).outcome, 'still_limited')
   assert.equal(w.record().loginProofOff.until, iso(secondReset))
+  assert.equal(w.record().lastEnterAccount, seatToken('A'), 'kept with the Enter: the login at the stop it was pressed for')
   w.show(PICKER)
   await looks(w, 5 * MIN)
   w.signIn('C') // a third account, again after that limit: the proof is spent
