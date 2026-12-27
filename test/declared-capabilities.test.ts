@@ -105,7 +105,7 @@ test('a host that cannot type declares the READ half only', () => {
   // the honest answer, and still sees every Last check.
   assert.deepEqual(
     [...declaredCapabilities({ canInjectGoal: false, floorHook: true, authMode: 'pairing' })],
-    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2'],
+    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'run_end'],
   )
 })
 
@@ -157,6 +157,7 @@ test('boards_playbook is declared on every host, because the tool is typed and h
       'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
+      'run_end',
       'mission_goal_loop',
       'mission_goal_uncapped',
       'mission_pause',
@@ -270,6 +271,7 @@ test('permission_card is declared on every host, because the relay has no platfo
       'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
+      'run_end',
       'mission_goal_loop',
       'mission_goal_uncapped',
       'mission_pause',
@@ -522,7 +524,8 @@ test('an API key connection does not declare hard_floor, on either host, and kee
     assert.ok(declared.includes('plan_card'))
     assert.deepEqual(
       [...declared],
-      declaredCapabilities({ canInjectGoal, floorHook: true, authMode: 'pairing' }).filter((t) => t !== 'hard_floor' && t !== 'hard_floor_rules_2'),
+      // run_end is a pairing's too (its own test is below).
+      declaredCapabilities({ canInjectGoal, floorHook: true, authMode: 'pairing' }).filter((t) => t !== 'hard_floor' && t !== 'hard_floor_rules_2' && t !== 'run_end'),
     )
     // And the canon fetch at connect, which is what the backend counts for
     // a caller with no pairing, does not carry it either.
@@ -747,6 +750,7 @@ test('the stop pause token rides with mission_pause and nothing else, the gate t
       'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
+      'run_end',
       'mission_goal_loop',
       'mission_goal_uncapped',
       'mission_pause',
@@ -856,6 +860,22 @@ test('hard_floor_rules_2 rides with hard_floor, and only with it', () => {
   }
 })
 
+/**
+ * run_end (the end_run tool): the server offers a quiet end only to a daemon
+ * whose pairing declared it. The tool needs no hook of the floor's, so the
+ * floor hook does not decide it, and an API key install has no pairing the
+ * server could read it from.
+ */
+test('run_end is declared once on every pairing, floor hook or not, and never on an API key', () => {
+  for (const canInjectGoal of SHAPES) {
+    for (const floorHook of [true, false]) {
+      const paired = declaredCapabilities({ canInjectGoal, floorHook, authMode: 'pairing' })
+      assert.equal(paired.filter((token) => token === 'run_end').length, 1, `pairing ${floorHook}`)
+      assert.equal(declaredCapabilities({ canInjectGoal, floorHook, authMode: 'apikey' }).includes('run_end'), false, `apikey ${floorHook}`)
+    }
+  }
+})
+
 // -- Threads phase 1: message_threads, thread_sessions, asides ----------------
 
 /**
@@ -898,7 +918,7 @@ test('no thread token on Windows in phase 1, nor where threads cannot run', () =
 test('the fullest declaration, every token in its place, is exactly this list', () => {
   assert.deepEqual(
     [...declaredCapabilities({ canInjectGoal: true, floorHook: true, personLanes: true, modelEffortPicker: true, threads: true, authMode: 'pairing', platform: 'darwin' })],
-    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'mission_goal_loop', 'mission_goal_uncapped', 'mission_pause', 'stop_pauses_mission', 'person_lanes', 'lane_memory_rpc', 'model_effort_picker', 'message_threads', 'thread_sessions', 'asides', 'group_threads'],
+    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'run_end', 'mission_goal_loop', 'mission_goal_uncapped', 'mission_pause', 'stop_pauses_mission', 'person_lanes', 'lane_memory_rpc', 'model_effort_picker', 'message_threads', 'thread_sessions', 'asides', 'group_threads'],
   )
 })
 

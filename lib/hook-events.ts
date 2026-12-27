@@ -370,6 +370,7 @@ export const OWN_MCP_TOOLS = [
   'schedule',
   'list_schedules',
   'cancel_schedule',
+  'end_run',
   'loops_due',
   'loop_set',
   'loop_close',

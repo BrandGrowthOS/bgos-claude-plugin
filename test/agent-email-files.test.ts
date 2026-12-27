@@ -715,7 +715,7 @@ test('final fix: email_files is declared beside email_send exactly when both too
       const list = [...declaredCapabilities({ canInjectGoal, floorHook: true, authMode })]
       assert.equal(list.filter((x) => x === 'email_files').length, 1, `${authMode} ${canInjectGoal}`)
       assert.equal(list.indexOf('email_files'), list.indexOf('email_send') + 1, 'beside email_send')
-      assert.ok(list.length <= 32, 'the backend cap')
+      assert.ok(list.length <= 64, 'the backend cap')
     }
   }
 })

@@ -325,6 +325,7 @@ import {
   buildScheduleCreateBody,
   buildScheduleListPath,
   buildScheduleCancelPath,
+  buildRunEndRequest,
 } from './lib/schedule.js'
 import { httpFailure, newScheduleRequestId, sendScheduleCreate } from './lib/schedule-send.js'
 import {
@@ -6575,6 +6576,14 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               required: ['board_id'],
             },
           },
+          run_display: {
+            type: 'string',
+            enum: ['inbox', 'timeline', 'cards'],
+            description:
+              'What each run shows your owner in your one to one chat: ' +
+              '"inbox" shows nothing, "timeline" one line a day, "cards" a ' +
+              'card every run. Omit to follow the owner\'s Settings.',
+          },
         },
         required: ['kind', 'topic', 'when'],
       },
@@ -6618,6 +6627,45 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
         },
         required: ['schedule_id'],
+      },
+    },
+    {
+      name: 'end_run',
+      description:
+        'End one run of your own schedule without a message. Use it ONLY ' +
+        'in a scheduled wake whose meta.event_payload carries quietEnd, ' +
+        'with the task id and fire id that sentence gives. outcome ' +
+        '"no_change": nothing changed since the last run. After no_change, ' +
+        'send no reply. outcome "could_not_check": the check could not be ' +
+        'done; your owner is shown the reason you pick, and details go in a ' +
+        'normal reply. If the call is refused, the run is still open: reply ' +
+        'as usual.',
+      inputSchema: {
+        type: 'object' as const,
+        properties: {
+          task_id: {
+            type: ['string', 'number'],
+            description: 'The task id from the wake (scheduledTaskId).',
+          },
+          fire_id: {
+            type: 'string',
+            description: 'The fire id from the wake (fireId), copied exactly.',
+          },
+          outcome: {
+            type: 'string',
+            enum: ['no_change', 'could_not_check'],
+            description: 'How the run ended.',
+          },
+          reason: {
+            type: 'string',
+            description:
+              'Only with could_not_check, one of: site_unreachable, ' +
+              'needs_sign_in, ran_out_of_time, missing_access, ' +
+              'something_else. No free text: anything else is sent as ' +
+              'something_else.',
+          },
+        },
+        required: ['task_id', 'fire_id', 'outcome'],
       },
     },
     {
@@ -7484,7 +7532,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
   const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
   const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read'].includes(req.params.name)) {
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'end_run', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -9321,6 +9369,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         when: rawArgs.when,
         chatId: resolvedChatId,
         boards: rawArgs.boards,
+        runDisplay: rawArgs.run_display,
         // ONE name for this tool call: a second ask by the add-on (lib/schedule-send.ts) reuses it, so the
         // server answers it with the first result. The agent calling the tool again is a new call, a new id.
         clientRequestId: newScheduleRequestId(),
@@ -9424,6 +9473,35 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         const errMsg = err instanceof Error ? err.message : String(err)
         return {
           content: [{ type: 'text', text: `Failed to cancel the schedule: ${errMsg}` }],
+          isError: true,
+        }
+      }
+    }
+
+    case 'end_run': {
+      const built = buildRunEndRequest({
+        taskId: rawArgs.task_id,
+        fireId: rawArgs.fire_id,
+        outcome: rawArgs.outcome,
+        reason: rawArgs.reason,
+      })
+      if (!built.ok) {
+        return {
+          content: [{ type: 'text', text: `Error: ${built.error}` }],
+          isError: true,
+        }
+      }
+
+      try {
+        const result = await bgosPeerPost(built.path, { ...built.body }, privateCall!.headers)
+        log(`end_run: ${built.body.outcome} ${built.path}`)
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        return {
+          content: [{ type: 'text', text: `The run was not ended: ${errMsg}. It is still open, so reply as usual.` }],
           isError: true,
         }
       }

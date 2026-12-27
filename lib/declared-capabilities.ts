@@ -401,6 +401,14 @@ export const DECLARED_CAPABILITIES_BASE: readonly string[] = Object.freeze([
  */
 export const DECLARED_CAPABILITIES_PAIRING: readonly string[] = Object.freeze([HARD_FLOOR_TOKEN, HARD_FLOOR_RULES_2_TOKEN])
 
+/**
+ * run_end: this agent can end one run of a schedule with the end_run tool, so
+ * the server may offer it a quiet end. On every pairing, whatever the floor
+ * hook; never on an API key, which has no pairing for the server to read it
+ * from. The server's twin is RUN_END_TOKEN in routine-run-end-gate.ts.
+ */
+export const RUN_END_TOKEN = 'run_end'
+
 /** The owner's model and effort picker (BGOS #3060), declared only while it can act. */
 export const MODEL_EFFORT_PICKER_TOKEN = 'model_effort_picker'
 
@@ -504,6 +512,7 @@ export function declaredCapabilities(input: {
     ...(shipsEmailFilesTools() ? [EMAIL_FILES] : []),
     ...(shipsEmailKeepUnreadTool() ? [EMAIL_KEEP_UNREAD] : []),
     ...(input.authMode === 'pairing' && input.floorHook === true ? DECLARED_CAPABILITIES_PAIRING : []),
+    ...(input.authMode === 'pairing' ? [RUN_END_TOKEN] : []),
     ...(input.canInjectGoal === true ? DECLARED_CAPABILITIES_INJECTOR : []),
     ...(input.authMode === 'pairing' && input.personLanes === true ? [PERSON_LANES_TOKEN, LANE_MEMORY_RPC_TOKEN] : []),
     ...(input.authMode === 'pairing' && input.modelEffortPicker === true && (input.platform ?? process.platform) !== 'win32'

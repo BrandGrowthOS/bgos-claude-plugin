@@ -19,6 +19,8 @@
  *   DELETE scheduled-tasks/agent/:id      SOFT cancel (200 with the task view,
  *                                         idempotent; 400 on a done one-shot;
  *                                         404 anti-enumeration)
+ *   POST   scheduled-tasks/agent/:id/run-end   end one run (`end_run`):
+ *                                         { fireId, outcome, reasonCode? }
  *
  * Create body:
  *   {
@@ -95,6 +97,10 @@ const TZ_MAX = 64
 export const SCHEDULE_LIST_STATUSES = ['active', 'done', 'cancelled', 'all'] as const
 export type ScheduleListStatus = (typeof SCHEDULE_LIST_STATUSES)[number]
 
+/** What each run shows the owner in the one to one chat (the server's ROUTINE_RUN_DISPLAYS). */
+export const SCHEDULE_RUN_DISPLAYS = ['inbox', 'timeline', 'cards'] as const
+export type ScheduleRunDisplay = (typeof SCHEDULE_RUN_DISPLAYS)[number]
+
 export interface ScheduleRecurrence {
   freq: RecurrenceFreq
   atMinute: number
@@ -114,6 +120,8 @@ export interface ScheduleCreateBody {
   chatId?: number
   /** The boards each run of a wake may use (0.86.20): the server's grant. */
   boards?: Array<{ boardId: string; access: 'read' | 'write' }>
+  /** Absent = the routine follows the owner's Settings. */
+  runDisplay?: ScheduleRunDisplay
   clientRequestId?: string
 }
 
@@ -156,6 +164,8 @@ export interface ScheduleCreateInput {
   chatId?: number | null
   /** Optional, wakes only: [{ board_id, access }] the runs may use whoever posts meanwhile. */
   boards?: unknown
+  /** Optional: 'inbox', 'timeline' or 'cards'. Omitted or null = no key on the wire. */
+  runDisplay?: unknown
   /** This request's own name (16..100 of A-Z a-z 0-9 _ -), made by the caller, never derived from the body. Omitted = no id on the wire. */
   clientRequestId?: unknown
 }
@@ -466,6 +476,17 @@ export function buildScheduleCreateBody(input: ScheduleCreateInput): ScheduleBui
   if (!boards.ok) return boards
   if (boards.boards) body.boards = boards.boards
 
+  const { runDisplay } = input
+  if (runDisplay != null) {
+    if (!(SCHEDULE_RUN_DISPLAYS as readonly unknown[]).includes(runDisplay)) {
+      return {
+        ok: false,
+        error: `run_display must be one of: ${SCHEDULE_RUN_DISPLAYS.join(', ')} (or omitted to follow the owner's Settings).`,
+      }
+    }
+    body.runDisplay = runDisplay as ScheduleRunDisplay
+  }
+
   const { clientRequestId } = input
   if (clientRequestId != null) {
     if (typeof clientRequestId !== 'string' || !SCHEDULE_REQUEST_ID_PATTERN.test(clientRequestId)) {
@@ -526,4 +547,62 @@ export function buildScheduleCancelPath(id: unknown): SchedulePathResult {
   }
 
   return { ok: true, path: `scheduled-tasks/agent/${encodeURIComponent(idText)}` }
+}
+
+/** How a run may end (the server's RUN_END_OUTCOMES). */
+export const RUN_END_OUTCOMES = ['no_change', 'could_not_check'] as const
+export type RunEndOutcome = (typeof RUN_END_OUTCOMES)[number]
+
+/** Why a run could not check: a code, never the agent's words (the server's RUN_END_REASON_CODES). */
+export const RUN_END_REASON_CODES = [
+  'site_unreachable',
+  'needs_sign_in',
+  'ran_out_of_time',
+  'missing_access',
+  'something_else',
+] as const
+export type RunEndReasonCode = (typeof RUN_END_REASON_CODES)[number]
+
+export interface RunEndBody {
+  fireId: string
+  outcome: RunEndOutcome
+  reasonCode?: RunEndReasonCode
+}
+
+export type RunEndBuildResult =
+  | { ok: true; path: string; body: RunEndBody }
+  | { ok: false; error: string }
+
+/**
+ * Build POST scheduled-tasks/agent/:id/run-end for the `end_run` tool. The
+ * fire id must name the same task, so a run is never ended on another routine.
+ * A missing or unknown reason becomes something_else and is never an error: a
+ * refused end leaves the run open, and the owner gets a failure card for it.
+ * The server decides everything else (the latest fire, a run that must speak).
+ */
+export function buildRunEndRequest(input: {
+  taskId?: unknown
+  fireId?: unknown
+  outcome?: unknown
+  reason?: unknown
+}): RunEndBuildResult {
+  const taskId = typeof input.taskId === 'number' || typeof input.taskId === 'string' ? String(input.taskId).trim() : ''
+  if (!/^[1-9][0-9]*$/.test(taskId)) {
+    return { ok: false, error: 'task_id is required: the task id the wake names.' }
+  }
+  const fireId = typeof input.fireId === 'string' ? input.fireId.trim() : ''
+  const prefix = `scheduled-wake:${taskId}:`
+  if (!fireId.startsWith(prefix) || fireId.length === prefix.length) {
+    return { ok: false, error: `fire_id must be the fire id the wake of task ${taskId} carries, copied exactly.` }
+  }
+  const { outcome } = input
+  if (outcome === 'no_change') {
+    return { ok: true, path: `scheduled-tasks/agent/${taskId}/run-end`, body: { fireId, outcome } }
+  }
+  if (outcome === 'could_not_check') {
+    const known = (RUN_END_REASON_CODES as readonly unknown[]).includes(input.reason)
+    const reasonCode = known ? (input.reason as RunEndReasonCode) : 'something_else'
+    return { ok: true, path: `scheduled-tasks/agent/${taskId}/run-end`, body: { fireId, outcome, reasonCode } }
+  }
+  return { ok: false, error: `outcome must be one of: ${RUN_END_OUTCOMES.join(', ')}.` }
 }

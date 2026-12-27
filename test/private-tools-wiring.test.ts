@@ -18,7 +18,7 @@ function execute(body: string, bindings: Record<string, unknown>) {
 }
 
 test('actual tool admission refuses unresolved sender and passive daemon before private work', async () => {
-  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'boards_list']) {
+  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'end_run', 'boards_list']) {
     let called = 0
     const bindings = { req: { params: { name } }, lockHeld: true, privateTurns: {}, PRIVATE_MARKER_PATHS: [], PRIVATE_HOOK: { registered: true }, PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: 'user_owner',
       requirePrivateTurn: () => { called++; throw new Error('private action did not start') }, requireBoardsTurn, scheduleGrantRuns: createScheduleGrantRuns(), }

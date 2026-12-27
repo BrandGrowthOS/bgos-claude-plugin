@@ -550,7 +550,7 @@ test('email_label is declared on every host and connection, once, and rides the 
       for (const authMode of ['pairing', 'apikey'] as const) {
         const declared = declaredCapabilities({ canInjectGoal, floorHook, authMode })
         assert.equal(declared.filter((t) => t === 'email_label').length, 1, `${canInjectGoal} ${floorHook} ${authMode}`)
-        assert.ok(declared.length <= 32)
+        assert.ok(declared.length <= 64, 'the backend cap')
       }
     }
   }

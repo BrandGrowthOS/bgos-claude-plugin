@@ -108,6 +108,25 @@ test('topic: rejects (never silently truncates) over the cap; exactly the cap is
   assert.match(errOf(base({ topic: 'x'.repeat(SCHEDULE_TOPIC_MAX + 1) })), /topic/i)
 })
 
+// ── runDisplay (what a run shows the owner in the chat) ──────────────────────
+
+test('runDisplay: each value the server knows reaches the body', () => {
+  for (const runDisplay of ['inbox', 'timeline', 'cards']) {
+    assert.equal((okBody(base({ runDisplay })) as any).runDisplay, runDisplay)
+  }
+})
+
+test('runDisplay: another value is an error', () => {
+  for (const runDisplay of ['', 'none', 'INBOX', 1, {}]) {
+    assert.match(errOf(base({ runDisplay })), /run_display/)
+  }
+})
+
+test('runDisplay: omitted (or null), no key, so the routine follows the owner\'s Settings', () => {
+  assert.equal('runDisplay' in okBody(base()), false)
+  assert.equal('runDisplay' in okBody(base({ runDisplay: null })), false)
+})
+
 // ── instruction (optional detailed brief) ────────────────────────────────────
 
 test('instruction: optional; trimmed; omitted when absent, null, or empty', () => {
