@@ -901,6 +901,27 @@ test('the pass deadline bounds the verify: a deaf agent is not_fixed inside 75 s
   assert.equal(terminal.failedStep.kind, 'verify_agent')
   assert.ok(clock.now() - T0 <= 75_000, `the pass took ${clock.now() - T0} ms`)
   assert.equal(keepAliveRecord(fs).state, 'failed')
+  assert.equal(typeof keepAliveRecord(fs).lastRestartAt, 'string')
+  assert.equal('restartNotSentAt' in keepAliveRecord(fs), false, 'that restart went out: a new session was started, it only has not answered')
+})
+
+test('a check up whose restart could not be sent marks the failure on the keep-alive record, with the time it stamped before the act', async () => {
+  const fs = agentFs()
+  writeTranscript(fs, [assistantTurn(T0 - 50 * MIN)], T0 - 50 * MIN)
+  const writeFile = fs.writeFile
+  fs.writeFile = (path: string, text: string, opts?: any) => {
+    if (path === `${STATE_DIR}/restart-requested.json`) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    writeFile(path, text, opts)
+  }
+  const ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5912, 3000, `claude --resume ${SID}`)].join('\n')
+  const backend = fakeBackend(checkupJob())
+  const run = rig(fs, backend, fakeClock(), ps, { alive: [3000, 5912] })
+  await runWatcher(run.deps as any)
+  assert.match(terminalOf(backend).actions[0].detail, /restart failed \(restart marker write failed/)
+  const kept = keepAliveRecord(fs)
+  assert.equal(kept.state, 'failed')
+  assert.equal(typeof kept.lastRestartAt, 'string')
+  assert.equal(kept.restartNotSentAt, kept.lastRestartAt)
 })
 
 // -- C6 and C7: file level first, then the gated restart ------------------------------------------
@@ -1222,6 +1243,7 @@ test('finding 1: a wedged claude that does not end for the launcher is ended (SI
   const backend = fakeBackend(checkupJob())
   const clock = fakeClock()
   const live = liveSet(fs, clock, { launcherEndsClaude: false })
+  let keptAtTheKill: any = null
   // The relaunched session answers the probe once the old claude is gone.
   clock.onSleep((_ms, nowMs) => {
     if (!live.has(5912) && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
@@ -1232,7 +1254,9 @@ test('finding 1: a wedged claude that does not end for the launcher is ended (SI
     pidAlive: (pid: number) => live.has(pid),
     kill: (pid: number, signal: string) => {
       run.kills.push([pid, signal])
-      if (signal === 'SIGKILL') live.delete(pid)
+      if (signal !== 'SIGKILL') return
+      keptAtTheKill = keepAliveRecord(fs)
+      live.delete(pid)
     },
   })
   await runWatcher(run.deps as any)
@@ -1243,6 +1267,9 @@ test('finding 1: a wedged claude that does not end for the launcher is ended (SI
     [5912, 'SIGCONT'],
     [5912, 'SIGKILL'],
   ])
+  // The wait for the old claude takes half a minute: a Helper stopped in it leaves that restart on record as gone out.
+  assert.equal(typeof keptAtTheKill.lastRestartAt, 'string')
+  assert.equal('restartNotSentAt' in keptAtTheKill, false, 'the mark comes off as soon as the restart went out')
 })
 
 test('finding 1: a turn that is still making progress keeps the hold', async () => {

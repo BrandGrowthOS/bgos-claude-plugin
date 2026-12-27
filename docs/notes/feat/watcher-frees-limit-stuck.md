@@ -487,12 +487,12 @@ Five ways were left in which a restart that was put off went wrong. Each is clos
   daemon's word is all there is.
 - **An answer of this very look.** The Helper's reader does not hold a look up: while a new read runs it gives the
   last one that answered, which with a look a minute is the look before's. A switch back to the limited login, or a
-  sign out, 40 s before the restart was therefore not seen. Once everything else says restart, `loginAtThisLook`
+  sign out, 40 s before the restart was therefore not seen. Once everything else says restart, `loginNow`
   awaits the read begun at this look (`peekAccount`'s `fresh`, over the reader's `read` with `after`). A no, a
   failed read and no answer all end the look as `limited`, with nothing written off; the next look asks again. That
   read is a run of the Claude CLI and takes seconds, so what was asked before it (a start a moment ago, a session
-  at work, the note, the deadline) is asked again after it, before anything is written off. The account file of the
-  daemon's word is read at the look itself, so it needs no second read.
+  at work, the note, the deadline) is asked again after it, before anything is written off. (Since round 11 this
+  holds for every restart on the login proof, and for the daemon's word too: see the next section.)
 - **A refusal from before a restart that came back is retired.** `restartedSince` asks two things on disk: a
   restart written down after the refusal (the keep-alive record, whoever made it: the owner, an update, the
   Helper), and a connector that booted at or after that restart and answered since (the live marker; the old
@@ -500,11 +500,9 @@ Five ways were left in which a restart that was put off went wrong. Each is clos
   `restarted_since`): no key, no restart, nothing written off, no notice, one log line. A refusal the new session
   meets is later than the restart and is looked at like any other. A picker that is not safe to press also gets the
   three minutes of a start made a moment ago, which only the other paths had.
-  How far this reaches on a real agent is not proven. The connector moves its marker only on a tool call of the
-  session (`server.ts`, the tool call handler; `channel_ack` is one), a tool call is a turn in the transcript, and
-  a turn after the refusal already ends it there (`parseTranscriptTail`). So where the watcher reads the transcript
-  the new session writes, the old rule retires that refusal first, and this one is a guard for a marker that moved
-  with no such turn in the transcript the watcher reads. The state was built in a test rig, not seen on an agent.
+  A tool call of the session itself is a turn in its transcript, and a turn after the refusal already ends it there
+  (`parseTranscriptTail`), so on an agent with one session the old rule comes first. What the marker can say with no
+  such turn, and must not be believed on, is in the next section.
 - **A write off that is taken back.** The login proof is written off right before the restart it is for, after the
   note and the deadline were asked. Either can turn in between: the note comes up, or the write itself takes a
   check up under the time a restart needs. `restartOnNewLogin` then puts back the record from before the write
@@ -516,6 +514,63 @@ Five ways were left in which a restart that was put off went wrong. Each is clos
   owner reads the words of the wait. Only where nothing was handed over at the first step either: a restart that
   went out is a try that was used.
 
+### Every restart asks, and a marker is not always an answer (checker round 11, 27 Dec 2026)
+
+- **The daemon's name of the stop is a veto only while nothing rules it out.** The daemon's record can be from before
+  a sign in: it names B, while the refused request and the Helper's own note say the stop was on A. An Enter goes out
+  on the daemon's word where the Helper's status read is silent at that look. Later the owner signs in to B, which is
+  free, and the name kept with the Enter said "the same login" at every look: no restart until the reset. The request
+  Claude refused names its person (`refusedOnAnotherLogin`: the `api-request` line before the limit's own, a sha256 of
+  the session and the account id). Where it names somebody else than the login signed in now, the daemon's name is no
+  veto and the reader has its say. Where it is gone, carries no stamp or one of a kind not known here, or names this
+  very person (it cannot say which organization), the daemon's name stands. The same holds where the Helper never
+  knew the login of the stop. The other half of the same case: with A still signed in and every status read failing,
+  the account file differed from the daemon's B and the agent was restarted on A. The account file naming the
+  Helper's own login of the stop is now a no by itself (`accountFileNames`), with no read needed. And where such an
+  Enter does not close the screen, the same Enter does not go out again every hour until the reset (`standsOnIt`).
+- **The Helper's own note can be the wrong one.** The owner is on another login for only some seconds around the stop:
+  the reads before and after it both name the login in use, which is free, and that is written down for the stop. The
+  refused request and the daemon's record both name the other one. With both of them against it the note stands no
+  more (`stopOnAnotherPerson`) and the agent is freed on the login signed in. One of them is not enough: the daemon's
+  record may be from before a sign in, and the request's stamp is Claude Code's own and may be made another way one day.
+- **Every restart on the login proof asks at the moment it is made.** `loginNow` is asked before anything is written:
+  by the later look for a refusal, by a restart with the pointer off the safe choice, by a restart of a session that
+  has gone quiet, and by the restart right after an Enter, there with a read begun at that moment: the Enter's answer
+  is waited for up to two minutes, and a read begun since the Enter could be as old as that. It asks what the proof
+  rests on: the Helper's reader for its own reads; the account file, and the reader where it has a say, for the
+  daemon's word. No other login: no restart, no try, nothing written off, and the check up says which login it found,
+  in the owner's words (`noLogin`). What the caller asked before that read (a start a moment ago, a session at work,
+  the note, the time) is asked once more after it.
+- **A session that begins to move during that read is left alone.** The read takes seconds, and a restart made on a
+  screen that was up does not wait for a quiet session. `movingSince` compares the transcript's time and the daemon's
+  turn flag from right before the read with those right after it: somebody answered that screen by hand, or a message
+  was taken up. The restart is then due at a later look.
+- **A refusal after a turn is written down with the Enter** (`lastEnterRefusedAt`). A turn that got through between the
+  Enter and the same limit's refusal hid that refusal from every later look, so a restart that had to wait (the note,
+  the time, a login that was no other just then) was lost and the proof written off. One more message refused at that
+  same limit is the same stop still, until a turn after the refusal that was written down. Where the note of it cannot be
+  saved it goes as before: written off, and the owner is told.
+- **No answer yet is not a no.** With looks more than two minutes apart (many agents, a busy computer) the reader
+  never has an answer ready: each look starts a read, and by the next one that answer is too old. The look stopped at
+  "pending" before it reached the read it would have waited for. It goes on now, and waits. The first Enter had the
+  same hole: such looks never saw the change of login at all. There a look waits only where the reader's last answer
+  is too old to be given (`expired`); with a look a minute that never happens, so a sweep is not held up.
+- **A marker is an answer only when the session wrote it.** A connector that finds no marker but a cursor file writes
+  one by itself as it boots (`shouldBackfillLiveMarker`), with that moment as its first and its last time. Every later
+  write is a tool call and keeps the first time, so a marker whose two times are the same says nobody answered.
+- **A restart that failed brought no session.** The sweep and the check up write a restart's time down before the act,
+  and it stays when the command fails. With another claude of that agent answering later, the old session's refusal was
+  retired: no key, no restart, not even at the reset. Each restart time now has a mark beside it with the same time,
+  "not known to have gone out" (`restartNotSentAt` for `lastRestartAt`, `updateRestartNotSentAt` for
+  `lastUpdateRestartAt`). It is written with the time and taken off once the restart went out, so a restart that
+  failed, threw or was cut off with the Helper keeps it. A restart that went out and has not answered has none.
+- **No time later than now is proof.** A clock that ran ahead at the last restart and was set back held the agent down
+  until the clock had caught up, here and in the three minutes of a start (`startedJustNow`), where one such time also
+  hid a real restart of a moment ago.
+- **A first try that cannot be saved is not lost.** The login proof is written off right before the try. Where the try
+  then could not be saved nothing went out, and the proof stayed written off. It is put back, and the next look makes
+  the restart (`unsaved`).
+
 The note is asked before the deadline everywhere (`restartHeld` before `restartLate`): while Claude Code leaves HOAI
 out the Restart button is refused too, so a check up that is also out of time names the wait, not that button. A
 check up that finds the agent restarted a moment ago says that (`starting`), where it used to say the agent had been
@@ -523,18 +578,17 @@ at work.
 
 Not covered, each left as it was before this section:
 
-- A turn that got through between the Enter and the refusal. No later look would know that refusal
-  (`loginProofMissedLater` wants no real turn since the Enter), so there nothing is put off: the login proof is
-  written off, no restart is made, and the owner is told that only the reset counts. The owner's Restart would
-  bring the agent back once Claude Code's note is gone; the notice does not say so.
+- A turn that got through between the Enter and the refusal, where that refusal cannot be written down with the
+  Enter: no later look would know it, so the login proof is written off, no restart is made, and the owner is told
+  that only the reset counts. (Where it can be written down the restart is put off like any other: see round 11.)
 - An agent the Helper's own pass does not look after gets no later look, so its held restart is made only by the
   owner's Restart. The check up's words end on that button for this reason.
 - A note dated ahead of the clock. `lib/claude-preseed.mjs` reads such a time as now, so while the clock has not
   passed it every look says 15 more minutes. Reading it as written changes what `readConnectFailure` returns, which
   the launcher and the daemon also wait on and print, and which main's own test pins; it also needs owner words for
   a note with no end a date can hold. Left to the owner of that code.
-- The restart made at the look of the Enter itself, right after the same limit answered it, goes out on the proof
-  that Enter was pressed on, which is up to one look and the two minutes of the verify old.
+- The Enter itself goes out on the reader's last answer, which can be a look old. It is the safe choice on that
+  screen and starts nothing on another login; the restart after it asks again.
 - A session its owner started again by hand, with no Restart through the Helper, has no restart written down. Its
   old refusal is not retired, so the Helper restarts it once, when it is quiet.
 - After an Enter on the daemon's word where the Helper kept a login of its own, a status read that says "signed

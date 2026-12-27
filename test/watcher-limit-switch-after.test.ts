@@ -1004,27 +1004,39 @@ test('one person, two organizations, and the Enter went out on the daemon\'s wor
   }
 })
 
-test('the daemon\'s record is the stale one and the Helper\'s own note of the login is right: with the status read silent at the look of the Enter, the put off restart is still not made on the login at its limit', async () => {
-  // The session ran on B. Its owner signed in to A, which is at its limit, as the next request went out; the Helper had just
-  // started and wrote down A as the login in use. The daemon's last look before the stop was before that sign in: it names B.
+/**
+ * The session ran on somebody else's login (`earlier`). Its owner signed in to `limited`, which is at its limit, as the next
+ * request went out; the Helper had just started and wrote that login down as the one in use, on the word of the refused request.
+ * The daemon's record of the stop names `daemon`. Then one status read times out: the daemon's word is taken with nothing to
+ * weigh it against, as before, one Enter goes out, the same limit answers it, and Claude Code's note holds the restart.
+ * `reads`: the status reads as they were; from here on they still fail.
+ */
+async function heldOnTheDaemonsRecord(limited: Name, daemon: Name, earlier: Name = 'B') {
   const before = LIMIT_AT - 1500
-  const w = night({ platform: 'linux', logins: [[before, 'A']], calmFile: null, file: accountFile('A', before), request: requestLine(REQUEST_AT, 'A'), restart: true, onEnter: refusedAgain })
+  const w = night({ platform: 'linux', logins: [[before, limited]], calmFile: null, file: accountFile(limited, before), request: requestLine(REQUEST_AT, limited), restart: true, onEnter: refusedAgain })
   noReadBefore(w)
-  w.append(requestLine(LIMIT_AT - 2 * MIN + 30 * SEC, 'B'))
+  w.append(requestLine(LIMIT_AT - 2 * MIN + 30 * SEC, earlier))
   await w.look()
-  assert.deepEqual([w.record().limitAccount.token, w.record().limitLoginByRequest?.login, w.entered()], [tokenOf('A'), 'in_use', 0])
-  w.daemonSays('B')
+  assert.deepEqual([w.record().limitAccount.token, w.record().limitLoginByRequest?.login, w.entered()], [tokenOf(limited), 'in_use', 0])
+  w.daemonSays(daemon)
   assert.equal((await w.look(w.now() + 75 * SEC)).outcome, 'limited', 'the Helper reads the login it wrote down, and nothing says another organization: its own answer stands')
   assert.equal(w.entered(), 0)
   leftOut(w, w.now())
-  // The status read times out at one look: the daemon's word is taken with nothing to weigh it against, as before.
   const reads = w.ctx.readAccount
-  w.ctx.readAccount = Object.assign(() => ({ ok: false, why: 'failed' }), reads)
+  const failed = { ok: false, why: 'failed' }
+  w.ctx.readAccount = Object.assign(() => failed, reads, { fresh: async () => failed })
   const out = await w.look(w.now() + 75 * SEC)
-  w.ctx.readAccount = reads
   w.fs.touch(w.transcriptPath, w.now() - 3 * SEC)
   assert.equal(w.entered(), 1)
   assert.match(out.held, /leaves HOAI out/)
+  assert.deepEqual([w.record().lastEnterOwnRead, w.record().lastEnterAccount], [false, tokenOf(limited)], 'the Helper keeps its own login of the stop with that Enter, and the daemon\'s')
+  return { w, reads }
+}
+
+test('the daemon\'s record is the stale one and the Helper\'s own note of the login is right: with the status read silent at the look of the Enter, the put off restart is still not made on the login at its limit', async () => {
+  // The daemon's last look before the stop was before the sign in to A: it names B, the login from before.
+  const { w, reads } = await heldOnTheDaemonsRecord('A', 'B')
+  w.ctx.readAccount = reads
   // The read answers again and names A, the login the Helper wrote down: that note still counts, so nothing is restarted.
   const last = await looks(w, 60 * MIN)
   assert.equal(w.restarts.length, 0, 'A is at its limit: no restart on it')
@@ -1033,6 +1045,124 @@ test('the daemon\'s record is the stale one and the Helper\'s own note of the lo
   await looks(w, 5 * MIN)
   assert.equal(w.restarts.length, 1, 'another login: the restart is made')
   assert.equal(w.entered(), 1, 'one Enter in all')
+})
+
+test('round 12: the daemon\'s record named the login from before the sign in, and its owner then signs in to that very login, which is free: the refused request names another person, so the daemon\'s name is no veto and the restart is made', async () => {
+  for (const readsWork of [true, false]) {
+    const name = readsWork ? 'the status read answers again' : 'no status read answers'
+    const { w, reads } = await heldOnTheDaemonsRecord('A', 'B')
+    if (readsWork) w.ctx.readAccount = reads
+    w.signIn('B')
+    const last = await looks(w, 60 * MIN)
+    assert.equal(w.restarts.length, 1, `${name}: B is free, and the stop was on A`)
+    assert.equal(last.outcome, 'none', name)
+    assert.equal(w.entered(), 1, `${name}: one Enter in all`)
+  }
+})
+
+test('round 12: the limited login stays signed in and no status read answers: the account file names the login the Helper wrote down for the stop, so nothing is restarted, nothing is written off, and another login is restarted as soon as it is there', async () => {
+  const { w, reads } = await heldOnTheDaemonsRecord('A', 'B')
+  const last = await looks(w, 60 * MIN)
+  assert.equal(w.restarts.length, 0, 'A is at its limit and still signed in: no restart on it')
+  assert.deepEqual([last.outcome, w.record().loginProofOff, w.record().limitRestart, w.record().lastEnterNoRestart?.why], ['limited', undefined, undefined, 'the_same_login'], 'nothing written off, no try spent')
+  w.signIn('C')
+  await looks(w, 5 * MIN)
+  assert.equal(w.restarts.length, 1, 'another login, still with no status read: the restart is made')
+  w.ctx.readAccount = reads
+  assert.equal(w.entered(), 1, 'one Enter in all')
+})
+
+test('round 12: the Enter does not close the screen, the limited login stays signed in, no status read answers and the daemon\'s record is the stale one: one Enter for that stop, not one an hour, and the agent is restarted once another login is there', async () => {
+  const before = LIMIT_AT - 1500
+  const w: ReturnType<typeof night> = night({
+    platform: 'linux', logins: [[before, 'A']], calmFile: null, file: accountFile('A', before), request: requestLine(REQUEST_AT, 'A'), restart: true,
+    onEnter: () => {
+      w.show(PICKER)
+      return null
+    },
+  })
+  noReadBefore(w)
+  w.append(requestLine(LIMIT_AT - 2 * MIN + 30 * SEC, 'B'))
+  await w.look()
+  w.daemonSays('B')
+  await w.look(w.now() + 75 * SEC)
+  const failed = { ok: false, why: 'failed' }
+  w.ctx.readAccount = Object.assign(() => failed, w.ctx.readAccount, { fresh: async () => failed })
+  await looks(w, 6 * HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length, w.record().limitRestart], [1, 0, undefined], 'the account file names the login the Helper wrote down for the stop')
+  w.signIn('C')
+  await looks(w, 5 * MIN)
+  assert.equal(w.restarts.length, 1, 'another login: restarted')
+  assert.equal(w.entered(), 2, 'one Enter more, on that other login: the hour of the first one is over, and a key is asked before a restart')
+})
+
+test('round 12: the owner went to a login at its limit for a moment and back: the Helper read the free one before and after and wrote that down, but the refused request and the daemon both name the other one, so the agent is freed on the login signed in now', async () => {
+  // The free login is A. The stop was on C, for some seconds around the limit.
+  for (const reads of ['answer', 'fail']) {
+    for (const [named, enters] of [['C', 1], ['A', 0], [null, 0]] as Array<[Name | null, number]>) {
+      const name = `the reads ${reads}, the request ${named === null ? 'is gone' : `names ${named}`}`
+      const w: ReturnType<typeof night> = night({
+        platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT + 10 * SEC), request: named === null ? null : requestLine(REQUEST_AT, named), restart: true,
+        onEnter: () => {
+          w.show(PICKER)
+          return null
+        },
+      })
+      await w.look()
+      assert.equal(w.record().limitAccount.token, tokenOf('A'), 'written down from the reads around the stop')
+      w.daemonSays('C')
+      const failed = { ok: false, why: 'failed' }
+      if (reads === 'fail') w.ctx.readAccount = Object.assign(() => failed, w.ctx.readAccount, { fresh: async () => failed })
+      await looks(w, 40 * MIN)
+      // Both witnesses are needed: with the request gone, or naming the login in use, the Helper's own reads stand.
+      if (reads === 'fail' && named !== 'C') assert.equal(w.restarts.length, 0, name)
+      else assert.deepEqual([w.entered(), w.restarts.length], [enters, enters], name)
+    }
+  }
+})
+
+test('round 12: the Helper never knew the login of the stop, and the daemon\'s record names one from before a sign in: signed in again, that login is free, since the refused request names another person; with no such request the daemon\'s word stands', async () => {
+  for (const known of [true, false]) {
+    const w = night({ platform: 'linux', logins: [[LIMIT_AT - 1500, 'A']], calmFile: null, file: accountFile('A', LIMIT_AT - 1500), request: known ? requestLine(REQUEST_AT, 'A') : null, restart: true, onEnter: refusedAgain })
+    noReadBefore(w)
+    const failed = { ok: false, why: 'failed' }
+    w.ctx.readAccount = Object.assign(() => failed, w.ctx.readAccount, { fresh: async () => failed, after: () => null })
+    await w.look()
+    w.daemonSays('B')
+    w.signIn('C')
+    leftOut(w, w.now())
+    assert.match((await w.look(w.now() + 75 * SEC)).held, /leaves HOAI out/)
+    w.fs.touch(w.transcriptPath, w.now() - 3 * SEC)
+    assert.deepEqual([w.entered(), w.record().lastEnterAccount], [1, null])
+    w.signIn('B')
+    await looks(w, 40 * MIN)
+    assert.equal(w.restarts.length, known ? 1 : 0, known ? 'the stop was on A, so B is free' : 'nothing rules B out')
+  }
+})
+
+test('round 12: the daemon\'s name of the stop stays a veto where the refused request cannot rule it out: the request is gone from the transcript, it carries no account or one of a kind not known, or it names the person signed in now', async () => {
+  const without = (w: Awaited<ReturnType<typeof heldOnTheDaemonsRecord>>['w'], change: (line: string) => string | null) => {
+    const at = w.fs.stat(w.transcriptPath)!.mtimeMs
+    const lines = String(w.fs.readFile(w.transcriptPath)).split('\n').map((line) => (line.includes('"api-request"') ? change(line) : line)).filter((line) => line !== null)
+    w.fs.writeFile(w.transcriptPath, lines.join('\n'))
+    w.fs.touch(w.transcriptPath, at)
+  }
+  const cases: Array<[string, (line: string) => string | null]> = [
+    ['the request is gone from the transcript', () => null],
+    ['the request carries no account', (line) => JSON.stringify({ ...JSON.parse(line), account: undefined })],
+    ['the request carries a stamp of another kind', (line) => JSON.stringify({ ...JSON.parse(line), account: 'v2:not-a-hash' })],
+    // The Helper's own note of the stop is the wrong one here, and the daemon's is right: B is at its limit.
+    ['the request names the person signed in now', (line) => JSON.stringify({ ...JSON.parse(line), account: stampOf('B') })],
+  ]
+  for (const [name, change] of cases) {
+    const { w, reads } = await heldOnTheDaemonsRecord('A', 'B')
+    w.ctx.readAccount = reads
+    without(w, change)
+    w.signIn('B')
+    const last = await looks(w, 60 * MIN)
+    assert.equal(w.restarts.length, 0, `${name}: nothing says the stop was not on B, so the daemon's word stands`)
+    assert.deepEqual([last.outcome, w.record().loginProofOff, w.record().limitRestart, w.record().lastEnterNoRestart?.why], ['limited', undefined, undefined, 'the_same_login'], name)
+  }
 })
 
 test('the owner goes back to the limited login shortly before the put off restart can be made: the Helper asks with a read begun at that very look, not with the answer of the look before, and restarts nothing', async () => {
