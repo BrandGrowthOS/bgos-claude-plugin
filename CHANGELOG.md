@@ -2,7 +2,7 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.89
 
 An agent stopped on the Claude usage limit now comes back by itself once the Claude login on its computer changes, also when its limit screen cannot be answered. The Helper used to press one Enter on that screen, and where it could not read the choices it pressed nothing and asked you to restart the agent. It now restarts the agent on the new login itself. Several agents stopped at once are each taken in turn. Each limit gets one restart, and up to two more, at least half an hour apart, only if the agent did not come back. A restart that failed is tried again under the same rule, also when Claude refused the agent once more meanwhile, and you are asked to tap Restart once for that stop, not at every refusal. If the agent then worked again and is stopped once more, that is a new stop, and you are told of it too. One case is not tried again: where the Helper did press Enter, Claude answered with the same limit, and the restart after that failed, the Helper waits for the limit to reset. A login you change days later counts again at the next limit. A restart ends background jobs that agent was running.
 
@@ -15,6 +15,26 @@ An agent restarted during a usage limit also gets its card to carry on, which wa
 When you switch the Claude login after an agent hit its usage limit, the Helper now knows the limit was on the old login, also when it had not looked at the login in between. It answers the limit screen with the safe choice within a few minutes, where it used to wait for the reset, which can be days away. If it was the login you had just switched to that hit the limit, your next switch frees the agent too.
 
 When the Claude login on a computer changes, you now get one message about it, and no longer one from every agent. It names the agents that are back by then. Its agents agree among themselves which one writes to you. If that one cannot reach you, another does it about a minute later. The next login change gives you a new message, and so does each other computer. An agent you put on a saved Claude account in the app still tells you about itself.
+
+## 0.92.88
+
+On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
+
+## 0.92.87
+
+An agent's own browser now asks you before it presses "Place your order", "Confirm order", "Book now", "Complete booking", "Confirm booking" or a PayPal button on a site you only answered Always allow. It knew "Place order", but not these, so it pressed them without a question. HOAI's desktop browser already asked.
+
+A site you trust still pays with no question in this browser, as before. Words that buy nothing, such as "Order history", "Booking details", "Sort order" and "Reorder columns", still do not ask.
+
+## 0.92.86
+
+After a computer restarts, every HOAI agent on it comes back by itself, even when the plugin is slow to start the first time. Claude Code gave the plugin 30 seconds, which is often too short right after a restart, and then left it out of every agent on that computer for 15 minutes. An agent started again in that time could not hear you, and HOAI tried only once more.
+
+An agent HOAI starts now gives the plugin 2 minutes. When Claude Code has left the plugin out, HOAI undoes that before it starts an agent, and leaves everything else Claude Code remembers exactly as it was. A start that runs out of even those 2 minutes is started again 3 minutes after it began, so the agent hears you within about 5 minutes of the computer starting. An agent that still does not hear you at all is started again by itself: after 10, 20 and 40 minutes, then about once an hour, until it does. The first tries, three as a rule, do not wait for anyone, even if someone is typing in the agent's own window. After those, HOAI and its Helper wait until nothing new has been written there for 30 minutes, also after `/clear`, `/cd` or `/resume`. An agent that heard you and then went silent is started again by the Helper, up to three times. A restart made before the computer restarted no longer makes the Helper wait half an hour after it. While HOAI has the next try in hand, the Helper leaves it to HOAI, so the tries do not start over and the agent is not started more often. When plugin files are missing, which no restart brings back, HOAI says which ones after its third try. From then on the Helper adds no tries of its own, and HOAI starts the agent again once they are there.
+
+Restart and Fix do the same. When Claude Code still leaves the plugin out and HOAI cannot undo that, they say so in plain words and say how long to wait, and a restart asked for in that time waits until it can work. Restarts asked for by the app or an update stay at most 3 an hour. Restart also waits longer for an agent that is only slow.
+
+The Helper's log now says once which agents on the computer it does not bring back after a restart, because the server does not name them as kept running.
 
 ## 0.92.85
 

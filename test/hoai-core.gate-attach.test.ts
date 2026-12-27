@@ -14,7 +14,7 @@
  *      own session, under the restart budget (3 per rolling hour);
  *   b. attached then accepted (exit 0) changes nothing, nor does any other helper exit;
  *   c. an unattended launch whose channel has sent no heartbeat (channel-beacon.json, touched by a
- *      delivering daemon about every 5 s) 3 minutes after launch is relaunched ONCE; the next
+ *      delivering daemon about every 5 s) 4 minutes after launch is relaunched; the next
  *      launch without one is reported through launch-status and left running, never a loop.
  *
  * Every effect is a fake: claude, the gate helper, the files and the clock.
@@ -50,7 +50,7 @@ const BASE_ARGS = ['--dangerously-skip-permissions', '--dangerously-load-develop
 const PIN = '88888888-8888-4888-8888-888888888888'
 /** The helper's exit for "pressed Enter, but attached/accepted not both recorded". */
 const UNPROVEN = 6
-const THREE_MIN = 3 * 60_000
+const FOUR_MIN = 4 * 60_000
 const T0 = Date.UTC(2026, 9, 16, 7, 59, 0)
 
 class FakeClaude extends EventEmitter {
@@ -142,12 +142,12 @@ function harness({ env = SUPERVISED as Record<string, string>, keepAlive = true 
     pidAlive: () => false,
     generateId: () => PIN,
   } as never)
-  /** The armed, not yet fired 3 minute check (the latest launch's), or undefined. */
-  const heartbeatTimer = () => timers.filter((t) => t.ms === THREE_MIN && !t.cleared && !t.fired).at(-1)
+  /** The armed, not yet fired 4 minute check (the latest launch's), or undefined. */
+  const heartbeatTimer = () => timers.filter((t) => t.ms === FOUR_MIN && !t.cleared && !t.fired).at(-1)
   /** Moves the clock to that check's moment and runs it, as a real timer would. */
   const fireHeartbeatCheck = () => {
     const timer = heartbeatTimer()
-    assert.ok(timer, 'a 3 minute channel heartbeat check is armed for this launch')
+    assert.ok(timer, 'a 4 minute channel heartbeat check is armed for this launch')
     clock.now = timer.at + timer.ms
     timer.fired = true
     timer.fn()
@@ -269,10 +269,10 @@ test('attached then accepted (exit 0) changes nothing, and neither does any othe
   }
 })
 
-// -- c. no channel heartbeat 3 minutes after launch ----------------------------------------------
+// -- c. no channel heartbeat 4 minutes after launch ----------------------------------------------
 
-test('no channel heartbeat 3 minutes after launch: relaunched ONCE, then the next launch without one is reported and left running', async () => {
-  assert.equal(fixed.CHANNEL_HEARTBEAT_WAIT_MS, THREE_MIN)
+test('no channel heartbeat 4 minutes after launch: relaunched at once; the next launch without one is reported, and tried again 10 minutes on', async () => {
+  assert.equal(fixed.CHANNEL_HEARTBEAT_WAIT_MS, FOUR_MIN)
   const h = harness()
   await launched(h, 1)
   h.helpers[0]!.emit('exit', 0, null)
@@ -284,11 +284,21 @@ test('no channel heartbeat 3 minutes after launch: relaunched ONCE, then the nex
   h.helpers[1]!.emit('exit', 0, null)
   h.fireHeartbeatCheck()
   await settle()
-  assert.equal(h.claudes.length, 2, 'the second launch without a heartbeat is not relaunched')
+  const seenAt = h.clock.now
+  assert.equal(h.claudes.length, 2, 'the second launch without a heartbeat is not relaunched yet')
   assert.equal(h.claudes[1]!.killed, false)
   assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=no-channel-heartbeat /)
   assert.ok(h.prints.some((line) => line.includes('no-channel-heartbeat') && line.includes(BEACON_PATH)), h.prints.join('\n'))
-  assert.equal(h.heartbeatTimer(), undefined, 'and nothing is armed to try again')
+  assert.ok(h.prints.some((line) => line.includes(new Date(seenAt + 10 * 60_000).toISOString())), 'and says when it is tried again')
+  h.fireHeartbeatCheck()
+  h.fireHeartbeatCheck()
+  assert.equal(h.claudes.length, 2)
+  const last = h.timers.filter((t) => !t.cleared && !t.fired && t.ms === 2 * 60_000).at(-1)
+  assert.ok(last, 'the last look is on the minute it is due')
+  h.clock.now = last.at + last.ms
+  last.fn()
+  await launched(h, 3)
+  assert.equal(h.clock.now, seenAt + 10 * 60_000)
   await h.end()
 })
 
@@ -402,22 +412,29 @@ test('a stop request that comes before the check fires: nothing is relaunched or
   assert.ok(!h.prints.some((line) => line.includes('Relaunching')), h.prints.join('\n'))
 })
 
-test('a heartbeat relaunch past the restart budget is refused and reported, and claude is left as it is', async () => {
+test('a heartbeat relaunch past the restart budget waits until the hour frees: reported, claude left as it is, then relaunched', async () => {
   const h = harness()
   for (let n = 1; n <= MAX_RELAUNCHES_PER_WINDOW; n += 1) {
     await launched(h, n)
     h.helpers[n - 1]!.emit('exit', UNPROVEN, null)
   }
-  await launched(h, MAX_RELAUNCHES_PER_WINDOW + 1)
+  const last = MAX_RELAUNCHES_PER_WINDOW + 1
+  await launched(h, last)
   h.fireHeartbeatCheck()
   await settle()
-  assert.equal(h.claudes.length, MAX_RELAUNCHES_PER_WINDOW + 1)
+  assert.equal(h.claudes.length, last)
   assert.equal(h.claudes.at(-1)!.killed, false)
-  assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=health-relaunch-refused reason=no-channel-heartbeat/)
+  assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=no-channel-heartbeat /)
+  while (h.clock.now < T0 + 60 * 60_000 && h.claudes.length === last) {
+    h.fireHeartbeatCheck()
+    await settle()
+  }
+  assert.equal(h.clock.now, T0 + 60 * 60_000)
+  await launched(h, last + 1)
   await h.end()
 })
 
-test('posix, supervised under expect: no heartbeat at 3 minutes relaunches the expect session once, on the agents own session', async () => {
+test('posix, supervised under expect: no heartbeat at 4 minutes relaunches the expect session once, on the agents own session', async () => {
   const files = new Map<string, string>()
   const spawns: FakeClaude[] = []
   const timers: FakeTimer[] = []
@@ -464,7 +481,7 @@ test('posix, supervised under expect: no heartbeat at 3 minutes relaunches the e
     generateId: () => PIN,
   } as never)
   await waitUntil(() => spawns.length === 1, 'the expect session')
-  const timer = timers.find((t) => t.ms === THREE_MIN && !t.cleared)
+  const timer = timers.find((t) => t.ms === FOUR_MIN && !t.cleared)
   assert.ok(timer, 'the check is armed on posix too')
   clock.now = timer.at + timer.ms
   timer.fn()

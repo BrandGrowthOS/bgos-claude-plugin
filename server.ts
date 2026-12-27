@@ -22326,6 +22326,7 @@ async function main(): Promise<void> {
         platform: process.platform,
         assistantId: String(ASSISTANT_ID),
         stateDir: takeoverDir,
+        configDir: CLAUDE_CONFIG_DIR,
         bootAtMs: DAEMON_START_MS,
         now: Date.now,
         ownPid: process.pid,

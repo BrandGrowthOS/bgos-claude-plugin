@@ -424,7 +424,7 @@ exit (back to 5 s once a session has stayed up), and records
 launch-status. Ending the task (TERM or HUP) stops it without a relaunch. It
 works the same on macOS and Linux, for an agent you keep running by hand.
 
-**A start that is not proven healthy is relaunched once.** On Windows every
+**A start that is not proven healthy is relaunched.** On Windows every
 launch shows the dev-channels gate, and a hidden helper
 (`bin/win32-accept-dev-channels.ps1`) presses its Enter once the gate is on
 screen, logging `start`, `attached` and `accepted` to
@@ -439,20 +439,64 @@ logs `old chat answered:`; any other wording is left for a person. The
 helper appends to that log sharing read, write and delete, so a reader (an
 indexer, a scanner, a tail) never costs it a line. On every platform an
 unattended hoai also checks the channel's heartbeat (the daemon's
-`channel-beacon.json` in `~/.bgos-plugin-state/<id>/`) 3 minutes after each
-launch: a launch without one is relaunched ONCE, and the next launch without
-one is recorded as `no-channel-heartbeat` in launch-status and left running for
-a person to look at. Except when the Claude login the agents of this computer
+`channel-beacon.json` in `~/.bgos-plugin-state/<id>/`) 4 minutes after each
+launch: a launch without one is relaunched, and the next ones in a row 10, 20
+and 40 minutes after their check and then about once an hour, until a channel
+comes up; between them launch-status says `no-channel-heartbeat` with the time
+of the `next` try. A claude whose channel has spoken since its launch is never
+relaunched for this. Except when the Claude login the agents of this computer
 share has failed (the CLI's own `authentication_failed` record, the newest
 login record in the last 10 minutes of any agent's transcripts in the store the
 CLI signs in through): no relaunch fixes that, so hoai records
 `claude-login-expired`, prints an ALERT saying to run `/login`, and looks again
-every 3 minutes; once the login is back after the failure (a sign-in, or some
-agent's answer), a launch still without a heartbeat gets its one relaunch. Each relaunch records `health-relaunch` with its reason
+every 4 minutes; once the login is back after the failure (a sign-in, or some
+agent's answer), a launch still without a heartbeat is relaunched. Each relaunch records `health-relaunch` with its reason
 (`gate-accept-unproven` or `no-channel-heartbeat`) and counts against a budget
 of its own, 3 health relaunches per hour, apart from the restart markers' 3;
-past that it records `health-relaunch-refused`. A person's own `hoai` at a
-terminal is never relaunched this way.
+past that an unproven gate records `health-relaunch-refused`, and a missing
+heartbeat waits until the hour frees. A person's own `hoai` at a terminal is
+never relaunched this way.
+
+**A slow plugin start right after a boot does not keep agents deaf.** Every
+launch hoai makes gives the plugin 2 minutes to connect (`MCP_TIMEOUT`; your own
+value wins) instead of Claude Code's 30 seconds. When a connect does fail,
+Claude Code notes it in `mcp-needs-auth-cache.json` in its config folder, and
+for 15 minutes no session on the computer starts that plugin. Before every
+launch hoai takes the `plugin:hoai:bgos` entry, and only that one, out of that
+file, every other entry byte for byte; the watcher does the same before it restarts an agent, for Restart and Fix
+too. A start whose own connect ran out of time is relaunched 3 minutes after
+it began, once its own connect must be over, not at the 4 minutes. hoai's relaunch of a claude that started
+while the entry stood counts against no limit (up to 3 in a row). The watcher
+counts every restart it makes, but does not wait out its half hour for a
+restart made before the computer started, or for a claude that never got to try
+the plugin; after its three it tries once an hour, or not at all where nothing says
+which chat the agent is in (Claude Code names none for its claude, and no live hoai
+runs it): nobody can tell there whether somebody types. When the entry cannot be
+taken out nothing is restarted into it: it is waited out, a restart asked for
+meanwhile waits too (on Windows the daemon's own takeover of an unanswered
+restart waits with it), and Restart and Fix say so. The first tries come even
+while somebody is typing in the session (its tmux session, or a terminal it runs
+in): hoai's first three counted relaunches, and the watcher's first three restarts,
+its sweep's and those of a check up nobody pressed counted together. After those
+neither ends by itself a session for being deaf that was written to during the last
+30 minutes: they wait until it has been quiet that long (the watcher 10 minutes,
+where the agent's daemon still reports its turns). A Fix the owner presses is not
+held by the watcher's three and does not use them up. Both follow the session through `/clear`, `/cd` and `/resume`,
+in whatever folder its chat goes on, by Claude Code's own `sessions/<pid>.json`. Where a Claude Code writes none, the
+agent folder's transcripts count. Where hoai cannot tell which claude is its own (an npm install on Windows whose
+claude it did not find), it goes by the first one to start in the agent's folder. In both cases hoai also reads the
+pinned chat wherever `/cd` took it. hoai also stops while plugin files the channel needs are
+missing from the installed plugin (launch-status `held=plugin-files-missing`),
+until they are back, in the same folder or a newer version's; `next` is then its
+next look, and the watcher adds no restarts of its own (`plugin_files_missing`).
+While a live hoai has its `next` in launch-status, the watcher leaves the agent to
+it (`launcher_retry_due`), up to 10 minutes past that time: its restart would
+replace the launcher, whose tries would start over. A check up nobody pressed
+goes by the same two rules; the owner's Restart and Fix do not wait for them.
+With an `MCP_TIMEOUT` of your own over 3 minutes hoai names its first look there
+too, so a plugin still connecting is left to it. The watcher log says once which
+agents here it does not bring back after a restart because the server does not
+name them as kept running.
 
 On Windows every relaunch and stop ends the claude under an npm `claude.cmd`
 shim as well as the shim's `cmd.exe` (the shim's own children, never deeper:
