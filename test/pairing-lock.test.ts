@@ -357,6 +357,12 @@ test('refresh on an absent lock re-creates it as ours (self-heal after an errant
   assert.equal(parseLockRecord(io.files.get(LOCK) ?? null)?.pid, 100)
 })
 
+test('refreshPairingLockDetailed says when it had to write our record anew: a rival may have held the lock in between', () => {
+  const io = makeIo({ alive: [100] })
+  assert.deepEqual(refreshPairingLockDetailed({ lockPath: LOCK, selfPid: 100, now: 6_000, io }), { held: true, recreated: true })
+  assert.deepEqual(refreshPairingLockDetailed({ lockPath: LOCK, selfPid: 100, now: 7_000, io }), { held: true }, 'our own record is an ordinary refresh')
+})
+
 test('refreshPairingLockDetailed reports WHO holds the lock when we have been reclaimed', () => {
   const io = makeIo({
     files: { [LOCK]: serializeLockRecord({ pid: 51164, heartbeatAt: 1_000, bootedAt: 1 }) },
