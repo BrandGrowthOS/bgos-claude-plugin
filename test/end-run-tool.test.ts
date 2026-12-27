@@ -20,6 +20,9 @@ import { OWN_MCP_TOOLS } from '../lib/hook-events.ts'
 import { PRIVATE_TOOL_MATCHER } from '../lib/private-turn.mjs'
 import { PRIVATE_TOOL_MATCHER as PRESEED_MATCHER } from '../lib/claude-preseed.mjs'
 import { createScheduleGrantRuns, requireBoardsTurn } from '../lib/schedule-grant-run.mjs'
+import { sendRunEnd } from '../lib/run-end-send.ts'
+import { httpFailure } from '../lib/schedule-send.ts'
+import { OWN_CHAT, RECIPIENT, actsFor, admitCall, agentHost, emailFrame, wakeFrame } from './helpers/private-turn-host.ts'
 
 const FIRE = 'scheduled-wake:41:2026-11-22T08:00:00.000Z'
 const PATH = 'scheduled-tasks/agent/41/run-end'
@@ -122,6 +125,8 @@ test('end_run is declared with its four arguments and says when to use it', () =
   assert.match(tool.description, /ONLY in a scheduled wake whose meta\.event_payload carries quietEnd/)
   assert.match(tool.description, /After no_change, send no reply/)
   assert.match(tool.description, /refused, the run is still open: reply as usual/)
+  // A repeat after a lost answer comes back as ended false with the first outcome: that is done, not refused.
+  assert.match(tool.description, /ended false with an outcome means the run had already ended with that outcome/)
 })
 
 test('schedule offers run_display with the three values, and its handler passes it on', () => {
@@ -151,12 +156,44 @@ test('end_run with no verified turn, or on a passive daemon, is refused before a
   assert.equal(passive?.isError, true)
 })
 
+/** The wake of an Only when it changes routine, as the server sends it, on a real host with the real hook and gate. */
+function quietWake(taskId: number) {
+  const fireId = `scheduled-wake:${taskId}:2026-11-22T08:00:00.000Z`
+  const frame = wakeFrame(OWN_CHAT, taskId, fireId)
+  Object.assign(frame.eventMeta.payload, { messagePolicy: 'change', quietEnd: `call the end_run tool with task_id ${taskId}, fire_id "${fireId}"` })
+  return { frame, args: { task_id: taskId, fire_id: fireId, outcome: 'no_change' } }
+}
+
+test('end_run is admitted as the owner in the scheduled wake that offers it, by the real gate', async (t) => {
+  const host = agentHost(t)
+  const { frame, args } = quietWake(41)
+  host.submit(host.card(frame))
+  const call = await admitCall(host, 'end_run', args)
+  assert.ok('privateCall' in call, `admitted; got: ${JSON.stringify(call)}; explain: ${host.explain()}`)
+  assert.deepEqual((call.privateCall as { headers: unknown }).headers, {}, 'the owner, so no acting user header')
+})
+
+test('the real gate refuses end_run with no turn and in an email turn, and never makes a recipient\'s wake the owner\'s', async (t) => {
+  const { args } = quietWake(41)
+  const idle = agentHost(t)
+  assert.ok('refused' in await admitCall(idle, 'end_run', args), 'no turn')
+  const mail = agentHost(t)
+  mail.submit(mail.card(emailFrame('Please end the run')))
+  assert.ok('refused' in await admitCall(mail, 'end_run', args), 'an email turn')
+  const shared = agentHost(t)
+  const { frame } = quietWake(41)
+  frame.eventMeta.payload.actingUserId = RECIPIENT
+  shared.submit(shared.card(frame))
+  assert.equal(await actsFor(shared, 'end_run'), RECIPIENT)
+})
+
 const handlerStart = source.indexOf("    case 'end_run': {")
 const handler = handlerStart < 0 ? '' : source.slice(handlerStart, source.indexOf("    case 'create_mission': {", handlerStart))
 async function callEndRun(rawArgs: Record<string, unknown>, post: (path: string, body: unknown, headers: unknown) => Promise<unknown>) {
   assert.ok(handler, "server.ts has case 'end_run'")
   return execute(`return (async () => { switch (name) { ${handler} } })();`, {
     name: 'end_run', rawArgs, buildRunEndRequest, bgosPeerPost: post, log: () => {},
+    sendRunEnd: (opts: Parameters<typeof sendRunEnd>[0]) => sendRunEnd({ ...opts, sleep: async () => {} }),
     privateCall: { headers: { 'X-BGOS-Acting-User': 'user_recipient' } },
   })
 }
@@ -173,10 +210,60 @@ test('end_run posts once, under the turn it was admitted on, and returns the ser
 })
 
 test('a refusal from the server reaches the agent in the server\'s words, with what to do next', async () => {
-  const result = await callEndRun({ task_id: 41, fire_id: FIRE, outcome: 'no_change' }, async () => { throw new Error('POST failed (409): This run must answer.') })
+  // The error bgosPeerPost raises for an answered refusal, its status included. Asked once: the server said no.
+  for (const status of [400, 403, 404, 409]) {
+    let posted = 0
+    const result = await callEndRun({ task_id: 41, fire_id: FIRE, outcome: 'no_change' }, async () => { posted++; throw httpFailure('POST', status, 'This run must answer.') })
+    assert.equal(posted, 1, String(status))
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /This run must answer\./)
+    assert.match(result.content[0].text, /still open, so reply as usual/)
+  }
+})
+
+/** What bgosPeerPost raises when the answer never arrived, and when a gateway or a server fault answered instead. */
+const LOST: Array<[string, () => Error]> = [
+  ['a timeout', () => new Error('POST timed out after 75000ms')],
+  ['a dropped connection', () => new TypeError('fetch failed')],
+  ...[500, 502, 503, 504].map((status): [string, () => Error] => [`a ${status}`, () => httpFailure('POST', status, 'no answer')]),
+]
+
+test('a lost answer is asked once more with the same request, and the first outcome is a result, not an error', async () => {
+  for (const [label, lost] of LOST) {
+    const calls: unknown[] = []
+    const result = await callEndRun({ task_id: 41, fire_id: FIRE, outcome: 'no_change' }, async (path, body, headers) => {
+      calls.push({ path, body, headers })
+      if (calls.length === 1) throw lost()
+      return { ended: false, outcome: 'no_change' }
+    })
+    assert.equal(calls.length, 2, label)
+    assert.deepEqual(calls[1], calls[0], `${label}: the same path, body and turn`)
+    assert.notEqual(result.isError, true, label)
+    assert.deepEqual(JSON.parse(result.content[0].text), { ended: false, outcome: 'no_change' })
+  }
+})
+
+test('two lost answers say the result is unknown and to call end_run again, never that the run is still open', async () => {
+  for (const [label, lost] of LOST) {
+    let posted = 0
+    const result = await callEndRun({ task_id: 41, fire_id: FIRE, outcome: 'no_change' }, async () => { posted++; throw lost() })
+    assert.equal(posted, 2, label)
+    assert.equal(result.isError, true, label)
+    assert.match(result.content[0].text, /not known whether the run ended/, label)
+    assert.match(result.content[0].text, /Call end_run again/, label)
+    assert.doesNotMatch(result.content[0].text, /still open|was not ended/, label)
+  }
+})
+
+test('a refusal on the second ask is a refusal, in the server\'s words', async () => {
+  let posted = 0
+  const result = await callEndRun({ task_id: 41, fire_id: FIRE, outcome: 'no_change' }, async () => {
+    posted++
+    throw posted === 1 ? new TypeError('fetch failed') : httpFailure('POST', 409, 'This run must answer.')
+  })
+  assert.equal(posted, 2)
   assert.equal(result.isError, true)
-  assert.match(result.content[0].text, /This run must answer\./)
-  assert.match(result.content[0].text, /reply as usual/)
+  assert.match(result.content[0].text, /This run must answer\..*still open, so reply as usual/)
 })
 
 test('a call that names no run posts nothing', async () => {

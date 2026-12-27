@@ -328,6 +328,7 @@ import {
   buildRunEndRequest,
 } from './lib/schedule.js'
 import { httpFailure, newScheduleRequestId, sendScheduleCreate } from './lib/schedule-send.js'
+import { sendRunEnd } from './lib/run-end-send.js'
 import {
   buildMissionCreateBody,
   buildMissionTickBody,
@@ -6639,7 +6640,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         'send no reply. outcome "could_not_check": the check could not be ' +
         'done; your owner is shown the reason you pick, and details go in a ' +
         'normal reply. If the call is refused, the run is still open: reply ' +
-        'as usual.',
+        'as usual. An answer of ended false with an outcome means the run ' +
+        'had already ended with that outcome: it is not a refusal, so do ' +
+        'not end it again.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -9492,18 +9495,17 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
       }
 
-      try {
-        const result = await bgosPeerPost(built.path, { ...built.body }, privateCall!.headers)
-        log(`end_run: ${built.body.outcome} ${built.path}`)
-        return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err)
-        return {
-          content: [{ type: 'text', text: `The run was not ended: ${errMsg}. It is still open, so reply as usual.` }],
-          isError: true,
-        }
+      // A lost answer is asked once more with the same request, never told as "still open" (lib/run-end-send.ts).
+      const sent = await sendRunEnd({
+        post: () => bgosPeerPost(built.path, { ...built.body }, privateCall!.headers),
+        log,
+      })
+      if (!sent.ok) {
+        return { content: [{ type: 'text', text: sent.error }], isError: true }
+      }
+      log(`end_run: ${built.body.outcome} ${built.path}`)
+      return {
+        content: [{ type: 'text', text: JSON.stringify(sent.result, null, 2) }],
       }
     }
 
@@ -16668,7 +16670,7 @@ const stopPauseLane = new StopPauseLane({
  *  this daemon never pauses on a host whose owner was never offered Pause. */
 function stopGoalView(): StopGoalView {
   return {
-    pauseDeclared: declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }).includes('mission_pause'),
+    pauseDeclared: declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, privateHook: PRIVATE_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }).includes('mission_pause'),
     held: goalHeld,
     attachedMissionId: goalMissionId,
     pending: goalPendingArm,
@@ -23729,7 +23731,7 @@ async function main(): Promise<void> {
       // CLI's composer, and lib/compact-capability.ts can discover that up to
       // thirty minutes after boot. See lib/declared-capabilities.ts.
       capabilities: () => [
-        ...declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }),
+        ...declaredCapabilities({ canInjectGoal: compactTarget !== null, floorHook: FLOOR_HOOK.registered, privateHook: PRIVATE_HOOK.registered, personLanes: laneSupport().ok, modelEffortPicker: modelEffortDeclared(), threads: threadsDeclared(), authMode: AUTH.mode }),
       ],
       // One-click update telemetry (wire contract v1): the newest version this
       // daemon found at its own pinned source (origin/main for a clone, the

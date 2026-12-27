@@ -157,9 +157,13 @@ fetched from the backend at connect; if you are reading this, that fetch failed.
  * DTO refuses the WHOLE fetch on a malformed list, and a refused fetch costs
  * the agent the live canon, so a token outside the grammar is dropped here
  * rather than sent.
+ *
+ * The cap is the backend's 64, the same as the heartbeat's. It was 32 until
+ * 0.92.90: a full list is longer than that, and the cut fell on its end, where
+ * the thread tokens are, so an agent could start without its threads guide.
  */
 const CAPABILITY_TOKEN = /^[a-z][a-z0-9_]{0,63}$/;
-const MAX_DECLARED_ON_FETCH = 32;
+const MAX_DECLARED_ON_FETCH = 64;
 
 /**
  * The path of the canon fetch: channel, the running version, and this

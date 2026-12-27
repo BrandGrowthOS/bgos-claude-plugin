@@ -574,7 +574,6 @@ describe('declared capabilities on the heartbeat', () => {
       'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
-      'run_end',
       'mission_goal_loop',
       'mission_goal_uncapped',
       'mission_pause',
@@ -609,7 +608,6 @@ describe('declared capabilities on the heartbeat', () => {
       'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
-      'run_end',
     ])
   })
 

@@ -2,6 +2,14 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.90
+
+A routine set to message you only when something changes can now stay quiet. When nothing changed, your agent ends that run without a message, and the run is recorded as No change. When it could not check, it says so with a reason, such as a site it could not reach or a sign in it needs. This needs an agent that is paired with HOAI; one connected with an API key replies as before. If the server's answer is lost on the way, the plugin asks again, so you do not get a message for a run that had already ended.
+
+When your agent sets up a routine, it can also choose how the runs are shown: inbox, timeline or cards.
+
+An agent with everything switched on could start without the part of its guide about threads, because the plugin told the server only the first 32 of the things it can do. It now tells the server all of them.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
