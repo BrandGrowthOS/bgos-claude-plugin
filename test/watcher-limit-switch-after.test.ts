@@ -28,6 +28,7 @@ import assert from 'node:assert/strict'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { accountTokenFrom, createStatusReader, limitOnLoginNow, loginAfterLimit, noteAccountFile, peekAccount, refusedAroundSignIn } from '../lib/claude-account-id.mjs'
+import { CONNECT_FAILURE_FILE_NAME, CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { accountAtLimitFrom } from '../lib/limit-screen.mjs'
 import { loginTokenOf } from '../lib/limit-wake-record.mjs'
 import { LIMIT_WATCH_FILE_NAME, runLimitPass } from '../lib/watcher-limit.mjs'
@@ -79,11 +80,14 @@ const accountFile = (name: Name, profileFetchedAt: unknown) =>
 const PIECE = 8
 const accountPieces = new Set<string>()
 for (const name of ['A', 'A2', 'B', 'C'] as const) {
-  const hashes = [tokenOf(name), byIdOf(name), loginTokenOf(accountFile(name, 1))!].map((token) => token.split(':')[1]!)
+  // The last one is the watch record's own name of a login its daemon named (lib/watcher-limit.mjs stopLoginName).
+  const daemons = loginTokenOf(accountFile(name, 1))!
+  const hashes = [tokenOf(name), byIdOf(name), daemons, `stop:${createHash('sha256').update(`limit-watch:${daemons}`).digest('hex').slice(0, 32)}`].map((token) => token.split(':')[1]!)
   for (const secret of [UUID[name], emailOf(name), orgOf(name), stampOf(name), ...hashes]) for (let i = 0; i + PIECE <= secret.length; i++) accountPieces.add(secret.slice(i, i + PIECE))
 }
 /** The watch record may hold a one way token in three places, where it says whose limit it was: at the limit, at the stop a restart
- *  was made for, and at the stop an Enter was pressed for (kept until that episode ends). Nowhere else, and no other file. */
+ *  was made for, and at the stop an Enter was pressed for (kept until that episode ends). With an Enter pressed on the daemon's
+ *  word it holds a name of its own for the login the daemon named, never the daemon's. Nowhere else, and no other file. */
 function withoutItsTokens(text: string) {
   const record = JSON.parse(text)
   for (const agent of Object.values(record.agents ?? {}) as any[]) {
@@ -91,6 +95,8 @@ function withoutItsTokens(text: string) {
       if (typeof holder?.[key] === 'string') assert.match(holder[key], /^(seat|account):[0-9a-f]{32}$/)
       if (holder) delete holder[key]
     }
+    if (typeof agent.lastEnterLogin === 'string') assert.match(agent.lastEnterLogin, /^stop:[0-9a-f]{32}$/)
+    delete agent.lastEnterLogin
   }
   return JSON.stringify(record)
 }
@@ -940,6 +946,110 @@ test('the Helper started again around the limit and wrote down the second organi
   seen.daemonSays('A')
   assert.equal((await looks(seen, 20 * MIN)).outcome, 'limited')
   assert.equal(seen.entered(), 0, 'B is at its limit')
+})
+
+// -- a restart that was put off after the Enter (checker round 10) ------------------------------------------------
+
+/** Claude Code leaves HOAI out since `atMs` after a slow start, and nobody can take that note away: it stands its 15 minutes. */
+function leftOut(w: ReturnType<typeof night>, atMs: number) {
+  const note = `${w.ctx.home}/.claude/${CONNECT_FAILURE_FILE_NAME}`
+  w.fs.writeFile(note, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: atMs, id: 'f00d' } }))
+  const rename = w.fs.rename
+  w.fs.rename = (from: string, to: string) => {
+    if (to === note) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    rename(from, to)
+  }
+}
+
+test('one person, two organizations, and the Enter went out on the daemon\'s word: the restart that was put off is made while another login than the one the DAEMON saw at the stop is signed in, whatever the Helper wrote down', async () => {
+  // The Helper started again around the limit and wrote down A2, the free organization. The daemon saw A, which is at its limit.
+  const heldOnA2 = async (readFailsAtTheEnter: boolean) => {
+    const before = LIMIT_AT - 1500
+    const w = night({ platform: 'linux', logins: [[before, 'A2']], calmFile: null, file: accountFile('A2', before), request: requestLine(REQUEST_AT, 'A'), restart: true, onEnter: refusedAgain })
+    noReadBefore(w)
+    w.append(requestLine(LIMIT_AT - 2 * MIN + 30 * SEC, 'A'))
+    await w.look()
+    assert.deepEqual([w.record().limitAccount.token, w.entered()], [tokenOf('A2'), 0])
+    w.daemonSays('A')
+    leftOut(w, w.now())
+    // The Helper's status read may time out at the very look of the Enter: the daemon's word is then taken with nothing
+    // to weigh it against, and what the Helper wrote down on the word of the refused request must not weigh later either.
+    const reads = w.ctx.readAccount
+    if (readFailsAtTheEnter) w.ctx.readAccount = Object.assign(() => ({ ok: false, why: 'failed' }), reads)
+    const out = await w.look(w.now() + 75 * SEC)
+    w.ctx.readAccount = reads
+    // The fake disk stamps a file with the real clock: the refusal was written three seconds ago.
+    w.fs.touch(w.transcriptPath, w.now() - 3 * SEC)
+    assert.equal(w.entered(), 1, 'A is at its limit and A2 is not: one Enter, which the same limit answers')
+    assert.match(out.held, /leaves HOAI out/)
+    assert.equal(w.record().lastEnterOwnRead, false, 'on the daemon\'s word')
+    return w
+  }
+  const cases: Array<[string, Name | null, number]> = [['still on the free organization', null, 1], ['back on the organization at its limit', 'A', 0], ['a third login', 'C', 1]]
+  for (const readFailsAtTheEnter of [false, true]) for (const [then_, then, restarts] of cases) {
+    const name = `${then_}${readFailsAtTheEnter ? ', and the status read failed at the look of the Enter' : ''}`
+    const w = await heldOnA2(readFailsAtTheEnter)
+    if (then) w.signIn(then)
+    const last = await looks(w, 60 * MIN)
+    assert.equal(w.restarts.length, restarts, name)
+    assert.equal(w.entered(), 1, `${name}: one Enter in all`)
+    if (restarts === 0) {
+      assert.equal(last.outcome, 'limited', name)
+      assert.equal(w.record().loginProofOff, undefined, `${name}: nothing is written off`)
+      // The free organization again: the restart is made.
+      w.signIn('A2')
+      await looks(w, 5 * MIN)
+      assert.equal(w.restarts.length, 1, `${name}, then the free organization again`)
+    }
+  }
+})
+
+test('the daemon\'s record is the stale one and the Helper\'s own note of the login is right: with the status read silent at the look of the Enter, the put off restart is still not made on the login at its limit', async () => {
+  // The session ran on B. Its owner signed in to A, which is at its limit, as the next request went out; the Helper had just
+  // started and wrote down A as the login in use. The daemon's last look before the stop was before that sign in: it names B.
+  const before = LIMIT_AT - 1500
+  const w = night({ platform: 'linux', logins: [[before, 'A']], calmFile: null, file: accountFile('A', before), request: requestLine(REQUEST_AT, 'A'), restart: true, onEnter: refusedAgain })
+  noReadBefore(w)
+  w.append(requestLine(LIMIT_AT - 2 * MIN + 30 * SEC, 'B'))
+  await w.look()
+  assert.deepEqual([w.record().limitAccount.token, w.record().limitLoginByRequest?.login, w.entered()], [tokenOf('A'), 'in_use', 0])
+  w.daemonSays('B')
+  assert.equal((await w.look(w.now() + 75 * SEC)).outcome, 'limited', 'the Helper reads the login it wrote down, and nothing says another organization: its own answer stands')
+  assert.equal(w.entered(), 0)
+  leftOut(w, w.now())
+  // The status read times out at one look: the daemon's word is taken with nothing to weigh it against, as before.
+  const reads = w.ctx.readAccount
+  w.ctx.readAccount = Object.assign(() => ({ ok: false, why: 'failed' }), reads)
+  const out = await w.look(w.now() + 75 * SEC)
+  w.ctx.readAccount = reads
+  w.fs.touch(w.transcriptPath, w.now() - 3 * SEC)
+  assert.equal(w.entered(), 1)
+  assert.match(out.held, /leaves HOAI out/)
+  // The read answers again and names A, the login the Helper wrote down: that note still counts, so nothing is restarted.
+  const last = await looks(w, 60 * MIN)
+  assert.equal(w.restarts.length, 0, 'A is at its limit: no restart on it')
+  assert.deepEqual([last.outcome, w.record().loginProofOff, w.record().limitRestart], ['limited', undefined, undefined], 'nothing written off, no try spent')
+  w.signIn('C')
+  await looks(w, 5 * MIN)
+  assert.equal(w.restarts.length, 1, 'another login: the restart is made')
+  assert.equal(w.entered(), 1, 'one Enter in all')
+})
+
+test('the owner goes back to the limited login shortly before the put off restart can be made: the Helper asks with a read begun at that very look, not with the answer of the look before, and restarts nothing', async () => {
+  const cases: Array<[string, number | null, number]> = [['the other login stays signed in', null, 1], ['back on the limited login after 5 minutes', 5 * MIN, 0], ['back on the limited login 40 s before the note ends', 14 * MIN + 20 * SEC, 0]]
+  for (const [name, backAfter, restarts] of cases) {
+    const w = night({ platform: 'linux', restart: true, onEnter: refusedAgain })
+    leftOut(w, LOOK_AT)
+    const out = await w.look()
+    w.fs.touch(w.transcriptPath, w.now() - 3 * SEC)
+    assert.match(out.held, /leaves HOAI out/, name)
+    assert.equal(w.record().lastEnterOwnRead, true, `${name}: on the Helper's own reads`)
+    if (backAfter !== null) w.signInAt('A', LOOK_AT + backAfter)
+    const last = await looks(w, 25 * MIN)
+    assert.equal(w.restarts.length, restarts, name)
+    assert.equal(w.entered(), 1, `${name}: one Enter in all`)
+    if (restarts === 0) assert.deepEqual([last.outcome, w.record().loginProofOff, w.record().limitRestart], ['limited', undefined, undefined], `${name}: nothing written off, no try spent`)
+  }
 })
 
 test('a request sent a second after the sign in, or later, ran on that login: an earlier one may still have run on the login before', () => {

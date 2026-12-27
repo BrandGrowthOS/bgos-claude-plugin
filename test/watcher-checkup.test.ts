@@ -2477,3 +2477,108 @@ test('deafwatch: a claude only a cwd lookup finds still gives its start time, so
   assert.deepEqual(terminal.findings.map((f: any) => f.cause), ['daemon_down'])
   assert.deepEqual(terminal.actions.map((a: any) => [a.cause, a.did, a.outcome]), [['daemon_down', 'restart_agent', 'fixed']])
 })
+
+// Checker round 10: a session that is up again is left alone; a refusal at the wake costs nothing.
+
+test('round 11: the owner\'s Restart brought the agent back after the same limit answered an Enter: the sweep leaves the new session alone, ten seconds later and four minutes later', async () => {
+  const limitWatch = (fs: MemoryFs) => JSON.parse(fs.readFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`)!).agents['912']
+  for (const situation of ['ten seconds later', 'four minutes later', 'nobody restarted it'] as const) {
+    const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
+    const reset = T0 + 3 * 24 * 60 * MIN
+    writeTranscript(fs, [assistantTurn(T0 - 40 * MIN), limitEnvelope(T0 - 30 * MIN, reset)], T0 - 30 * MIN)
+    seenAtLimit(fs, T0 - 30 * MIN, ACCOUNT_A)
+    leftOutForNow(fs)
+    // A check up presses the one Enter, the same limit answers it, and Claude Code's note holds the restart.
+    const fake = limitExec(PS_912)
+    const clock = fakeClock()
+    let answered = false
+    clock.onSleep((_ms, nowMs) => {
+      if (answered || !fake.state.entered) return
+      answered = true
+      fs.writeFile(TRANSCRIPT, `${fs.readFile(TRANSCRIPT)!}${limitEnvelope(nowMs, reset)}\n`)
+      fs.touch(TRANSCRIPT, nowMs)
+    })
+    const backend = fakeBackend(checkupJob())
+    await runWatcher(rig(fs, backend, clock, PS_912, { alive: [3000, 5912, 4912], exec: fake.exec }).deps as any)
+    assert.match(terminalOf(backend).actions[0].detail, /leaves HOAI out/, situation)
+    assert.equal(restartRequested(fs), false, situation)
+
+    // Sixteen minutes on the note is over, and the owner taps Restart: a new claude, with a connector that answers.
+    const ownerAt = T0 + 16 * MIN
+    const restarted = situation !== 'nobody restarted it'
+    let ps = PS_912
+    if (restarted) {
+      const ownerClock = fakeClock(ownerAt)
+      const ownerBackend = fakeBackend(ownerRestartJob())
+      const live = liveSet(fs, ownerClock, { launcherEndsClaude: true })
+      daemonAnswersProbe(fs, ownerClock)
+      await runWatcher(rig(fs, ownerBackend, ownerClock, PS_912, { pidAlive: (pid: number) => live.has(pid) }).deps as any)
+      assert.equal(terminalOf(ownerBackend, 'rst-1').state, 'done', `${situation}: ${terminalOf(ownerBackend, 'rst-1').message}`)
+      assert.equal(restartRequested(fs), true, situation)
+      assert.equal(keepAliveRecord(fs).reason, 'owner_restart', situation)
+      // The launcher took the request and started them.
+      fs.rm(`${STATE_DIR}/restart-requested.json`)
+      fs.rm(`${STATE_DIR}/probe-requested.json`)
+      ps = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`), psLine(5913, 3000, `claude --resume ${SID}`, lstartOf(ownerAt)), psLine(4913, 5913, `node ${ROOT}/server.ts`, lstartOf(ownerAt))].join('\n')
+    }
+    const before = JSON.stringify({ ...limitWatch(fs), restartedSince: undefined })
+
+    // The sweep's next look. The new session is idle: its transcript still ends in that refusal.
+    const sweepClock = fakeClock(ownerAt + (situation === 'ten seconds later' ? 10_000 : 4 * MIN))
+    const claude = restarted ? 5913 : 5912
+    fs.writeFile(`${PLUGIN_STATE}/agent-state.json`, agentState({ pid: claude - 1000, claudePid: claude, updatedAt: new Date(sweepClock.now()).toISOString(), turnInFlight: false }))
+    const live = new Set([4242, 3000, claude, claude - 1000])
+    sweepClock.onSleep(() => {
+      if (!restartRequested(fs)) return
+      live.delete(claude)
+      live.delete(claude - 1000)
+    })
+    daemonAnswersProbe(fs, sweepClock)
+    const sweep = rig(fs, fakeBackend({}), sweepClock, ps, { pidAlive: (pid: number) => live.has(pid), exec: limitExec(ps).exec, keepAliveSweep: async () => ({ enabled: true, agents: [{ id: '912' }] }) })
+    await runWatcher(sweep.deps as any)
+    assert.equal(restartRequested(fs), !restarted, `${situation}:\n${sweep.logs.join('\n')}`)
+    if (!restarted) continue
+    assert.deepEqual(sweep.kills, [], `${situation}: nothing of the new session is signalled`)
+    assert.equal(JSON.stringify({ ...limitWatch(fs), restartedSince: undefined }), before, `${situation}: no try spent, nothing written off`)
+    assert.equal(fs.readFile(`${STATE_DIR}/limit-notice.json`) ?? null, null, `${situation}: the owner is told nothing`)
+  }
+})
+
+test('round 11: Claude Code\'s note comes up as the agent is woken for its restart: nothing was restarted, so no try is spent and the check up names the wait, also when the agent\'s processes end at that moment', async () => {
+  for (const exits of [false, true]) {
+    const name = exits ? 'its processes end as the note comes up' : 'its processes stay up'
+    const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
+    const clock = fakeClock()
+    writeTranscript(fs, [assistantTurn(T0 - 60 * MIN), limitEnvelope(T0 - 50 * MIN, T0 + 5 * 24 * 60 * MIN)], T0 - 50 * MIN)
+    seenAtLimit(fs, T0 - 50 * MIN, ACCOUNT_A)
+    const backend = fakeBackend(checkupJob())
+    const live = new Set([4242, 3000, 5912, 4912])
+    let table = PS_912
+    let cameUp = false
+    // No tmux here, so no key: the limit step restarts the agent on the new login.
+    const run = rig(fs, backend, clock, table, {
+      pidAlive: (pid: number) => live.has(pid),
+      hasTmux: false,
+      kill: (_pid: number, signal: string) => {
+        if (signal !== 'SIGCONT') return
+        cameUp = true
+        leftOutForNow(fs)
+        if (!exits) return
+        live.delete(5912)
+        live.delete(4912)
+        table = [psLine(1, 0, '/sbin/init'), psLine(3000, 4242, `node ${ROOT}/bin/hoai-core.mjs`)].join('\n')
+      },
+      exec: async (file: string) => ({ code: file === 'ps' ? 0 : 1, stdout: file === 'ps' ? `${table}\n` : '', stderr: '', error: null, timedOut: false }),
+    })
+    await runWatcher(run.deps as any)
+    const terminal = terminalOf(backend)
+    assert.ok(cameUp, name)
+    assert.equal(restartRequested(fs), false, `${name}: nothing was handed to the launcher`)
+    assert.equal(JSON.parse(fs.readFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`)!).agents['912'].limitRestart, undefined, `${name}: none of the three tries is spent\n${run.logs.join('\n')}`)
+    assert.notEqual(keepAliveRecord(fs)?.reason, 'limit_restart_not_back', `${name}: no restart is written down as one that did not come back`)
+    assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['free_limit', 'not_fixed']], name)
+    assert.match(terminal.actions[0].detail, /^Not fixed yet: after a slow start, Claude Code leaves HOAI out for about \d+ more minutes?, so a restart now would not help\. If it is still stopped after that, tap Restart\.$/, name)
+    assert.match(terminal.message, /not fixed yet 1 \(held: plugin_skipped\), failed 0$/, name)
+    assert.equal(terminal.steps.some((s: any) => s.state === 'failed'), false, `${name}: ${JSON.stringify(terminal.steps)}`)
+  }
+})

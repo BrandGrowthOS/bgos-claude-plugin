@@ -23,6 +23,7 @@ import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { pluginSkipped } from '../lib/agent-restart.mjs'
+import { createStatusReader, peekAccount } from '../lib/claude-account-id.mjs'
 import { CONNECT_FAILURE_FILE_NAME, CONNECT_FAILURE_KEEP_MS, CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { limitNoticeText, parseLimitNotice } from '../lib/limit-screen.mjs'
 import { loginTokenOf, nextLimitWake } from '../lib/limit-wake.ts'
@@ -375,7 +376,10 @@ test('an agent somebody restarted a moment ago is starting: it gets the same few
     w.set(w.now() + 10 * MIN)
     // The owner's Restart (or an update's) went out a minute ago: watcher/keepalive-state.json has its time.
     w.fs.writeFile(`${HOME}/.bgos-agent/watcher/keepalive-state.json`, JSON.stringify({ schemaVersion: 1, enabled: true, agents: { 912: { state: 'restarted', reason: 'owner_restart', [stamp]: iso(w.now() - MIN) } } }))
-    assert.equal((await w.pass())['912'].outcome, 'restart_due', stamp)
+    const due = (await w.pass())['912']
+    assert.equal(due.outcome, 'restart_due', stamp)
+    // A check up says what is so: it was restarted a moment ago, not that it was at work.
+    assert.match(freeLimitResult(due).detail, /^The login changed, but it was restarted a moment ago and may still be starting \(.+\); nothing was restarted on top of that\.$/, stamp)
     w.set(w.now() + 3 * MIN)
     assert.equal((await w.pass())['912'].outcome, 'restarted', stamp)
     assert.equal(w.restarts.length, 1, stamp)
@@ -1337,15 +1341,23 @@ test('a check up with too little time left for a restart when the same limit ans
     const beganAt = w.now()
     // A check up has 75 s, less 3 s for its report (lib/watcher-core.mjs): the refusal comes with 27 s of that left.
     const out = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true, deadlineAt: beganAt + 72_000 })
-    assert.deepEqual([out.outcome, out.late, typeof out.pressedAtMs], ['restart_due', true, 'number'], name)
+    assert.deepEqual([out.outcome, out.late, typeof out.pressedAtMs], ['restart_due', note ? undefined : true, 'number'], name)
     const words = freeLimitResult(out)
-    assert.deepEqual([words.step, words.outcome, words.held], ['skip', 'not_fixed', 'pass_deadline'], name)
-    assert.equal(words.detail, 'Not fixed yet: one Enter was pressed on its usage limit screen and the same limit answered it. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.', name)
+    // While Claude Code leaves HOAI out a Restart would be refused too: the words name that wait, not the button.
+    assert.deepEqual([words.step, words.outcome, words.held], ['skip', 'not_fixed', note ? 'plugin_skipped' : 'pass_deadline'], name)
+    assert.equal(
+      words.detail,
+      note
+        ? 'Not fixed yet: one Enter was pressed on its usage limit screen, and after a slow start, Claude Code leaves HOAI out for about 14 more minutes, so a restart now would not help. If it is still stopped after that, tap Restart.'
+        : 'Not fixed yet: one Enter was pressed on its usage limit screen and the same limit answered it. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.',
+      name,
+    )
     assert.equal(w.watch('912').loginProofOff, undefined, `${name}: the login proof is not written off`)
     assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
     assert.deepEqual(w.restarts, [], name)
     assert.equal(w.notice('912'), null, `${name}: the owner is not told that only the reset counts now`)
-    assert.ok(w.logs.some((line) => /limit-watch 912: the login changed and the same limit answered its Enter, but this check up has no time left for a restart; nothing is written off, and the next look makes it$/.test(line)), w.logs.join('\n'))
+    const said = note ? /limit-watch 912: the login changed and the same limit answered its Enter, but Claude Code leaves HOAI out until .* after a slow start; not restarted now, and no try is written$/ : /limit-watch 912: the login changed and the same limit answered its Enter, but this check up has no time left for a restart; nothing is written off, and the next look makes it$/
+    assert.ok(w.logs.some((line) => said.test(line)), w.logs.join('\n'))
     // The sweep's look, once the session is quiet (and the note over).
     w.set(beganAt + (note ? 16 : 6) * MIN)
     assert.equal((await w.pass())['912'].outcome, 'restarted', name)
@@ -1501,6 +1513,354 @@ test('the Helper read the login change itself, and by the time the put off resta
   w.set(w.now() + MIN)
   assert.equal((await w.pass())['912'].outcome, 'restarted')
   assert.equal(w.restarts.length, 1)
+})
+
+// -- a restart that was put off, checked once more (checker round 10) ----------------------------------------------
+
+const KEEPALIVE = `${HOME}/.bgos-agent/watcher/keepalive-state.json`
+const LIVE_MARKER = `${HOME}/.bgos-plugin-state/912/channel-live.json`
+/** The Enter goes out on the agent daemon's word (the Helper's own read fails), the same limit answers it, and Claude Code's note holds the restart. */
+async function heldOnTheDaemonsWord(seen: boolean, reads: () => { ok: false; why: string } = () => ({ ok: false, why: 'failed' })) {
+  const w: World = world(['912'], { seen, screen: () => limitScreen('week-picker-near'), restart: restartAsTheAuthority(() => w) })
+  w.ctx.readAccount = reads
+  w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+  daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+  leftOut(w.fs, w.now() - MIN, true)
+  let refused = false
+  w.onSleep.push((nowMs) => {
+    if (w.entered['912'] === 1 && !refused) {
+      refused = true
+      write(w.fs, '912', nowMs, limitRecord(nowMs))
+    }
+  })
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/)
+  assert.equal(w.watch('912').lastEnterOwnRead, false)
+  return w
+}
+
+test('the Enter went out on the agent daemon\'s word and its restart was put off: it is made only while the account file names another login than the one the daemon saw at the stop, also where the Helper never knew that login', async () => {
+  const cases: Array<[string, string, number]> = [['the other login is still signed in', account(2), 1], ['a third login is signed in', account(3), 1], ['back on the login at its limit', account(1), 0], ['signed out', '{}', 0], ['the account file is being written', '{"oauthAcc', 0]]
+  for (const seen of [false, true]) {
+    for (const [then, file, restarts] of cases) {
+      const name = `${seen ? 'the Helper knew the login at the limit' : 'the Helper never knew the login at the limit'}, ${then}`
+      const w = await heldOnTheDaemonsWord(seen)
+      // The daemon may write its record again after a later refusal, for the login in use by then: what it said at the stop is kept with the Enter.
+      daemonSaw(w, '912', 2, w.now())
+      w.set(w.now() + 18 * MIN)
+      w.fs.writeFile(`${HOME}/.claude.json`, file)
+      const out = (await w.pass())['912']
+      assert.equal(w.restarts.length, restarts, name)
+      if (restarts === 1) {
+        assert.equal(out.outcome, 'restarted', name)
+        continue
+      }
+      assert.equal(out.outcome, 'limited', name)
+      assert.equal(w.watch('912').loginProofOff, undefined, `${name}: nothing is written off`)
+      assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
+      assert.equal(w.notice('912'), null, `${name}: the owner is told nothing`)
+      // The other login is signed in again: the restart that was put off is made.
+      w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+      w.set(w.now() + 4 * MIN)
+      assert.equal((await w.pass())['912'].outcome, 'restarted', name)
+      assert.equal(w.restarts.length, 1, name)
+      assert.equal(w.entered['912'], 1, `${name}: one Enter in all`)
+    }
+  }
+})
+
+test('what is kept of the daemon\'s word with an Enter is a one way name of its own, kept with that Enter only, and it goes when the agent works again', async () => {
+  const w = await heldOnTheDaemonsWord(false)
+  assert.match(w.watch('912').lastEnterLogin, /^stop:[0-9a-f]{32}$/)
+  assert.ok(!w.fs.readFile(WATCH)!.includes(loginTokenOf(account(1))!.split(':')[1]!), 'not the daemon\'s own name of that login')
+  assert.equal(w.watch('912').lastEnterAccount ?? null, null, 'and no login of the Helper\'s own: it never knew one')
+  // An Enter on the Helper's own reads keeps the login it read at the stop, and nothing of the daemon's, also not from an Enter before it.
+  const own = sameLimitAnswers()
+  const earlier = JSON.parse(own.fs.readFile(WATCH)!)
+  earlier.agents['912'].lastEnterLogin = `stop:${'0'.repeat(32)}`
+  own.fs.writeFile(WATCH, JSON.stringify(earlier))
+  await own.pass()
+  assert.deepEqual([own.watch('912').lastEnterAccount, own.watch('912').lastEnterLogin ?? null], [seatToken('A'), null])
+  // The Enter frees the agent: nothing of it is kept.
+  const freed = world(['912'], { seen: false, screen: () => limitScreen('week-picker-near') })
+  freed.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+  freed.fs.writeFile(`${HOME}/.claude.json`, account(2))
+  daemonSaw(freed, '912', 1, LIMIT_AT + 20_000)
+  freed.onSleep.push((nowMs) => void (freed.entered['912'] === 1 && write(freed.fs, '912', nowMs, turn(nowMs))))
+  assert.equal((await freed.pass())['912'].outcome, 'freed')
+  assert.deepEqual([freed.watch('912').lastEnterLogin ?? null, freed.watch('912').lastEnterAccount ?? null], [null, null])
+})
+
+test('the Helper\'s reader gives the answer of the look before while a new read runs: a restart that was put off waits for a read begun at this very look, and is not made back on the login at its limit or signed out', async () => {
+  const cases: Array<[string, string | null, number]> = [['the other login is still signed in', 'B', 1], ['back on the login at its limit', 'A', 0], ['signed out', null, 0]]
+  for (const [name, then, restarts] of cases) {
+    const w = sameLimitAnswers()
+    const beganAt = w.now()
+    assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, name)
+    // From here on the Helper's own reader, over a status read that says who is signed in at the moment it runs.
+    let login: string | null = 'B'
+    let reads = 0
+    const reader = createStatusReader({
+      now: w.now,
+      read: async () => {
+        reads += 1
+        return { read: true, signedIn: login !== null, account: login === null ? null : seatToken(login) }
+      },
+    })
+    w.ctx.readAccount = peekAccount(reader)
+    const look = async (atMs: number) => {
+      w.set(atMs)
+      const out = (await w.pass())['912']
+      for (let i = 0; i < 3; i++) await new Promise((done) => setImmediate(done))
+      return out
+    }
+    assert.equal((await look(beganAt + 12 * MIN + 20_000)).outcome, 'limited', `${name}: the first read has not answered yet`)
+    assert.match((await look(beganAt + 13 * MIN + 30_000)).held, /Claude Code leaves HOAI out/, `${name}: B is read, and the note still stands`)
+    // The owner changes the login 20 s later. The note ends at 14 min; the next look comes 65 s after the last one, so
+    // the reader starts a new read and has only the one from the look before to give at once.
+    login = then
+    const readsBefore = reads
+    const out = await look(beganAt + 14 * MIN + 35_000)
+    assert.equal(reads, readsBefore + 1, `${name}: one read begun at this look`)
+    assert.equal(w.restarts.length, restarts, name)
+    if (restarts === 1) {
+      assert.equal(out.outcome, 'restarted', name)
+      continue
+    }
+    assert.equal(out.outcome, 'limited', name)
+    assert.equal(w.watch('912').loginProofOff, undefined, `${name}: nothing is written off`)
+    assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
+    assert.ok(w.logs.some((line) => new RegExp(`no other login is read now \\(${then === null ? 'signed_out' : 'the_same_login'}\\); not restarted, and nothing is written off$`).test(line)), w.logs.join('\n'))
+    // The other login again: read at the look after, and the restart is made.
+    login = 'B'
+    await look(w.now() + 75_000)
+    await look(w.now() + 75_000)
+    assert.equal(w.restarts.length, 1, name)
+    assert.equal(w.entered['912'], 1, `${name}: one Enter in all`)
+  }
+})
+
+test('a Claude Code too old to say who is signed in reads as signed out at every look: where the Helper never knew a login its reader has no say after an Enter on the daemon\'s word, and the account file decides', async () => {
+  const cases: Array<[string, string, string, number]> = [
+    ['the other login is still signed in', 'signed_out', account(2), 1],
+    ['the other login is still signed in, and the read has no answer yet', 'pending', account(2), 1],
+    ['the other login is still signed in, and the read names no account', 'no_account', account(2), 1],
+    ['back on the login at its limit', 'signed_out', account(1), 0],
+    ['signed out, by the account file too', 'signed_out', '{}', 0],
+  ]
+  for (const [name, why, file, restarts] of cases) {
+    // lib/helper-account-watcher.mjs signedIn: a version too old for a safe status read answers "signed out", whoever is signed in.
+    const w = await heldOnTheDaemonsWord(false, () => ({ ok: false, why }))
+    assert.equal(w.watch('912').lastEnterAccount ?? null, null, `${name}: the Helper never knew a login`)
+    w.set(w.now() + 18 * MIN)
+    w.fs.writeFile(`${HOME}/.claude.json`, file)
+    const out = (await w.pass())['912']
+    assert.equal(w.restarts.length, restarts, name)
+    assert.equal(out.outcome, restarts === 1 ? 'restarted' : 'limited', name)
+    assert.equal(w.entered['912'], 1, `${name}: one Enter in all`)
+  }
+})
+
+test('the daemon writes its record again while the Helper looks: the login kept with the Enter is the one that Enter was decided on, so its put off restart is still made', async () => {
+  const w: World = world(['912'], { seen: false, screen: () => limitScreen('week-picker-near'), restart: restartAsTheAuthority(() => w) })
+  w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+  w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+  daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+  leftOut(w.fs, w.now() - MIN, true)
+  // Right after the Helper's first read of that record the daemon writes it again, for the login in use by then.
+  const wake = `${dir('912')}/limit-wake/limit-wake.json`
+  const readFile = w.fs.readFile.bind(w.fs)
+  let reads = 0
+  w.fs.readFile = (path: string) => {
+    const text = readFile(path)
+    if (path === wake && text !== null && ++reads === 1) daemonSaw(w, '912', 2, w.now())
+    return text
+  }
+  let refused = false
+  w.onSleep.push((nowMs) => {
+    if (w.entered['912'] === 1 && !refused) {
+      refused = true
+      write(w.fs, '912', nowMs, limitRecord(nowMs))
+    }
+  })
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/)
+  assert.ok(reads >= 1, 'the record was read')
+  w.set(w.now() + 18 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted', 'the other login is still signed in')
+  assert.equal(w.restarts.length, 1)
+  assert.equal(w.entered['912'], 1, 'one Enter in all')
+})
+
+test('a message reaches the agent while the Helper waits for its read of the login: what was asked before that read is asked again, and nothing is restarted over a turn', async () => {
+  const w = sameLimitAnswers()
+  const beganAt = w.now()
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/)
+  let turnBegins = false
+  const reader = createStatusReader({
+    now: w.now,
+    read: async () => {
+      // The read takes its seconds, and a turn begins in them: after everything this look asked before it waits.
+      await new Promise((done) => setImmediate(done))
+      if (turnBegins) daemonSays(w, '912', { turnInFlight: true, lastActivityAt: iso(w.now()) })
+      return { read: true, signedIn: true, account: seatToken('B') }
+    },
+  })
+  w.ctx.readAccount = peekAccount(reader)
+  const look = async (atMs: number) => {
+    w.set(atMs)
+    const out = (await w.pass())['912']
+    for (let i = 0; i < 3; i++) await new Promise((done) => setImmediate(done))
+    return out
+  }
+  assert.equal((await look(beganAt + 12 * MIN + 20_000)).outcome, 'limited', 'the first read has not answered yet')
+  assert.match((await look(beganAt + 13 * MIN + 30_000)).held, /Claude Code leaves HOAI out/, 'B is read, and the note still stands')
+  turnBegins = true
+  const out = await look(beganAt + 14 * MIN + 35_000)
+  assert.equal(out.outcome, 'restart_due')
+  assert.deepEqual(w.restarts, [], 'no restart over a turn that began during the read')
+  assert.equal(w.watch('912').loginProofOff, undefined, 'nothing is written off')
+  assert.equal(w.watch('912').limitRestart, undefined, 'no try is spent')
+  // That turn was refused in its turn or came to nothing, and the session is quiet again: the restart is made.
+  turnBegins = false
+  daemonSays(w, '912')
+  await look(w.now() + 75_000)
+  await look(w.now() + 75_000)
+  assert.equal(w.restarts.length, 1)
+  assert.equal(w.entered['912'], 1, 'one Enter in all')
+})
+
+test('an update restarted the agent after that refusal and its new connector is live: the refusal is retired as after the owner\'s Restart', async () => {
+  const w = await heldRestart('refused')
+  w.set(w.now() + 20 * MIN)
+  restartedByItsOwner(w, w.now() - 4 * MIN, 'new', 'lastUpdateRestartAt')
+  assert.deepEqual([(await w.pass())['912'].outcome, w.restarts.length], ['none', 0])
+})
+
+/** The agent was restarted at `restartedAt` by its owner; `live`: its new connector booted after that and has answered since. */
+function restartedByItsOwner(w: World, restartedAt: number, live: 'new' | 'old' | 'none', stamp: 'lastRestartAt' | 'lastUpdateRestartAt' = 'lastRestartAt') {
+  w.fs.writeFile(KEEPALIVE, JSON.stringify({ schemaVersion: 1, enabled: true, agents: { 912: { state: 'restarted', reason: 'owner_restart', [stamp]: iso(restartedAt) } } }))
+  daemonSays(w, '912')
+  if (live === 'new') w.fs.writeFile(LIVE_MARKER, JSON.stringify({ firstLiveAt: iso(restartedAt + 500), lastLiveAt: iso(w.now() - 1000), bootedAt: iso(restartedAt) }))
+  // The old session's connector may still answer while it is taken down: its boot time is from before the restart.
+  if (live === 'old') w.fs.writeFile(LIVE_MARKER, JSON.stringify({ firstLiveAt: iso(restartedAt - 60 * MIN), lastLiveAt: iso(restartedAt + 500), bootedAt: iso(restartedAt - 60 * MIN) }))
+}
+/** A restart on the new login that Claude Code's note holds: after an Enter the same limit answered, or with the pointer off the safe choice. */
+async function heldRestart(path: 'refused' | 'picker') {
+  const w: World = path === 'refused' ? sameLimitAnswers() : world(['912'], { screen: pointerMoved, restart: restartAsTheAuthority(() => w) })
+  if (path === 'picker') leftOut(w.fs, w.now() - MIN, true)
+  assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, path)
+  return w
+}
+
+test('the agent was restarted after that refusal and its new connector is live: the refusal was the old session\'s, so the Helper presses and restarts nothing for it, a moment after that restart or an hour', async () => {
+  for (const path of ['refused', 'picker'] as const) {
+    for (const since of [4000, 4 * MIN]) {
+      const name = `${path}, restarted ${since / 1000} s ago`
+      const w = await heldRestart(path)
+      assert.equal(rowOf(w, '912').liveMarkerPath, LIVE_MARKER)
+      w.set(w.now() + 20 * MIN)
+      restartedByItsOwner(w, w.now() - since, 'new')
+      const out = (await w.pass())['912']
+      assert.deepEqual([out.outcome, out.reason], ['none', 'restarted_since'], name)
+      // A check up that planned the limit step says so in plain words.
+      assert.deepEqual(freeLimitResult(out), { step: 'skip', outcome: 'skipped', detail: 'Nothing pressed: it was restarted after Claude last refused it, and it is connected again. Send it a message to see it work.' }, name)
+      assert.deepEqual([w.watch('912').loginProofOff, w.watch('912').limitRestart], [undefined, undefined], `${name}: nothing written off, no try spent`)
+      const record = JSON.stringify(w.watch('912'))
+      for (let look = 0; look < 48; look++) {
+        w.set(w.now() + 75_000)
+        daemonSays(w, '912')
+        assert.equal((await w.pass())['912'].outcome, 'none', `${name}, look ${look}`)
+      }
+      assert.deepEqual(w.restarts, [], `${name}: no restart of a session that is up`)
+      assert.equal(w.entered['912'] ?? 0, path === 'refused' ? 1 : 0, `${name}: no key`)
+      assert.equal(JSON.stringify(w.watch('912')), record, `${name}: the record stays as it is`)
+      assert.equal(w.notice('912'), null, `${name}: the owner is told nothing`)
+      assert.equal(w.logs.filter((line) => /it was restarted since that refusal and its connector is live/.test(line)).length, 1, `${name}: said once:\n${w.logs.join('\n')}`)
+      // The new session is refused in its turn: that is a refusal of its own, and the Helper's rules hold for it again.
+      w.set(w.now() + MIN)
+      write(w.fs, '912', w.now(), limitRecord(w.now()))
+      w.set(w.now() + 10 * MIN)
+      daemonSays(w, '912')
+      assert.notEqual((await w.pass())['912'].outcome, 'none', `${name}: a refusal after that restart is looked at`)
+    }
+  }
+})
+
+test('a restart nobody proved: with no connector live since it, or only the old session\'s, the refusal stands, and the Helper restarts the agent once the three minutes of that start are over', async () => {
+  for (const path of ['refused', 'picker'] as const) {
+    for (const live of ['none', 'old'] as const) {
+      const name = `${path}, ${live === 'none' ? 'no connector answered' : 'only the old connector answered'}`
+      const w = await heldRestart(path)
+      w.set(w.now() + 20 * MIN)
+      restartedByItsOwner(w, w.now() - 4000, live)
+      const out = (await w.pass())['912']
+      assert.equal(out.outcome, 'restart_due', name)
+      assert.equal(out.held, undefined, `${name}: it waits for the session that was just started`)
+      assert.match(freeLimitResult(out).detail, /^The login changed, but it was restarted a moment ago and may still be starting \(.+\); nothing was restarted on top of that\.$/, name)
+      assert.deepEqual(w.restarts, [], `${name}: none on top of a restart made four seconds ago`)
+      assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
+      assert.equal(w.notice('912'), null, `${name}: the owner is told nothing`)
+      w.set(w.now() + 3 * MIN)
+      daemonSays(w, '912')
+      assert.equal((await w.pass())['912'].outcome, 'restarted', name)
+      assert.equal(w.restarts.length, 1, name)
+    }
+  }
+})
+
+test('Claude Code\'s note comes up, or a check up runs out of time, right after the login proof was written off for a restart: the proof is put back whole, no try is spent, the owner is not told to wait for the reset, and a later look makes the restart', async () => {
+  for (const mode of ['the note comes up at the look of the Enter', 'the note comes up at a later look', 'the check up runs out of time'] as const) {
+    const later = mode === 'the note comes up at a later look'
+    const outOfTime = mode === 'the check up runs out of time'
+    const w = sameLimitAnswers({ afterMs: outOfTime ? 40_000 : 1000, note: later })
+    if (later) {
+      assert.match((await w.pass())['912'].held, /Claude Code leaves HOAI out/, mode)
+      w.set(w.now() + 16 * MIN)
+    }
+    const beganAt = w.now()
+    // The moment the record with the login proof written off is on disk.
+    let came = false
+    const rename = w.fs.rename
+    w.fs.rename = (from: string, to: string) => {
+      rename(from, to)
+      if (came || to !== WATCH || !w.watch('912')?.loginProofOff) return
+      came = true
+      if (outOfTime) w.set(beganAt + 42_500)
+      else leftOut(w.fs, w.now(), true)
+    }
+    // A check up has 75 s, less 3 s for its report: the refusal comes with 32 s of that left, and the write takes it under 30.
+    const out = outOfTime ? await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true, deadlineAt: beganAt + 72_000 }) : (await w.pass())['912']
+    assert.ok(came, mode)
+    assert.equal(out.outcome, 'restart_due', mode)
+    if (outOfTime) assert.equal(out.late, true, mode)
+    else assert.match(out.held, /Claude Code leaves HOAI out for about 15 more minutes/, mode)
+    assert.equal(typeof out.pressedAtMs, later ? 'undefined' : 'number', `${mode}: an Enter of this look is named, one of an earlier look is not`)
+    assert.equal(w.watch('912').loginProofOff, undefined, `${mode}: the login proof is put back`)
+    assert.equal(w.watch('912').limitRestart, undefined, `${mode}: no try is spent`)
+    assert.deepEqual(w.restarts, [], mode)
+    assert.equal(w.notice('912'), null, `${mode}: the owner is not told that only the reset counts now`)
+    assert.ok(w.logs.some((line) => /limit-watch 912: the login changed and the same limit answered its Enter, but .*; the login proof is put back, and the next look makes that restart$/.test(line)), w.logs.join('\n'))
+    w.set(w.now() + 17 * MIN)
+    assert.equal((await w.pass())['912'].outcome, 'restarted', mode)
+    assert.equal(w.restarts.length, 1, mode)
+    assert.equal(w.entered['912'], 1, `${mode}: one Enter in all`)
+  }
+})
+
+test('the record cannot be written back when the note comes up after the login proof was written off: the Helper says what is so, that only the reset counts now', async () => {
+  const w = sameLimitAnswers({ afterMs: 1000, note: false })
+  let off = false
+  const rename = w.fs.rename
+  w.fs.rename = (from: string, to: string) => {
+    if (off && to === WATCH) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    rename(from, to)
+    if (off || to !== WATCH || !w.watch('912')?.loginProofOff) return
+    off = true
+    leftOut(w.fs, w.now(), true)
+  }
+  const out = (await w.pass())['912']
+  assert.equal(out.outcome, 'still_limited')
+  assert.equal(typeof w.watch('912').loginProofOff?.since, 'string', 'the proof stays written off: nothing could be put back')
+  assert.deepEqual(w.restarts, [])
 })
 
 // -- the check up ----------------------------------------------------------------------------------------------
