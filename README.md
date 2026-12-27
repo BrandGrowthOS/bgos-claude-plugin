@@ -1021,6 +1021,7 @@ the provider's address and key reach only that agent's `claude` process (see
 | `schedule` | Create a native scheduled task: kind `wake` (deliver the topic back to the agent) or kind `call` (ring the owner), one-shot ISO datetime or recurring (v0.16.0+). A wake may name `boards: [{ board_id, access }]` (read or write, up to 10): each run then keeps those board actions while other people post, as the person scheduling and on those boards only, once and for at most twenty minutes; every other message waits until the run's turn ends, and what the run produces goes only to that person's private chat (v0.87.0+) |
 | `list_schedules` | List the agent's own pending scheduled tasks (v0.16.0+) |
 | `cancel_schedule` | Cancel one of the agent's scheduled tasks by id (v0.16.0+) |
+| `end_run` | End one run of a schedule set to message only when something changes: `no_change` posts nothing, `could_not_check` tells the owner with a reason code. Only in a wake that offers it |
 | `loops_due` | List open follow-ups, due first, when open loops are enabled for the account. |
 | `loop_set` | Change the next check or follow-up level, pin a loop, or update its Markdown note (up to 2,000 characters, no secrets). |
 | `loop_close` | Give a reason to close a settled loop. Leave pinned loops and outside email addresses to the owner or the expected reply. |

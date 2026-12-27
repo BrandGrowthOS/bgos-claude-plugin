@@ -264,8 +264,7 @@
  *                       so the email turns read by itself
  *                       (lib/email-read-ack.ts). Declared right after
  *                       email_files, only while shipsEmailKeepUnreadTool()
- *                       holds, and inside the 32 tokens the canon fetch
- *                       sends.
+ *                       holds.
  *   ui_card             this daemon's show_component sends a card the agent
  *                       composes (kind ui_card, mission 168): the tool
  *                       fetches the live renderables catalog on every call
@@ -316,7 +315,7 @@
  *                       pairing) and NEVER ON WINDOWS: the pane proof reads the
  *                       process tree and tmux, which a Windows host has not.
  *
- * Token grammar is the backend's: /^[a-z][a-z0-9_]{0,63}$/, at most 32
+ * Token grammar is the backend's: /^[a-z][a-z0-9_]{0,63}$/, at most 64
  * entries (backend/src/dto/integrations/pair-exchange.dto.ts). The base is
  * frozen so no call site can push onto it at runtime, and the answer is a
  * fresh array each call, so a caller that mutates what it was given cannot
@@ -401,6 +400,18 @@ export const DECLARED_CAPABILITIES_BASE: readonly string[] = Object.freeze([
  */
 export const DECLARED_CAPABILITIES_PAIRING: readonly string[] = Object.freeze([HARD_FLOOR_TOKEN, HARD_FLOOR_RULES_2_TOKEN])
 
+/**
+ * run_end: this agent can end one run of a schedule with the end_run tool, so
+ * the server may offer it a quiet end. Only on a pairing whose session has the
+ * private turn hook (`privateHook`), whatever the floor hook: with no hook
+ * every end_run is refused, and an agent offered a quiet end it cannot make
+ * would stay silent and get its owner a Could not check card. Never on an API
+ * key, which has no pairing for the server to read it from. The server reads
+ * it off the stored heartbeat list alone, so the canon fetch does not pass
+ * `privateHook`. The server's twin is RUN_END_TOKEN in routine-run-end-gate.ts.
+ */
+export const RUN_END_TOKEN = 'run_end'
+
 /** The owner's model and effort picker (BGOS #3060), declared only while it can act. */
 export const MODEL_EFFORT_PICKER_TOKEN = 'model_effort_picker'
 
@@ -464,6 +475,12 @@ export function declaredCapabilities(input: {
    */
   floorHook: boolean
   /**
+   * Is the private turn hook live in this session NOW
+   * (lib/private-hook-presence.ts)? run_end is declared only then. It can turn
+   * true after boot, so read it at each beat. Absent reads as no.
+   */
+  privateHook?: boolean
+  /**
    * Can this host run a person's lane LOCKED (shared agents Phase 3, P3)? The
    * cached CLI probe (lib/lane-cli-probe.mjs): every flag of the locked launch
    * known to the installed CLI, `expect` present, not Windows. `person_lanes`
@@ -504,6 +521,7 @@ export function declaredCapabilities(input: {
     ...(shipsEmailFilesTools() ? [EMAIL_FILES] : []),
     ...(shipsEmailKeepUnreadTool() ? [EMAIL_KEEP_UNREAD] : []),
     ...(input.authMode === 'pairing' && input.floorHook === true ? DECLARED_CAPABILITIES_PAIRING : []),
+    ...(input.authMode === 'pairing' && input.privateHook === true ? [RUN_END_TOKEN] : []),
     ...(input.canInjectGoal === true ? DECLARED_CAPABILITIES_INJECTOR : []),
     ...(input.authMode === 'pairing' && input.personLanes === true ? [PERSON_LANES_TOKEN, LANE_MEMORY_RPC_TOKEN] : []),
     ...(input.authMode === 'pairing' && input.modelEffortPicker === true && (input.platform ?? process.platform) !== 'win32'

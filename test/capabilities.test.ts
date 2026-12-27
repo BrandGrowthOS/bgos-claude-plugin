@@ -273,18 +273,36 @@ test('an empty declaration sends no capabilities key, exactly the path before th
   )
 })
 
-test('a malformed token is dropped rather than costing the whole canon, and the list is capped at 32', () => {
+// The fetch at connect is what tells an agent about threads on its first start
+// of a version (the server tells the threads text only to a caller that sent
+// message_threads AND thread_sessions), and the thread tokens sit at the end
+// of the list. At a cap of 32 the fetch cut them off.
+test('every declared token reaches the fetch, the thread tokens included, on the fullest list', () => {
+  const base = { floorHook: true, personLanes: true, threads: true, authMode: 'pairing', platform: 'darwin' } as const
+  for (const shape of [
+    { ...base, canInjectGoal: false }, // what loadServedCapabilities passes on a Mac or Linux host
+    { ...base, canInjectGoal: true, privateHook: true, modelEffortPicker: true, groupLevels: true },
+  ]) {
+    const declared = declaredCapabilities(shape)
+    const path = capabilitiesFetchPath('0.92.90', declared)
+    const sent = new URLSearchParams(path.slice(path.indexOf('?') + 1)).get('capabilities')!.split(',')
+    assert.ok(sent.includes('message_threads') && sent.includes('thread_sessions'), 'both thread tokens')
+    assert.deepEqual(sent, [...declared])
+  }
+})
+
+test('a malformed token is dropped rather than costing the whole canon, and the list is capped at 64', () => {
   assert.equal(
     capabilitiesFetchPath('0.56.0', ['boards_playbook', 'Bad Token', 'a,b', '9lives']),
     'integrations/capabilities?channel=claude&daemonVersion=0.56.0&capabilities=boards_playbook',
   )
-  const many = Array.from({ length: 40 }, (_, i) => `cap_${i}`)
+  const many = Array.from({ length: 70 }, (_, i) => `cap_${i}`)
   const path = capabilitiesFetchPath('0.56.0', many)
   const query = new URLSearchParams(path.slice(path.indexOf('?') + 1))
   const sent = query.get('capabilities')!.split(',')
-  assert.equal(sent.length, 32)
+  assert.equal(sent.length, 64)
   assert.equal(sent[0], 'cap_0')
-  assert.equal(sent[31], 'cap_31')
+  assert.equal(sent[63], 'cap_63')
 })
 
 // The ONE caller (W1 close 2, review T4). Every case above tests the pure

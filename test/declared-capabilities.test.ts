@@ -56,7 +56,7 @@ test('the list stays inside the backend ArrayMaxSize of 64 (raised from 32 on 20
   for (const canInjectGoal of SHAPES) {
     assert.ok(declaredCapabilities({ canInjectGoal, floorHook: true, authMode: 'pairing' }).length <= 64)
     // The fullest shape this daemon can be in: every optional token on.
-    const fullest = declaredCapabilities({ canInjectGoal, floorHook: true, personLanes: true, modelEffortPicker: true, threads: true, authMode: 'pairing', platform: 'darwin' })
+    const fullest = declaredCapabilities({ canInjectGoal, floorHook: true, privateHook: true, groupLevels: true, personLanes: true, modelEffortPicker: true, threads: true, authMode: 'pairing', platform: 'darwin' })
     assert.ok(fullest.length <= 64, `${fullest.length} tokens`)
   }
 })
@@ -856,6 +856,40 @@ test('hard_floor_rules_2 rides with hard_floor, and only with it', () => {
   }
 })
 
+/**
+ * run_end (the end_run tool): the server offers a quiet end only to a daemon
+ * whose pairing declared it. end_run is refused in every session with no
+ * private turn hook, so the hook decides it and an absent answer reads as no.
+ * The floor hook does not decide it, and an API key install has no pairing the
+ * server could read it from.
+ */
+test('run_end is declared once on a pairing whose private turn hook is live, and nowhere else', () => {
+  for (const canInjectGoal of SHAPES) {
+    for (const floorHook of [true, false]) {
+      const declared = declaredCapabilities({ canInjectGoal, floorHook, privateHook: true, authMode: 'pairing' })
+      assert.equal(declared.filter((token) => token === 'run_end').length, 1, `floor hook ${floorHook}`)
+      for (const shape of [
+        { privateHook: false, authMode: 'pairing' as const },
+        { authMode: 'pairing' as const },
+        { privateHook: true, authMode: 'apikey' as const },
+      ]) {
+        assert.equal(declaredCapabilities({ canInjectGoal, floorHook, ...shape }).includes('run_end'), false, JSON.stringify(shape))
+      }
+      assert.deepEqual(
+        declared.filter((token) => token !== 'run_end'),
+        [...declaredCapabilities({ canInjectGoal, floorHook, authMode: 'pairing' })],
+        'nothing else moves',
+      )
+    }
+  }
+})
+
+test('the heartbeat reads the private turn hook on every beat, so a hook proven after boot declares run_end', () => {
+  const server = readFileSync(join(import.meta.dirname, '..', 'server.ts'), 'utf8').replace(/\r\n/g, '\n')
+  // Inside the thunk, so PRIVATE_HOOK.registered (a getter, lib/private-hook-presence.ts) is asked per beat.
+  assert.match(server, /capabilities: \(\) => \[\s*\.\.\.declaredCapabilities\(\{[^}]*privateHook: PRIVATE_HOOK\.registered,[^}]*\}\)/)
+})
+
 // -- Threads phase 1: message_threads, thread_sessions, asides ----------------
 
 /**
@@ -897,8 +931,8 @@ test('no thread token on Windows in phase 1, nor where threads cannot run', () =
 
 test('the fullest declaration, every token in its place, is exactly this list', () => {
   assert.deepEqual(
-    [...declaredCapabilities({ canInjectGoal: true, floorHook: true, personLanes: true, modelEffortPicker: true, threads: true, authMode: 'pairing', platform: 'darwin' })],
-    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'mission_goal_loop', 'mission_goal_uncapped', 'mission_pause', 'stop_pauses_mission', 'person_lanes', 'lane_memory_rpc', 'model_effort_picker', 'message_threads', 'thread_sessions', 'asides', 'group_threads'],
+    [...declaredCapabilities({ canInjectGoal: true, floorHook: true, privateHook: true, personLanes: true, modelEffortPicker: true, threads: true, authMode: 'pairing', platform: 'darwin' })],
+    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'run_end', 'mission_goal_loop', 'mission_goal_uncapped', 'mission_pause', 'stop_pauses_mission', 'person_lanes', 'lane_memory_rpc', 'model_effort_picker', 'message_threads', 'thread_sessions', 'asides', 'group_threads'],
   )
 })
 

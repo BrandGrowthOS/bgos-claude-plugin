@@ -84,20 +84,20 @@ test('an empty declaration sends no capabilities key, exactly the old path', () 
   )
 })
 
-test('a malformed token is dropped rather than costing the whole canon, and the list is capped at 32', () => {
+test('a malformed token is dropped rather than costing the whole canon, and the list is capped at 64', () => {
   // The backend's capabilities query DTO refuses the WHOLE fetch on a
   // malformed list, and a refused fetch costs the agent the live canon.
   assert.equal(
     capabilitiesFetchPath('0.47.0', ['permission_card', 'Bad Token', 'a,b', '9lives']),
     'integrations/capabilities?channel=claude&daemonVersion=0.47.0&capabilities=permission_card',
   )
-  const many = Array.from({ length: 40 }, (_, i) => `cap_${i}`)
+  const many = Array.from({ length: 70 }, (_, i) => `cap_${i}`)
   const path = capabilitiesFetchPath('0.47.0', many)
   const query = new URLSearchParams(path.slice(path.indexOf('?') + 1))
   const sent = query.get('capabilities')!.split(',')
-  assert.equal(sent.length, 32)
+  assert.equal(sent.length, 64)
   assert.equal(sent[0], 'cap_0')
-  assert.equal(sent[31], 'cap_31')
+  assert.equal(sent[63], 'cap_63')
 })
 
 // The ONE caller. Every case above tests the pure helper; the call that runs
