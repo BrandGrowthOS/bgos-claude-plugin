@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { AgentProfileCoordinatorClient } from '../lib/browser-profile-companion-client.mjs'
 const require = createRequire(import.meta.url)
 const codec = require('../lib/browser-profile-core/crypto.js')
@@ -71,6 +73,46 @@ test('a timed-out unresolved network operation retains the one physical request 
   await assert.rejects(f.client.pending(42, 'boot'), { code: 'profile_companion_request_busy' }); assert.equal(f.calls.length, 1)
   release(response({ intents: [], truncated: false })); blocked = false; await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(await f.client.pending(42, 'boot'), { intents: [], truncated: false })
+})
+test('a held setup question sends waitMs, waits that much longer than the timeout, and a dropped one frees its slot', async () => {
+  const held = (ms: number) => async (_url: string, options: RequestInit) => new Promise<Response>((resolve, reject) => { const timer = setTimeout(() => resolve(response({ intents: [], truncated: false })), ms); options.signal!.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')) }, { once: true }) })
+  const f = fixture(held(120), 60)
+  await assert.rejects(f.client.pending(42, 'boot'), { code: 'profile_companion_connection_unavailable' }); await f.client.whenDrained()
+  assert.deepEqual(JSON.parse(String(f.calls[0].options.body)), { assistantId: 42, bootId: 'boot' })
+  assert.deepEqual(await f.client.pending(42, 'boot', { waitMs: 2000 }), { intents: [], truncated: false })
+  assert.deepEqual(JSON.parse(String(f.calls[1].options.body)), { assistantId: 42, bootId: 'boot', waitMs: 2000 })
+  for (const waitMs of [-1, 1.5, 45001, '2000' as any]) await assert.rejects(f.client.pending(42, 'boot', { waitMs }), { code: 'profile_companion_scope_invalid' })
+  const g = fixture(held(60_000)), abort = new AbortController(), asked = assert.rejects(g.client.pending(42, 'boot', { waitMs: 25000, signal: abort.signal }), { code: 'profile_companion_connection_unavailable' })
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(g.calls.length, 1); abort.abort(); await asked; await g.client.whenDrained()
+  assert.deepEqual(g.client.activity(), { pendingPhysicalOperations: 0, cleanupUnknown: false })
+})
+for (const when of ['while its body is read', 'before its body is read']) test(`a held setup question dropped after the headers, ${when}, counts as clean and the next one is asked`, async t => {
+  let stall = true
+  const server = createServer((request, reply) => { request.resume(); reply.writeHead(201, { 'content-type': 'application/json' }); if (stall) reply.write('{"intents":'); else reply.end('{"intents":[],"truncated":false}') })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => { server.closeAllConnections(); server.close() })
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, abort = new AbortController()
+  const f = fixture(async (url, options) => {
+    const reply = await fetch(origin + new URL(url).pathname, options)
+    if (stall) { if (when === 'before its body is read') abort.abort(); else setTimeout(() => abort.abort(), 50) }
+    return reply
+  })
+  const asked = await f.client.pending(42, 'boot', { waitMs: 25000, signal: abort.signal }).then(() => 'answered', error => error.code ?? String(error))
+  assert.equal(asked, 'profile_companion_connection_unavailable'); await f.client.whenDrained()
+  assert.deepEqual(f.client.activity(), { pendingPhysicalOperations: 0, cleanupUnknown: false })
+  stall = false; assert.deepEqual(await f.client.pending(42, 'boot', { waitMs: 25000 }), { intents: [], truncated: false })
+})
+test('a held setup question dropped before the headers reports a lost connection, not an error of its own', async t => {
+  const server = createServer(request => { request.resume() })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => { server.closeAllConnections(); server.close() })
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, abort = new AbortController()
+  const f = fixture((url, options) => fetch(origin + new URL(url).pathname, options)); setTimeout(() => abort.abort(), 50)
+  await assert.rejects(f.client.pending(42, 'boot', { waitMs: 25000, signal: abort.signal }), { code: 'profile_companion_connection_unavailable' })
+})
+test('a dropped question whose response cannot be cancelled still counts as unconfirmed', async () => {
+  const abort = new AbortController()
+  const f = fixture(async () => { abort.abort(); return new Response(new ReadableStream({ cancel() { throw Error('PRIVATE_CLEANUP_FAILURE') } })) })
+  await assert.rejects(f.client.pending(42, 'boot', { waitMs: 25000, signal: abort.signal }), { code: 'profile_companion_cleanup_unconfirmed' })
+  assert.deepEqual(f.client.activity(), { pendingPhysicalOperations: 1, cleanupUnknown: true })
 })
 test('activity keeps a late response cancellation reserved and clears only after positive settlement',async()=>{
   let reply!:(value:Response)=>void,finish!:()=>void,cancelling=false

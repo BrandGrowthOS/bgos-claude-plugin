@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.92
+
+A computer that runs your agents asks HOAI far less often whether you want to set up a browser on it: about once every 26 seconds instead of every 6, or every 2 to 3 once a browser was set up there. HOAI now holds that question open and answers it the moment you ask, so a setup request still reaches the computer at once. A connection lost halfway through that answer no longer stops browser setup until the agent's browser program is restarted.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
