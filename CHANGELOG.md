@@ -16,7 +16,7 @@ When you switch the Claude login after an agent hit its usage limit, the Helper 
 
 When the Claude login on a computer changes, you now get one message about it, and no longer one from every agent. It names the agents that are back by then. Its agents agree among themselves which one writes to you. If that one cannot reach you, another does it about a minute later. The next login change gives you a new message, and so does each other computer. An agent you put on a saved Claude account in the app still tells you about itself.
 
-While Claude Code leaves the plugin out after a slow start and HOAI cannot undo that, the Helper also holds its own restart of an agent on a new login until it can work. That wait uses up none of its three tries, and the agent is restarted as soon as the wait is over, also when it had just refused the Helper's Enter. You get no message asking you to tap Restart in that time, and a Fix in that time says how long the wait still is.
+While Claude Code leaves the plugin out after a slow start and HOAI cannot undo that, the Helper also holds its own restart of an agent on a new login until it can work. That wait uses up none of its three tries, and you get no message asking you to tap Restart during it. When the wait is over, the Helper restarts the agents it looks after once they are quiet, as a rule also an agent that had just refused the Helper's Enter. A Fix that runs into the wait says how long it still is.
 
 ## 0.92.88
 

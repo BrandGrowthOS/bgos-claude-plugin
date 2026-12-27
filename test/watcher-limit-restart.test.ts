@@ -1044,7 +1044,7 @@ test('Claude Code leaves HOAI out after a slow start and the note cannot be take
     assert.equal(w.notice('912'), null, 'the owner is not asked to tap Restart for a restart the Helper makes itself')
     w.set(w.now() + 4 * MIN)
   }
-  assert.ok(w.logs.some((line) => /limit-watch 912: .*Claude Code leaves HOAI out until 2026-12-21T07:16:00\.000Z/.test(line)), w.logs.join('\n'))
+  assert.ok(w.logs.some((line) => /limit-watch 912: .*Claude Code leaves HOAI out until 2026-12-21T07:16:00\.000Z after a slow start; not restarted now, and no try is written$/.test(line)), w.logs.join('\n'))
   // The first look after the 15 minutes: no half hour to wait, and it is the first of its three.
   const out = await w.pass()
   assert.equal(out['912'].outcome, 'restarted')
@@ -1144,6 +1144,10 @@ test('a turn got through between the Enter and the refusal, while Claude Code le
   assert.equal(typeof w.watch('912').loginProofOff?.since, 'string', 'the login proof is written off, as without the wait')
   assert.equal(w.watch('912').limitRestart, undefined, 'and no try is spent on a restart that is not made')
   assert.match(said(w, '912'), /still refuses .* waits for the limit to reset at 2026-12-27 10:10 UTC/)
+  // The Helper's log says what was decided here, not that nothing is spent or that a restart follows.
+  const heldLines = w.logs.filter((line) => /Claude Code leaves HOAI out until/.test(line))
+  assert.ok(heldLines.length > 0, w.logs.join('\n'))
+  for (const line of heldLines) assert.match(line, /; that restart is not made: the login proof is written off, so only the reset counts$/)
   for (const later of [5 * MIN, 20 * MIN, 45 * MIN]) {
     w.set(SWAP_AT + later)
     assert.equal((await w.pass())['912'].outcome, 'limited')

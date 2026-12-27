@@ -1938,7 +1938,7 @@ test('restartlimit1: while Claude Code leaves HOAI out, the sweep restarts no li
   assert.deepEqual(keys, [])
   assert.equal(notice, null, 'no "Tap Restart now" for a restart the Helper makes itself a few minutes later')
   assert.equal(JSON.parse(fs.readFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`)!).agents['912'].limitRestart, undefined, 'no try is spent')
-  assert.ok(run.logs.some((line: string) => /limit-watch 912: .*Claude Code leaves HOAI out until .*nothing is spent/.test(line)), run.logs.join('\n'))
+  assert.ok(run.logs.some((line: string) => /limit-watch 912: .*Claude Code leaves HOAI out until .*; not restarted now, and no try is written$/.test(line)), run.logs.join('\n'))
   assert.notEqual(keepAliveRecord(fs)?.reason, 'limit_restart')
 })
 

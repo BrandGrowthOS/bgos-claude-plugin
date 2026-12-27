@@ -431,7 +431,10 @@ Not covered, each left as it was before this section:
 
 - A turn that got through between the Enter and the refusal. No later look would know that refusal
   (`loginProofMissedLater` wants no real turn since the Enter), so there nothing is put off: the login proof is
-  written off, no restart is made, and the owner is told that only the reset counts.
+  written off, no restart is made, and the owner is told that only the reset counts. The owner's Restart would
+  bring the agent back once Claude Code's note is gone; the notice does not say so.
+- An agent the Helper's own pass does not look after gets no later look, so its held restart is made only by the
+  owner's Restart. The check up's words end on that button for this reason.
 - A check up whose time is nearly over (`LIMIT_RESTART_MIN_MS`) writes the login proof off with no restart, where
   the same limit answered the Enter.
 - The wait has no end of its own. It lasts as long as Claude Code's note does, and the sweep tells the owner nothing
