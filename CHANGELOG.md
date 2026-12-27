@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.89
+
+When you answer a question card, your agent can use the browser and fill from your vault for the message the question came from, for 90 seconds. Those 90 seconds now count from the moment you answered. Before, they counted from when the agent got your answer, so an answer that reached a busy agent minutes later still gave it the full time. Now, once 90 seconds have passed since your answer, the agent asks you first. On a card with several questions, your last answer counts.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.

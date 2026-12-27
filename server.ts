@@ -15039,12 +15039,14 @@ function announceCompleteAsks(via: string): void {
     // from disk or answered by another daemon is announced, but opens no
     // owner turn. Judged now, before any later merge of the file.
     const ownerAnswered = askTracker.answeredByOwner(ask.askId, USER_ID)
+    // The window counts from the newest answer, however late it was read or the card is built.
+    const answeredAt = askTracker.answeredAt(ask.askId)
     void trackMessageOperation(() =>
       channelNotify(() => ({
           // The owner's own answer (ownerAnswered above) opens, or keeps, an
           // owner turn once, under its ask:<id> fire (the owner answer rule).
           // Any other answer is noted like any other untracked card, as before.
-          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt: null, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
+          content: privateTapCardNoting({ tracker: privateTurns, lane: 'ask', ownerUserId: USER_ID, chatId: ask.chatId, messageId: ask.questions[0]?.messageId, tapperUserId: null, humanPrincipal: isHumanClick(null), answeredAt, receivedAt: Date.now(), callbackData: '', customText: null, posted: false, askId: ask.askId, ownerAnswered, content: event.content }),
           meta: event.meta,
         }), { action: { chatId: ask.chatId, userId: askTracker.otherAnswerer(ask.askId, USER_ID) } }),
     )
