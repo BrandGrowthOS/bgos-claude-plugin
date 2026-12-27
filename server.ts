@@ -236,7 +236,7 @@ import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoard
 import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
 import { createPrivateTurnTracker, emailSendBasis, ownerOnlyTurn, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
-import { createOwnerWakes, isOwnerOnlyTurn, scheduledWakeTaskId } from './lib/private-turn.mjs'
+import { createOwnerWakes, isOwnerOnlyTurn, loopsAnyTurnEnabled, requireLoopTurn, scheduledWakeTaskId } from './lib/private-turn.mjs'
 import {
   AGENT_EMAIL_OUTBOUND_FILES_PATH,
   AGENT_EMAIL_SEND_APPROVALS_PATH,
@@ -1957,6 +1957,11 @@ const BOARD_FILES_ROOT = pathJoin(BOARD_FILES_WORKDIR, '.hoai', 'board-files')
 const BOARD_FILES_SWEEP_MS = 10 * 60_000
 void sweepBoardFiles(BOARD_FILES_ROOT).catch(() => 0)
 setInterval(() => void sweepBoardFiles(BOARD_FILES_ROOT).catch(() => 0), BOARD_FILES_SWEEP_MS).unref()
+
+// loops_due, loop_open, loop_set and loop_close in a turn with no verified
+// sender (a peer's, a card's; lib/private-turn.mjs requireLoopTurn). Off unless
+// HOAI_LOOPS_ANY_TURN is exactly true.
+const LOOPS_ANY_TURN_ON = loopsAnyTurnEnabled(process.env)
 
 // make_assigned_image (lib/vault-key/tool.mjs): one picture through the owner's
 // desktop holder with the key the owner assigned to this agent. Off unless
@@ -7492,6 +7497,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // The tool's name rides along: a consult on a call the agent placed runs lookups only (2026-12-14).
       privateCall = req.params.name.startsWith('boards_')
         ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns, toolName: req.params.name })
+        // The loop tools also run in a turn with no verified sender while HOAI_LOOPS_ANY_TURN is on (requireLoopTurn).
+        : ['loops_due', 'loop_set', 'loop_close', 'loop_open'].includes(req.params.name)
+        ? requireLoopTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name, loopRef: req.params.arguments?.loop, anyTurn: LOOPS_ANY_TURN_ON })
         : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name, req.params.arguments?.loop)
       if (req.params.name === 'watch_service' && req.params.arguments?.action !== 'list') {
         ownerWatch = isOwnerOnlyTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
@@ -7510,7 +7518,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       try {
         if (lockHeld) log(`private turn: refused ${req.params.name}: ${privateTurns.explain({ markerPaths: PRIVATE_MARKER_PATHS })}`)
       } catch { /* A diagnostic line never changes the refusal. */ }
-      const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : String((err as Error).message)
+      // A loop tool refused by the turn aware rule also names who made the turn not the owner's, as those tools do.
+      const attribution = typeof (err as { attribution?: unknown }).attribution === 'string' ? ` ${(err as { attribution: string }).attribution}` : ''
+      const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : `${String((err as Error).message)}${attribution}`
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
   } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply', 'list_peers'].includes(req.params.name)) {

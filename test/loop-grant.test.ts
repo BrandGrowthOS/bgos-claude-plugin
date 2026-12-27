@@ -78,7 +78,11 @@ function host(t: TestContext) {
   }
   const headers = (tool = 'loops_due', loop?: string) =>
     turns.requirePrivateTurn(tracker, markerPaths, OWNER, tool, loop).headers as Record<string, string>
-  return { tracker, markerPaths, deliver, begin, stop, headers, advance: (ms: number) => { clock += ms } }
+  // The gate the four loop tools go through, as server.ts calls it.
+  const loops = (tool = 'loops_due', loopRef?: string, anyTurn = true) =>
+    (turns as any).requireLoopTurn({ requirePrivateTurn: turns.requirePrivateTurn, tracker, markerPaths, ownerUserId: OWNER, toolName: tool, loopRef, anyTurn })
+      .headers as Record<string, string>
+  return { tracker, markerPaths, deliver, begin, stop, headers, loops, advance: (ms: number) => { clock += ms } }
 }
 
 for (const transport of ['ws', 'stream', 'poll']) {
@@ -200,6 +204,140 @@ test('an unnamed due wake can use only its grant and never opens general private
   assert.throws(() => h.headers())
 })
 
+const refused = { message: turns.PRIVATE_TURN_REFUSAL }
+
+test('loop tools in any turn: an unnamed due wake still reaches only its own loop', t => {
+  for (const anyTurn of [true, false]) {
+    const h = host(t)
+    const prompt = h.deliver(wake(fixtures.second, null))
+    h.begin(prompt)
+    const none = () => {
+      assert.throws(() => h.loops('loop_open', undefined, anyTurn), refused)
+      assert.throws(() => h.loops('loop_set', 'L-4', anyTurn), refused)
+      assert.throws(() => h.loops('loop_close', 'L-2', anyTurn), refused)
+    }
+    assert.equal(h.loops('loops_due', undefined, anyTurn)[HEADER], second)
+    assert.equal(h.loops('loop_set', 'l-3', anyTurn)[HEADER], second)
+    assert.equal(h.loops('loop_close', '3', anyTurn)[HEADER], second)
+    none()
+    // The end of its twenty minutes ends the grant. It never turns into more than the grant gave.
+    h.advance(TTL)
+    none()
+    assert.throws(() => h.loops('loops_due', undefined, anyTurn), refused)
+    assert.throws(() => h.loops('loop_set', 'L-3', anyTurn), refused)
+    // The wake's turn is over at the Stop, and what it held with it.
+    h.stop()
+    if (anyTurn) assert.deepEqual(h.loops('loop_open'), {})
+    else assert.throws(() => h.loops('loop_open', undefined, false), refused)
+  }
+})
+
+test('loop tools in any turn: a message landing in an unnamed wake turn does not widen it', t => {
+  const h = host(t)
+  h.begin(h.deliver(wake(fixtures.second, null)))
+  h.deliver({ ...wake(), senderType: 'agent' })
+  assert.throws(() => h.loops('loop_open'), refused)
+  h.stop()
+  h.begin(h.deliver({ ...wake(), senderType: 'agent' }))
+  assert.deepEqual(h.loops('loop_open'), {})
+})
+
+test('loop tools in any turn: an unnamed digest reaches only the loops on its lines', t => {
+  const h = host(t)
+  h.begin(h.deliver(wake(fixtures.digest, null)))
+  assert.equal(h.loops('loop_set', 'L-2')[HEADER], first)
+  assert.equal(h.loops('loop_set', 'L-3')[HEADER], second)
+  for (const [tool, loop] of [['loop_close', 'L-4'], ['loop_open'], ['loops_due']]) assert.throws(() => h.loops(tool, loop), refused)
+})
+
+test('loop tools in any turn: named turns answer as the strict gate does', t => {
+  const h = host(t)
+  h.begin(h.deliver(wake()))
+  for (const [tool, loop] of [['loops_due'], ['loop_open'], ['loop_set', 'L-2'], ['loop_set', 'L-3']]) {
+    assert.deepEqual(h.loops(tool, loop), h.headers(tool, loop))
+  }
+  const member = host(t)
+  member.begin(member.deliver(wake(fixtures.single, 'user_member')))
+  assert.deepEqual(member.loops('loop_open'), { 'X-BGOS-Acting-User': 'user_member' })
+})
+
+// The kinds of turn the switch opens, each delivered through the production expression on every rail.
+for (const transport of ['ws', 'stream', 'poll']) {
+  test(transport + ' turns that name no person run the loop tools as the owner only with the switch on', t => {
+    const ordinary = { ...fixtures.single, title: 'Daily summary', text: 'Daily summary\nWrite the summary.' }
+    for (const [kind, frame] of [
+      ['a peer agent', { ...wake(ordinary, null), senderType: 'agent' }],
+      ['a room agent', { ...wake(ordinary, null), senderType: 'room_agent' }],
+      ['an outside email', { ...wake(ordinary, null), senderType: 'external_email' }],
+      ['an unnamed system card', wake(ordinary, null)],
+      ['a message with no sender id', { ...wake(ordinary, null), senderType: 'user' }],
+    ] as const) {
+      const h = host(t)
+      h.begin(h.deliver(frame, transport))
+      for (const tool of ['loops_due', 'loop_open', 'loop_set', 'loop_close']) {
+        assert.throws(() => h.loops(tool, 'L-2', false), refused, kind + ', switch off')
+        assert.deepEqual(h.loops(tool, 'L-2'), {}, kind)
+      }
+    }
+  })
+}
+
+test('loop tools in any turn: a voice card the server did not stamp runs them too, and off it is refused as on a call', t => {
+  const h = host(t)
+  h.begin(h.tracker.deliver({ content: 'Asked on a call', actingUserId: null, chatId: '5', consult: { consultId: 'c-1', deadline: null } }))
+  assert.throws(() => h.loops('loop_open', undefined, false), { message: turns.PRIVATE_TURN_CALL_REFUSAL })
+  assert.deepEqual(h.loops('loop_open'), {})
+})
+
+test('loop tools in any turn: a card with no delivery behind it runs them, a reaction that is not the owner\'s does not', t => {
+  for (const [kind, meta, admitted] of [
+    ['a meeting line', { event_type: 'meeting_turn', chat_id: '5' }, true],
+    ['the owner\'s reaction', { event_type: 'reaction', chat_id: '5', user_id: OWNER }, true],
+    ['another person\'s reaction', { event_type: 'reaction', chat_id: '5', user_id: 'user_member' }, false],
+    ['a reaction nobody is named for', { event_type: 'reaction', chat_id: '5' }, false],
+  ] as const) {
+    const h = host(t)
+    const card = kind + ' ' + turns.PRIVATE_RAW_CARD_TAG
+    h.tracker.rawCard(card, meta)
+    h.begin(card)
+    assert.throws(() => h.loops('loop_open', undefined, false), refused, kind + ', switch off')
+    if (admitted) assert.deepEqual(h.loops('loop_open'), {}, kind)
+    else assert.throws(() => h.loops('loop_open'), /it is not done as the owner/, kind)
+  }
+  // Another person's button tap records no person in the turn, for these tools as for the other turn aware ones.
+  const h = host(t)
+  h.begin('Button tapped' + h.tracker.noteTap({ chatId: '5', messageId: 9, tapperUserId: 'user_member', person: true }))
+  assert.throws(() => h.loops('loop_open', undefined, false), refused)
+  assert.deepEqual(h.loops('loop_open'), {})
+})
+
+test('loop tools in any turn: a wake that came with no usable grant is an ordinary card', t => {
+  const late = host(t)
+  late.advance(TTL)
+  late.begin(late.deliver(wake(fixtures.second, null)))
+  assert.throws(() => late.loops('loop_open', undefined, false), refused)
+  assert.deepEqual(late.loops('loop_open'), {}, 'delivered after its twenty minutes')
+  const again = host(t)
+  const frame = wake(fixtures.second, null)
+  again.begin(again.deliver(frame))
+  assert.equal(again.loops()[HEADER], second)
+  again.stop()
+  again.begin(again.deliver(frame))
+  assert.throws(() => again.loops('loop_open', undefined, false), refused)
+  assert.deepEqual(again.loops('loop_open'), {}, 'a replay of it')
+})
+
+test('loop tools in any turn: a read-only consult limits them only until the consult ends', t => {
+  const h = host(t)
+  const consult = { consultId: 'c-2', deadline: fired + 60_000, scope: 'read' as const }
+  h.begin(h.tracker.deliver({ content: 'Asked on a call', actingUserId: OWNER, chatId: '5', consult }))
+  assert.deepEqual(h.loops('loops_due'), {})
+  assert.throws(() => h.loops('loop_open'), { message: turns.PRIVATE_TURN_READ_ONLY_REFUSAL })
+  h.tracker.endConsult('c-2')
+  assert.throws(() => h.loops('loop_open', undefined, false), { message: turns.PRIVATE_TURN_CALL_REFUSAL })
+  assert.deepEqual(h.loops('loop_open'), {})
+})
+
 test('the fire clock bounds the grant even when the card was delayed', t => {
   const h = host(t)
   h.advance(60_000)
@@ -291,4 +429,31 @@ test('a read-only voice turn can list loops and cannot change them', () => {
   for (const tool of ['loop_open', 'loop_close', 'loop_set']) {
     assert.throws(() => turns.requirePrivateTurn(tracker, [], OWNER, tool), { message: turns.PRIVATE_TURN_READ_ONLY_REFUSAL })
   }
+  for (const anyTurn of [true, false]) {
+    const gate = (toolName: string) => (turns as any).requireLoopTurn({
+      requirePrivateTurn: turns.requirePrivateTurn, tracker, markerPaths: [], ownerUserId: OWNER, toolName, anyTurn,
+    })
+    assert.deepEqual(gate('loops_due').headers, {})
+    for (const tool of ['loop_open', 'loop_close', 'loop_set']) {
+      assert.throws(() => gate(tool), { message: turns.PRIVATE_TURN_READ_ONLY_REFUSAL })
+    }
+  }
+})
+
+test('loop tools in any turn: only the missing turn falls through, any other failure stays a refusal', () => {
+  const tracker = { current: () => null, turnSenders: () => ({ prompt: null, people: [] }) }
+  const gate = (requirePrivateTurn: () => never) => (turns as any).requireLoopTurn({
+    requirePrivateTurn, tracker, markerPaths: [], ownerUserId: OWNER, toolName: 'loop_open', anyTurn: true,
+  })
+  assert.throws(() => gate(() => { throw new Error('marker unreadable') }), { message: 'marker unreadable' })
+})
+
+test('HOAI_LOOPS_ANY_TURN is on only when it is exactly true', () => {
+  const { loopsAnyTurnEnabled } = turns as any
+  for (const value of [undefined, '', '1', 'TRUE', 'True', ' true', 'true ', 'yes', 'on']) {
+    assert.equal(loopsAnyTurnEnabled({ HOAI_LOOPS_ANY_TURN: value }), false, JSON.stringify(value))
+  }
+  assert.equal(loopsAnyTurnEnabled({}), false)
+  assert.equal(loopsAnyTurnEnabled({ HOAI_LOOPS_ANY_TURN: 'true' }), true)
+  assert.match(source, /\nconst LOOPS_ANY_TURN_ON = loopsAnyTurnEnabled\(process\.env\)\n/)
 })
