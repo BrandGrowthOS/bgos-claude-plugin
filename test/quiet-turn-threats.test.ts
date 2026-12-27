@@ -187,7 +187,7 @@ function machine(t: any) {
    * `hookAtBoot`: what server.ts's boot read of the settings files found (PRIVATE_HOOK). Left out, the harness
    * leaves the hook out of the hold's switch, as every test before the hook boot fix (QUIETTURN4) did.
    */
-  function daemon({ server = true, hookAtBoot }: { server?: boolean; hookAtBoot?: boolean } = {}) {
+  function daemon({ server = true, hookAtBoot, ownerFirst = false }: { server?: boolean; hookAtBoot?: boolean; ownerFirst?: boolean } = {}) {
     const inbox: string[] = []
     const built: string[] = []
     let busy = false
@@ -206,6 +206,7 @@ function machine(t: any) {
       trusted: () => tracker.quiet(), deliveryOf: (card: unknown) => tracker.deliveryOf(card), ownerUserId: OWNER,
       idle: () => !busy, now: () => clock.now, setTimer: timers.setTimer, clearTimer: timers.clearTimer,
       enabled: () => server && (hook === null || hook.live()),
+      ownerFirst: () => ownerFirst,
     })
     // server.ts's chain: the raw card record, the scheduled run hold, the quiet hold. A released card goes round again.
     const chain: { notify?: (n: unknown) => unknown } = {}
@@ -1016,6 +1017,45 @@ test('QUIETTURN4: a boot that found the hook holds from the first card, as befor
   assert.equal(d.inbox.length, 1)
   assert.equal(d.gate().actingUserId, OWNER)
   assert.equal(m.lines.filter((line) => /private turn hook is live/.test(line)).length, 0, 'nothing new to say')
+})
+
+// ── The owner's message first (BGOS_OWNER_FIRST, mission 870) ─────────────────
+
+/** A peer's prompt runs, the owner types into it, and a second peer message comes. */
+async function ownerTypesIntoAPeersTurn(t: any, ownerFirst: boolean) {
+  const m = machine(t)
+  const d = m.daemon({ ownerFirst })
+  await d.send.peer('Data: first')
+  d.cli.prompt(d.inbox[0]!)
+  await d.send.owner('Stop that, and book the review.')
+  const second = d.send.peer('Data: second')
+  await flush()
+  return { d, second }
+}
+
+test('owner first: a peer message that comes after the owner typed waits until the owner\'s own prompt has run and stopped', async (t) => {
+  const { d, second } = await ownerTypesIntoAPeersTurn(t, true)
+  assert.equal(d.inbox.length, 2, 'the first peer message and the owner\'s')
+  d.cli.stop()
+  await flush()
+  assert.equal(d.inbox.length, 2, 'the peer\'s turn stopped: the owner\'s message is next')
+  d.cli.prompt(d.inbox[1]!)
+  await flush()
+  assert.equal(d.inbox.length, 2, 'and its turn is its own')
+  assert.equal(d.refusal(), null, 'nobody else\'s card came between, so the owner\'s prompt is the owner\'s own turn')
+  assert.equal(d.gate().actingUserId, OWNER)
+  d.cli.stop()
+  await second
+  assert.equal(d.inbox.length, 3, 'only then the second peer message')
+})
+
+test('owner first off, the default: the second peer message goes out at once, behind the owner\'s', async (t) => {
+  const { d, second } = await ownerTypesIntoAPeersTurn(t, false)
+  await second
+  assert.equal(d.inbox.length, 3)
+  d.cli.stop()
+  d.cli.prompt(d.inbox[1]!)
+  assert.equal(d.refusal(), PRIVATE_TURN_REFUSAL, 'and that message, sent before the owner\'s prompt began, costs the prompt its private actions')
 })
 
 test('with the server\'s switch on, the owner\'s stamped task goes out unmarked, and a task it did not stamp carries the untracked tag', async (t) => {

@@ -233,7 +233,7 @@ import { WATCH_TOOL_DECLS, handleWatchTool } from './lib/watch-service.js'
 import { removeLeftoverKeyFiles, vaultHostDir } from './lib/vault-host.mjs'
 import { ensureAutoHost } from './lib/vault-host-auto.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun, requireBoardsTurn, scheduleGrantOf } from './lib/schedule-grant-run.mjs'
-import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
+import { createQuietTurns, createServerQuietSwitch, holdChannelCardsDuringQuietTurn, ownerFirstEnabled, quietCardOf, quietTurnEnabled, voiceQuietCard } from './lib/quiet-turn.mjs'
 import { createPrivateTurnTracker, emailSendBasis, ownerOnlyTurn, PRIVATE_TURN_REFUSAL, PRIVATE_UNTRACKED_TAG, privateActor, privateBeginLine, privateSenderUserId, privateContextPath, privateLifeInherits, privateMarkerPath, privatePriorLife, privateRepeatLine, privateRevokeLine, publishPrivateContext, requireEmailSendTurn, requirePrivateTurn, turnAwarePrivateTurn, voiceDispatchActor } from './lib/private-turn.mjs'
 import { createFireLedger, createPostedButtons, privateFireKey, privateFiresPath, privateEndedLine, privateReplayLine, privateTapCard, privateUnrecordedLine } from './lib/private-turn.mjs'
 import { createOwnerWakes, isOwnerOnlyTurn, scheduledWakeTaskId } from './lib/private-turn.mjs'
@@ -12015,13 +12015,18 @@ const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPath
 // turn is ever admitted then), while this daemon does not hold the lock, with BGOS_QUIET_TURN=off, and until the
 // SERVER says on (serverQuiet above: its VOICE_ASK_STAMP switch).
 const QUIET_TURN_ENABLED = quietTurnEnabled(process.env.BGOS_QUIET_TURN)
+// BGOS_OWNER_FIRST (mission 870), off by default: the owner's typed message sent into a busy session makes later cards
+// wait as well, and what waited goes out by rank (the owner's words, their wakes, the rest).
+const OWNER_FIRST_ENABLED = ownerFirstEnabled(process.env.BGOS_OWNER_FIRST)
 const quietTurns = createQuietTurns({
   trusted: () => privateTurns.quiet(),
   deliveryOf: (card: unknown) => privateTurns.deliveryOf(card),
   ownerUserId: USER_ID,
-  // Between turns a card sent now starts a prompt of its own; mid turn it is injected or queued, and holds nothing yet.
+  // Between turns a card sent now starts a prompt of its own; mid turn it is injected or queued, and holds nothing yet
+  // (but the owner's typed message, with ownerFirst).
   idle: () => !hookTurnLive,
   enabled: () => QUIET_TURN_ENABLED && serverQuiet.on() && lockHeld && PRIVATE_HOOK.registered,
+  ownerFirst: () => OWNER_FIRST_ENABLED,
 })
 // At the four tap sites below, the owner's own tap (the tapper the server stamped is this agent's owner) names itself
 // `{ carried: true }`: it holds nobody's words but the owner's, so it passes the hold, and privateTapCard decides the rest.
