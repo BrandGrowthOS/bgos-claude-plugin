@@ -2,6 +2,18 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.89
+
+An agent you make the Super Agent of a computer can now use that role from chat. Until now HOAI showed you what a Super Agent may do, but the agent had no way to do any of it.
+
+Ask it what it can do and it reads the answer from HOAI: whether it is the Super Agent, which computer and plan it runs on, and what you allow. It can list your Claude and Codex plans with how much of each is used, move an agent on its computer to another plan, and suggest a ready agent when you type a need. Any agent can also move itself to a plan with more room when it is close to its own limit.
+
+Your limits in Vault, Subscriptions stay in charge. A move outside them, or one you did not ask for yourself, becomes a card you answer, and nothing moves until you do. A suggestion is a card too, and installs nothing. The agent never sees a key or a sign in.
+
+A Super Agent still cannot install an agent, change another agent's settings, help the Helper repair an agent, check disk space or remove an agent from chat. It now says so instead of guessing.
+
+Each part works only where HOAI has switched it on for you.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.

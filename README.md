@@ -1034,6 +1034,11 @@ the provider's address and key reach only that agent's `claude` process (see
 | `apps_list` | List the app connections the owner granted this agent (v0.91.19+) |
 | `apps_tools` | Search granted apps for actions and read their input schemas (v0.91.19+) |
 | `apps_run` | Run one action on a granted connection and wait for owner approval when required (v0.91.19+) |
+| `super_agent_status` | Whether this agent is its computer's Super Agent, the computer and plan it runs on, and what it may do now (v0.92.89+) |
+| `subscriptions_list` | List the owner's plans by name: which agents run on each, how much is used and how much room is left. Never a key or a sign in (v0.92.89+) |
+| `subscription_move` | As the Super Agent, move one agent on the same computer to another of the owner's plans. Outside the owner's limits it becomes a card they answer, and nothing moves (v0.92.89+) |
+| `subscription_move_self` | Near its own plan's limit, any agent moves itself to the plan with the most room on its computer, where the owner allows it (v0.92.89+) |
+| `super_agent_suggest` | As the Super Agent, suggest a ready catalog agent for a need the owner just typed. One card for the owner; it installs nothing (v0.92.89+) |
 | `complete_side_thread` | Legacy: mark a parent message's side-thread complete with a summary (use `complete_peer_thread` for new flows) |
 
 Claude Code retains all its built-in tools: `Bash`, `Read`, `Write`, `Edit`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, etc.

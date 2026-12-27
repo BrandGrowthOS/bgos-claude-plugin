@@ -33,6 +33,7 @@ import { createCardDeliveries, createTeachWindows } from '../../lib/skill-origin
 import { createGroupSummaryQueue, isOwnerCard, withGroupSummaries } from '../../lib/group-summary-queue.ts'
 import { createChatOwnership } from '../../lib/chat-ownership.ts'
 import { createPermissionRequestIds } from '../../lib/permission-request-ids.ts'
+import { subscriptionMoveTurn } from '../../lib/super-agent-tools.ts'
 import {
   PRIVATE_TURN_REFUSAL,
   createFireLedger,
@@ -657,11 +658,11 @@ export async function admitCall(host: Host, name: string, args?: Record<string, 
   const result = new Function(
     'req', 'lockHeld', 'privateTurns', 'PRIVATE_MARKER_PATHS', 'PRIVATE_HOOK', 'PRIVATE_HOOK_MISSING_REFUSAL', 'USER_ID', 'log',
     'requirePrivateTurn', 'turnAwarePrivateTurn', 'requireEmailSendTurn', 'PRIVATE_TURN_REFUSAL', 'recordPeerRefusal', 'pathDirname',
-    'CURSOR_FILE_PATH', 'ASSISTANT_ID', 'emailToolNeedsTurn', 'emailTurnRefusalText', 'requireBoardsTurn', 'scheduleGrantRuns', 'isOwnerOnlyTurn', admissionJs,
+    'CURSOR_FILE_PATH', 'ASSISTANT_ID', 'emailToolNeedsTurn', 'emailTurnRefusalText', 'requireBoardsTurn', 'scheduleGrantRuns', 'isOwnerOnlyTurn', 'subscriptionMoveTurn', admissionJs,
   )(
     { params: { name, ...(args === undefined ? {} : { arguments: args }) } }, true, host.tracker, host.markerPaths, { registered: true }, 'hook missing', OWNER, () => {},
     requirePrivateTurn, turnAwarePrivateTurn, requireEmailSendTurn, PRIVATE_TURN_REFUSAL, () => ({ line: '' }), () => '/s',
-    '/s/c', AGENT, emailToolNeedsTurn, emailTurnRefusalText, requireBoardsTurn, createScheduleGrantRuns(), privateTurn.isOwnerOnlyTurn,
+    '/s/c', AGENT, emailToolNeedsTurn, emailTurnRefusalText, requireBoardsTurn, createScheduleGrantRuns(), privateTurn.isOwnerOnlyTurn, subscriptionMoveTurn,
   )
   if (typeof result?.then === 'function') {
     const settled = await result
