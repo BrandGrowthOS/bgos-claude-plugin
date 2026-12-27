@@ -28,7 +28,10 @@ for (const kind of ['single', 'digest'] as const) {
     t => checkWake(t, kind))
 }
 
-async function checkWake(t: TestContext, kind: 'single' | 'digest') {
+test('with HOAI_LOOPS_ANY_TURN on, loops_due before any turn makes one paired request with no grant',
+  t => checkWake(t, 'single', true))
+
+async function checkWake(t: TestContext, kind: 'single' | 'digest', anyTurn = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'loop-mcp-')))
   const home = join(root, 'home'), folder = join(root, 'work')
   const assistantId = randomInt(1, 1000000), chatId = randomInt(1, 1000000)
@@ -87,6 +90,7 @@ async function checkWake(t: TestContext, kind: 'single' | 'digest') {
       CLAUDE_PLUGIN_ROOT: resolve(import.meta.dirname, '..'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
       CLAUDE_CODE_EXECPATH: join(root, 'absent'), BGOS_LAUNCH_CWD: folder, CLAUDE_PROJECT_DIR: folder,
       BGOS_AUTO_UPDATE: 'disabled', HOAI_BROWSER_HOST: 'off', BGOS_BOOT_HELLO: 'off',
+      ...(anyTurn ? { HOAI_LOOPS_ANY_TURN: 'true' } : {}),
     },
   })
   let log = ''
@@ -109,7 +113,15 @@ async function checkWake(t: TestContext, kind: 'single' | 'digest') {
     outputs.push(result)
     return result.isError === true
   }
+  if (anyTurn) {
+    assert.ok(!await call('loops_due'), 'admitted before any turn')
+    assert.deepEqual(seen, [{ path: prefix + '/due', paired: true, grant: undefined }])
+    assert.ok(await call('list_schedules'), 'the other private tools still need a verified turn')
+    assert.ok(!JSON.stringify(outputs).includes('loop-grant:'), 'a tool result contains a private handle')
+    return
+  }
   assert.ok(await call('loops_due'))
+  assert.deepEqual(seen, [], 'refused before any request')
   const fireId = 'scheduled-wake:1:' + new Date().toISOString()
   io.emit('inbound_message', {
     assistantId, userId, chatId, messageId: randomInt(1, 1000000), text, files: [], senderType: 'system', messageType: 'event',

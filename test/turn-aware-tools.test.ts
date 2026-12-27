@@ -166,11 +166,12 @@ test('a recipient message after a Stop reaches the goal continuation that runs w
   assert.equal(s.call().actingUserId, RECIPIENT, 'their own prompt is theirs')
 })
 
-function admit(name: string, tracker: unknown, lockHeld = true) {
+function admit(name: string, tracker: unknown, lockHeld = true, { anyTurn = false, markerPaths = [] as string[], hook = true } = {}) {
   let strictCalls = 0
   const result = execute(admissionSource + '\nreturn privateCall;', {
-    req: { params: { name } }, lockHeld, privateTurns: tracker, PRIVATE_MARKER_PATHS: [],
-    PRIVATE_HOOK: { registered: true }, PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: OWNER, log: () => {},
+    req: { params: { name } }, lockHeld, privateTurns: tracker, PRIVATE_MARKER_PATHS: markerPaths,
+    LOOPS_ANY_TURN_ON: anyTurn, requireLoopTurn: (privateTurn as any).requireLoopTurn,
+    PRIVATE_HOOK: { registered: hook }, PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: OWNER, log: () => {},
     requirePrivateTurn: (...args: any[]) => { strictCalls++; return (privateTurn as any).requirePrivateTurn(...args) },
     turnAwarePrivateTurn, requireBoardsTurn, scheduleGrantRuns: createScheduleGrantRuns(),
     recordPeerRefusal: () => ({ line: '' }), pathDirname: () => '/s', CURSOR_FILE_PATH: '/s/c', ASSISTANT_ID: 900,
@@ -206,6 +207,57 @@ test('boards, Artifacts, the vault, connected apps, service watches and schedule
     assert.equal(refused?.isError, true, `${name}: an unverified turn is refused, wherever it is`)
   }
   assert.match(admissionSource, /if \(req\.params\.name\.startsWith\('boards_'\) \|\| req\.params\.name\.startsWith\('artifact_'\) \|\| req\.params\.name\.startsWith\('vault_'\) \|\| req\.params\.name\.startsWith\('apps_'\) \|\| \['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read'\]\.includes\(req\.params\.name\)\) \{/, 'boards, Artifacts, the vault, connected apps, service watches and schedules keep the strict private-turn gate')
+})
+
+const LOOP_TOOLS = ['loops_due', 'loop_open', 'loop_set', 'loop_close']
+
+test('switch on: the loop tools run as the owner in a turn no named person reached, and in a peer turn', async (t) => {
+  const s = session(t)
+  s.prompt(s.deliver(null, 'a2a-55', true))
+  for (const name of LOOP_TOOLS) {
+    for (const [kind, tracker, markerPaths] of [
+      ['no turn', stubTracker(null, { prompt: null, people: [] }), []],
+      ['a peer turn', s.tracker, s.markerPaths],
+    ] as const) {
+      const on = admit(name, tracker, true, { anyTurn: true, markerPaths: [...markerPaths] })
+      const turn = await on.result
+      assert.equal(turn?.isError, undefined, `${name} in ${kind}: ${turn?.content?.[0]?.text}`)
+      assert.deepEqual([turn.actingUserId, turn.headers], [OWNER, {}], `${name} in ${kind}`)
+      assert.equal(on.strictCalls, 1, `${name} in ${kind}: the strict gate is asked first, once`)
+      const off = await admit(name, tracker, true, { markerPaths: [...markerPaths] }).result
+      assert.equal(off?.content?.[0]?.text, privateTurn.PRIVATE_TURN_REFUSAL, `${name} in ${kind}, switch off`)
+    }
+  }
+})
+
+test('switch on: the loop tools stay refused after another person, and on a daemon without the connection', async () => {
+  for (const name of LOOP_TOOLS) {
+    const shared = stubTracker(null, { prompt: null, people: [RECIPIENT] })
+    const refused = await admit(name, shared, true, { anyTurn: true }).result
+    assert.equal(refused?.isError, true, name)
+    assert.ok(String(refused.content[0].text).startsWith(`${TURN_AWARE_REFUSAL} This turn counts as ${RECIPIENT}`), `${name}: ${refused.content[0].text}`)
+    assert.equal((await admit(name, shared).result).content[0].text, privateTurn.PRIVATE_TURN_REFUSAL, `${name}, switch off`)
+    const passive = admit(name, stubTracker(null, null), false, { anyTurn: true })
+    assert.match((await passive.result).content[0].text, /does not hold the active agent connection/, name)
+    assert.equal(passive.strictCalls, 0, name)
+    // A named person's own verified turn is theirs, as today.
+    const own = await admit(name, stubTracker({ actingUserId: RECIPIENT, chatId: '20', turnId: 't' }, null), true, { anyTurn: true }).result
+    assert.deepEqual([own.actingUserId, own.headers], [RECIPIENT, { 'X-BGOS-Acting-User': RECIPIENT }], name)
+  }
+})
+
+test('switch on: with no private turn hook the loop tools stay refused, as the other private tools do', async () => {
+  for (const name of LOOP_TOOLS) {
+    const refused = await admit(name, stubTracker(null, { prompt: null, people: [] }), true, { anyTurn: true, hook: false }).result
+    assert.equal(refused?.content?.[0]?.text, 'hook missing', name)
+  }
+})
+
+test('switch on: no other private tool changes', async () => {
+  for (const name of ['schedule', 'list_schedules', 'cancel_schedule', 'watch_service', 'trigger_event_read', 'boards_list', 'artifact_create', 'vault_items', 'apps_run']) {
+    const refused = await admit(name, stubTracker(null, { prompt: null, people: [] }), true, { anyTurn: true }).result
+    assert.equal(refused?.content?.[0]?.text, privateTurn.PRIVATE_TURN_REFUSAL, name)
+  }
 })
 
 test('a prompt carrying several deliveries at once (queued messages, the boot sweep) counts every sender', (t) => {

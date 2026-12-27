@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.91
+
+An agent can now be allowed to list, open, change and close your open loops in any turn, for example while it works on another agent's message. This is off, and nothing changes until `HOAI_LOOPS_ANY_TURN` is set to exactly `true` for the plugin.
+
+While it is on, those four tools also run as you when an outside email, a message with no sender id, an automatic card, a voice card the server did not stamp or another person's button tap started the work. A turn that another person's own message or reaction reached is still never run as you, and a due loop that names nobody still reaches only itself in its own turn. After the plugin restarts in the middle of a turn, the tools wait until that turn ends. They also stay off when Claude Code does not have the plugin's private turn hook.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
