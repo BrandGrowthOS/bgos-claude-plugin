@@ -944,7 +944,9 @@ for (const mode of ['auto', 'limit']) {
       idle(r, { pendingPermissions: Number(i === 0) })
       await watcher.tick()
       const snap = await watcher.snapshot()
-      if (i > 0) assert.equal(snap.accounts.find(a => a.id === r.b)?.signedIn, i === 32)
+      // A failed read is reported as one, beside the last answer: never as signed out.
+      const { signedIn, signInRead } = snap.accounts.find(a => a.id === r.b)!
+      if (i > 0) assert.deepEqual([signedIn, signInRead], [true, i === 32 ? 'read' : 'failed'])
       if ([0, 1, 30, 31, 32].includes(i)) trace.push(snap.status)
     }
     assert.deepEqual(trace, Array(5).fill('failed'))

@@ -940,6 +940,48 @@ test('discovery waits for an unfinished sign-in refresh even when the heartbeat 
   assert.deepEqual(c.probes, [])
 })
 
+const reported = (c: Awaited<ReturnType<typeof computer>>) => c.calls.filter(call => call.path.endsWith('/heartbeat'))
+  .map(call => JSON.parse(call.options.body).env.watcherHealth.helperAccounts?.accounts.map((a: any) => [a.label, a.signedIn, a.signInRead]))
+const unreadable = async () => { throw Object.assign(new Error('fake'), { code: 'ETIMEDOUT' }) }
+
+test('a restarted Helper reports its saved logins by their last answers until its first check is through', async t => {
+  const c = await computer(t)
+  c.signOut(0)
+  let release!: () => void
+  const held = new Promise<void>(done => { release = done })
+  t.after(release)
+  c.server.statusRead = async () => held
+  await c.run(0)
+  c.server.statusRead = async () => {}
+  await c.run(1)
+  c.server.statusRead = async () => held
+  await c.run(2)
+  assert.deepEqual(reported(c), [
+    undefined, // Nothing was ever read here, and an older server would call that signed out.
+    [['Other', false, 'read'], ['Plan', true, 'read']],
+    [['Other', false, 'not_yet'], ['Plan', true, 'not_yet']],
+  ])
+  assert.deepEqual(c.reads(), [1], 'only a finished check starts a usage round')
+})
+
+test('a login whose sign in cannot be read is reported as it last was, posts no usage and settles no link', async t => {
+  const c = await computer(t)
+  await c.run(0)
+  c.server.statusRead = unreadable
+  const relinked = { ...linked, subscriptionId: randomUUID() }
+  c.server.links = [relinked]
+  c.measure(6)
+  await c.run(6)
+  assert.deepEqual(reported(c).at(-1), [['Other', true, 'failed'], ['Plan', true, 'failed']])
+  assert.deepEqual(c.posts().map(p => p.at), [0])
+  // Another account signed in while nothing could be read. The owner's new link is for that one.
+  c.server.statusRead = async () => {}
+  c.seats[1] = randomUUID()
+  c.measure(12)
+  await c.run(12)
+  assert.deepEqual(c.posts().map(p => [p.at, p.path]), [[0, `${vault}/${id}/usage`], [12, `${vault}/${relinked.subscriptionId}/usage`]])
+})
+
 test('only consecutive no-limits replies rest the login, across restarts', async t => {
   const c = await computer(t)
   c.measure(-12)
