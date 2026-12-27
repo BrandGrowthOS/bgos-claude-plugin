@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -45,10 +45,11 @@ function host(t: TestContext) {
   const markerPaths = [turns.privateMarkerPath(root, floorKey(cwd))]
   const session = randomUUID()
   let clock = fired
-  const tracker = turns.createPrivateTurnTracker({
+  const life = () => turns.createPrivateTurnTracker({
     ownerUserId: OWNER, markerPaths, now: () => clock,
     fires: turns.createFireLedger({ path: join(root, 'fires.json') }),
   })
+  let tracker = life()
   function deliver(frame: ReturnType<typeof wake>, transport = 'ws') {
     const { text, chatId, senderType, eventMeta, messageId } = frame
     const built = buildInboundChannel({ transport, text, senderType, chatId, messageId, userId: OWNER, assistantId: '7', serverSender: frame })
@@ -67,9 +68,10 @@ function host(t: TestContext) {
     tracker.rawCard(content, meta)
     return renderChannel(content, meta)
   }
-  function begin(prompt: string) {
+  // `marked`: false when the private turn hook wrote no marker and only the forwarder line arrived.
+  function begin(prompt: string, { marked = true } = {}) {
     const line = { hook_event_name: 'UserPromptSubmit', session_id: session, prompt_id: randomUUID(), cwd, prompt }
-    recordPrivateBoundary(line, env)
+    if (marked) recordPrivateBoundary(line, env)
     tracker.beginHook(line)
   }
   function stop() {
@@ -82,7 +84,13 @@ function host(t: TestContext) {
   const loops = (tool = 'loops_due', loopRef?: string, anyTurn = true) =>
     (turns as any).requireLoopTurn({ requirePrivateTurn: turns.requirePrivateTurn, tracker, markerPaths, ownerUserId: OWNER, toolName: tool, loopRef, anyTurn })
       .headers as Record<string, string>
-  return { tracker, markerPaths, deliver, begin, stop, headers, loops, advance: (ms: number) => { clock += ms } }
+  return {
+    get tracker() { return tracker },
+    markerPaths, deliver, begin, stop, headers, loops,
+    advance: (ms: number) => { clock += ms },
+    /** The daemon starts again in the middle of a turn: what it knew is gone, the marker on disk stays. */
+    restart: () => { tracker = life() },
+  }
 }
 
 for (const transport of ['ws', 'stream', 'poll']) {
@@ -240,6 +248,46 @@ test('loop tools in any turn: a message landing in an unnamed wake turn does not
   h.stop()
   h.begin(h.deliver({ ...wake(), senderType: 'agent' }))
   assert.deepEqual(h.loops('loop_open'), {})
+})
+
+test('loop tools in any turn: a daemon restart in the middle of a turn opens nothing until that turn stops', t => {
+  for (const [kind, frame] of [
+    ['an unnamed due wake', wake(fixtures.second, null)],
+    ['another person', wake(fixtures.single, 'user_member')],
+    ['a peer agent', { ...wake(fixtures.single, null), senderType: 'agent' }],
+  ] as const) {
+    const h = host(t)
+    h.begin(h.deliver(frame))
+    h.restart()
+    for (const tool of ['loops_due', 'loop_open', 'loop_set', 'loop_close']) {
+      for (const anyTurn of [true, false]) assert.throws(() => h.loops(tool, 'L-3', anyTurn), refused, `${kind}, ${tool}`)
+    }
+    h.stop()
+    assert.deepEqual(h.loops('loop_open'), {}, kind + ', after its Stop')
+    h.begin(h.deliver({ ...wake(), senderType: 'agent' }))
+    assert.deepEqual(h.loops('loop_open'), {}, kind + ', in the next turn')
+  }
+})
+
+test('loop tools in any turn: an older live marker left under another folder does not close them', t => {
+  const h = host(t)
+  h.begin(h.deliver(wake(fixtures.single, 'user_member')))
+  const marker = JSON.parse(readFileSync(h.markerPaths[0], 'utf8'))
+  h.stop()
+  h.markerPaths.push(h.markerPaths[0] + '.left.json')
+  const leave = (writtenAt: number) => writeFileSync(h.markerPaths[1], JSON.stringify({ ...marker, writtenAt }))
+  leave(Date.now() - 60_000)
+  h.restart()
+  assert.deepEqual(h.loops('loop_open'), {})
+  // One whose time cannot be known counts as the latest.
+  leave(Date.now() + 60_000)
+  assert.throws(() => h.loops('loop_open'), refused)
+})
+
+test('loop tools in any turn: an unnamed wake whose marker was never written keeps to its own loop', t => {
+  const h = host(t)
+  h.begin(h.deliver(wake(fixtures.second, null)), { marked: false })
+  for (const [tool, loop] of [['loop_open'], ['loop_set', 'L-4'], ['loop_close', 'L-2']]) assert.throws(() => h.loops(tool, loop), refused)
 })
 
 test('loop tools in any turn: an unnamed digest reaches only the loops on its lines', t => {

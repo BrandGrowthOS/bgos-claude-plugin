@@ -166,12 +166,12 @@ test('a recipient message after a Stop reaches the goal continuation that runs w
   assert.equal(s.call().actingUserId, RECIPIENT, 'their own prompt is theirs')
 })
 
-function admit(name: string, tracker: unknown, lockHeld = true, { anyTurn = false, markerPaths = [] as string[] } = {}) {
+function admit(name: string, tracker: unknown, lockHeld = true, { anyTurn = false, markerPaths = [] as string[], hook = true } = {}) {
   let strictCalls = 0
   const result = execute(admissionSource + '\nreturn privateCall;', {
     req: { params: { name } }, lockHeld, privateTurns: tracker, PRIVATE_MARKER_PATHS: markerPaths,
     LOOPS_ANY_TURN_ON: anyTurn, requireLoopTurn: (privateTurn as any).requireLoopTurn,
-    PRIVATE_HOOK: { registered: true }, PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: OWNER, log: () => {},
+    PRIVATE_HOOK: { registered: hook }, PRIVATE_HOOK_MISSING_REFUSAL: 'hook missing', USER_ID: OWNER, log: () => {},
     requirePrivateTurn: (...args: any[]) => { strictCalls++; return (privateTurn as any).requirePrivateTurn(...args) },
     turnAwarePrivateTurn, requireBoardsTurn, scheduleGrantRuns: createScheduleGrantRuns(),
     recordPeerRefusal: () => ({ line: '' }), pathDirname: () => '/s', CURSOR_FILE_PATH: '/s/c', ASSISTANT_ID: 900,
@@ -243,6 +243,13 @@ test('switch on: the loop tools stay refused after another person, and on a daem
     // A named person's own verified turn is theirs, as today.
     const own = await admit(name, stubTracker({ actingUserId: RECIPIENT, chatId: '20', turnId: 't' }, null), true, { anyTurn: true }).result
     assert.deepEqual([own.actingUserId, own.headers], [RECIPIENT, { 'X-BGOS-Acting-User': RECIPIENT }], name)
+  }
+})
+
+test('switch on: with no private turn hook the loop tools stay refused, as the other private tools do', async () => {
+  for (const name of LOOP_TOOLS) {
+    const refused = await admit(name, stubTracker(null, { prompt: null, people: [] }), true, { anyTurn: true, hook: false }).result
+    assert.equal(refused?.content?.[0]?.text, 'hook missing', name)
   }
 })
 

@@ -7497,9 +7497,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // The tool's name rides along: a consult on a call the agent placed runs lookups only (2026-12-14).
       privateCall = req.params.name.startsWith('boards_')
         ? requireBoardsTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, runs: scheduleGrantRuns, toolName: req.params.name })
-        // The loop tools also run in a turn with no verified sender while HOAI_LOOPS_ANY_TURN is on (requireLoopTurn).
+        // The loop tools also run in a turn with no verified sender while HOAI_LOOPS_ANY_TURN is on and the private turn
+        // hook is registered (requireLoopTurn).
         : ['loops_due', 'loop_set', 'loop_close', 'loop_open'].includes(req.params.name)
-        ? requireLoopTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name, loopRef: req.params.arguments?.loop, anyTurn: LOOPS_ANY_TURN_ON })
+        ? requireLoopTurn({ requirePrivateTurn, tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name, loopRef: req.params.arguments?.loop, anyTurn: LOOPS_ANY_TURN_ON && PRIVATE_HOOK.registered })
         : requirePrivateTurn(privateTurns, PRIVATE_MARKER_PATHS, USER_ID, req.params.name, req.params.arguments?.loop)
       if (req.params.name === 'watch_service' && req.params.arguments?.action !== 'list') {
         ownerWatch = isOwnerOnlyTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
