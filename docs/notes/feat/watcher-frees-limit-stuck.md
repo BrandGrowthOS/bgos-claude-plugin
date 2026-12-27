@@ -400,3 +400,19 @@ A stop kept with a failed restart (`limitRestart.stop`) can meet its next refusa
 around that refusal may name a login the old session does not speak for, so they do not count for it. The same rule does,
 taken from the time of the stop and with the request refused at that stop asked too, and `recordLimitAccount` then
 writes the login into that stop.
+
+## 10. The restart on a new login while Claude Code leaves the plugin out (27 Dec 2026)
+
+After a slow start Claude Code remembers for 15 minutes that the plugin did not connect, and a claude started in
+that time comes up without it (lib/agent-restart.mjs `pluginSkipped`, lib/claude-preseed.mjs). HOAI takes that note
+away before it starts an agent. Where it cannot (the file is held, or cannot be replaced), the restart authority
+refuses a restart that would end the running claude.
+
+`restartOnNewLogin` writes its try on disk before it acts. Asked only at the authority, such a refusal cost one of
+the three tries and the half hour to the next. So the limit pass asks first, before the try is written, as the
+check up does before it spends a restart: a held restart writes nothing, and the next look asks again. The owner's
+Restart asks in the same place, before `relaunchAgent`, so no wake is owed to a session that was never started.
+
+Not covered: where the same limit answered the Enter, the login proof is written off before the restart is tried,
+as it was. A restart held there is not made later, and the owner is told the agent is still limited. That needs
+both a note nobody can take away and that answer, and the owner's own Restart still works once the note is gone.

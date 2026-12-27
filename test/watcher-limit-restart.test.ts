@@ -22,6 +22,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { pluginSkipped } from '../lib/agent-restart.mjs'
+import { CONNECT_FAILURE_FILE_NAME, CONNECT_FAILURE_KEEP_MS, CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { limitNoticeText, parseLimitNotice } from '../lib/limit-screen.mjs'
 import { loginTokenOf, nextLimitWake } from '../lib/limit-wake.ts'
 import { oweWakeAfterRelaunch, parseLimitWakeRecord } from '../lib/limit-wake-record.mjs'
@@ -1002,6 +1004,67 @@ test('a restart that cannot be recorded on disk is not made', async () => {
   }
   await w.pass()
   assert.equal(w.restarts.length, 0)
+})
+
+// -- Claude Code leaves HOAI out for some minutes after a slow start ---------------------------------------------
+
+const LEFT_OUT = `${HOME}/.claude/${CONNECT_FAILURE_FILE_NAME}`
+/** Claude Code remembers since `atMs` that HOAI did not start in time. `stuck`: nobody can take that note away. */
+function leftOut(fs: MemoryFs, atMs: number, stuck: boolean) {
+  fs.writeFile(LEFT_OUT, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: atMs, id: 'f00d' }, 'another:server': { timestamp: 1, id: 'aa' } }))
+  if (!stuck) return
+  const rename = fs.rename
+  fs.rename = (from: string, to: string) => {
+    if (to === LEFT_OUT) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    rename(from, to)
+  }
+}
+/** The restart as the agent's own authority answers it (lib/agent-restart.mjs restartAgent): not into a start that would not hear. */
+function restartAsTheAuthority(w: () => World) {
+  return (id: string, at: number, fs: MemoryFs) => {
+    const held = pluginSkipped(rowOf(w(), id), { fs, now: at, env: w().ctx.env })
+    if (held) return { ok: false, back: false, how: 'none', message: held.message }
+    write(fs, id, at + 1000, turn(at + 1000))
+    return { ok: true, back: true }
+  }
+}
+
+test('Claude Code leaves HOAI out after a slow start and the note cannot be taken away: no restart into it, none of the three tries written down, and the restart is made at the first look after', async () => {
+  const w: World = world(['912'], { screen: pointerMoved, restart: restartAsTheAuthority(() => w) })
+  const slowStartAt = w.now() - MIN
+  leftOut(w.fs, slowStartAt, true)
+  while (w.now() < slowStartAt + CONNECT_FAILURE_KEEP_MS) {
+    const out = await w.pass()
+    assert.notEqual(out['912'].outcome, 'restarted', iso(w.now()))
+    assert.deepEqual(w.restarts, [], `${iso(w.now())}: nothing is handed to the restart`)
+    assert.equal(w.watch('912')?.limitRestart, undefined, `${iso(w.now())}: no try is spent`)
+    assert.equal(w.entered['912'], undefined, 'and no key')
+    w.set(w.now() + 4 * MIN)
+  }
+  assert.ok(w.logs.some((line) => /limit-watch 912: .*Claude Code leaves HOAI out until 2026-12-21T07:16:00\.000Z/.test(line)), w.logs.join('\n'))
+  // The first look after the 15 minutes: no half hour to wait, and it is the first of its three.
+  const out = await w.pass()
+  assert.equal(out['912'].outcome, 'restarted')
+  assert.deepEqual(w.restarts.map((r) => [r.id, r.record.limitRestart.tries]), [['912', 1]])
+  assert.match(said(w, '912'), /restarted it on the new login at 2026-12-21 07:18 UTC, and it is back/)
+})
+
+test('a note that can be taken away is taken away before the try is written: the restart is made in that look, and nothing else in that file changes', async () => {
+  const w: World = world(['912'], { screen: pointerMoved, restart: restartAsTheAuthority(() => w) })
+  leftOut(w.fs, w.now() - MIN, false)
+  // Whichever call puts the try on disk: what the note says at that moment.
+  const order: string[] = []
+  for (const name of ['writeFile', 'rename'] as const) {
+    const real = w.fs[name] as (...args: any[]) => unknown
+    ;(w.fs as any)[name] = (...args: any[]) => {
+      const out = real(...args)
+      if (order.length === 0 && w.fs.readFile(WATCH)?.includes('"limitRestart"')) order.push(`try written, note: ${w.fs.readFile(LEFT_OUT)}`)
+      return out
+    }
+  }
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.deepEqual(order, ['try written, note: {"another:server":{"timestamp":1,"id":"aa"}}'])
+  assert.equal(w.restarts.length, 1)
 })
 
 // -- the check up ----------------------------------------------------------------------------------------------

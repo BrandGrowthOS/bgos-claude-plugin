@@ -16,6 +16,8 @@ When you switch the Claude login after an agent hit its usage limit, the Helper 
 
 When the Claude login on a computer changes, you now get one message about it, and no longer one from every agent. It names the agents that are back by then. Its agents agree among themselves which one writes to you. If that one cannot reach you, another does it about a minute later. The next login change gives you a new message, and so does each other computer. An agent you put on a saved Claude account in the app still tells you about itself.
 
+While Claude Code leaves the plugin out after a slow start and HOAI cannot undo that, the Helper also holds its own restart of an agent on a new login until it can work. That wait no longer uses up one of its three tries, so the agent is restarted as soon as the wait is over, not half an hour later.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
