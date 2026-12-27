@@ -31,6 +31,7 @@ import { switchSafe } from '../lib/helper-account-watcher.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
 import { CHANNEL_CORE_FILES, buildKeepAliveCache } from '../lib/keepalive-plan.mjs'
+import { CONNECT_FAILURE_FILE_NAME, CONNECT_FAILURE_KEY } from '../lib/claude-preseed.mjs'
 import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
@@ -1859,6 +1860,7 @@ async function limitSweep(over: Record<string, unknown> = {}, keepAlive: any = {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   writeTranscript(fs, [assistantTurn(T0 - 60 * MIN), limitEnvelope(T0 - 50 * MIN, T0 + 5 * 24 * 60 * MIN)], T0 - 50 * MIN)
   seenAtLimit(fs, T0 - 50 * MIN, ACCOUNT_A)
+  ;(over.prepare as ((fs: MemoryFs) => void) | undefined)?.(fs)
   const screen = limitScreen('week-picker-far').replace('❯ 1. Stop', '  1. Stop').replace('  3. Upgrade', '❯ 3. Upgrade')
   const keys: string[][] = []
   const clock = fakeClock()
@@ -1917,6 +1919,40 @@ test('restartlimit1: with no way to press a key here at all, a check up still fr
   const { fs, backend } = await limitSweep({ backend: checkupJob(), deps: { hasTmux: false } }, { enabled: false, agents: [] })
   assert.deepEqual(terminalOf(backend).actions.map((a: any) => [a.did, a.outcome]), [['free_limit', 'fixed']])
   assert.equal(restartRequested(fs), true)
+})
+
+/** Claude Code remembers since a minute ago that HOAI did not start in time, and nobody can take that note away. */
+function leftOutForNow(fs: MemoryFs) {
+  const path = `${CONFIG}/${CONNECT_FAILURE_FILE_NAME}`
+  fs.writeFile(path, JSON.stringify({ [CONNECT_FAILURE_KEY]: { timestamp: T0 - MIN, id: 'f00d' } }))
+  const rename = fs.rename
+  fs.rename = (from: string, to: string) => {
+    if (to === path) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    rename(from, to)
+  }
+}
+
+test('restartlimit1: while Claude Code leaves HOAI out, the sweep restarts no limited agent into that, spends no try and writes the owner nothing', async () => {
+  const { fs, run, keys, notice } = await limitSweep({ prepare: leftOutForNow })
+  assert.equal(restartRequested(fs), false, run.logs.join('\n'))
+  assert.deepEqual(keys, [])
+  assert.equal(notice, null, 'no "Tap Restart now" for a restart the Helper makes itself a few minutes later')
+  assert.equal(JSON.parse(fs.readFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`)!).agents['912'].limitRestart, undefined, 'no try is spent')
+  assert.ok(run.logs.some((line: string) => /limit-watch 912: .*Claude Code leaves HOAI out until .*nothing is spent/.test(line)), run.logs.join('\n'))
+  assert.notEqual(keepAliveRecord(fs)?.reason, 'limit_restart')
+})
+
+test('restartlimit1: a check up in that time says the wait in plain words: nothing was tried, so nothing failed', async () => {
+  const { fs, backend } = await limitSweep({ backend: checkupJob(), deps: { hasTmux: false }, prepare: leftOutForNow }, { enabled: false, agents: [] })
+  const terminal = terminalOf(backend)
+  assert.equal(restartRequested(fs), false)
+  assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['free_limit', 'not_fixed']])
+  assert.match(terminal.actions[0].detail, /^Not fixed yet: after a slow start, Claude Code leaves HOAI out for about \d+ more minutes?, so a restart now would not help\. If it is still stopped after that, tap Restart\.$/)
+  assert.match(terminal.message, /not fixed yet 1 \(held: plugin_skipped\), failed 0$/)
+  assert.equal(terminal.state, 'done')
+  // Its step is skipped for the reason the restart step gives for the same wait.
+  assert.ok(terminal.steps.some((s: any) => s.state === 'skipped' && s.message === 'plugin_skipped'), JSON.stringify(terminal.steps))
+  assert.equal(terminal.steps.some((s: any) => s.state === 'failed'), false)
 })
 
 test('item 5: a restart nothing here can carry out leaves the session as it was and says so (never killed with nothing to start it)', async () => {

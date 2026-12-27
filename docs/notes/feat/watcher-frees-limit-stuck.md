@@ -409,10 +409,31 @@ away before it starts an agent. Where it cannot (the file is held, or cannot be 
 refuses a restart that would end the running claude.
 
 `restartOnNewLogin` writes its try on disk before it acts. Asked only at the authority, such a refusal cost one of
-the three tries and the half hour to the next. So the limit pass asks first, before the try is written, as the
-check up does before it spends a restart: a held restart writes nothing, and the next look asks again. The owner's
-Restart asks in the same place, before `relaunchAgent`, so no wake is owed to a session that was never started.
+the three tries and the half hour to the next. Where the same limit had answered the Enter it cost more: the login
+proof is written off before that restart is tried, so the agent waited for the reset.
 
-Not covered: where the same limit answered the Enter, the login proof is written off before the restart is tried,
-as it was. A restart held there is not made later, and the owner is told the agent is still limited. That needs
-both a note nobody can take away and that answer, and the owner's own Restart still works once the note is gone.
+So the limit pass asks first (`restartHeld`), before anything is spent, as the check up does before it spends a
+restart. A held restart is a restart that is due (`restart_due`, with `held`): no try and no login proof is written,
+the owner gets no notice, and the next look asks again. The refusal an Enter got is found again at that look
+(`loginProofMissedLater`), which holds every key meanwhile. The owner's Restart asks in the same place, before
+`relaunchAgent`, so no wake is owed to a session that was never started.
+
+A check up says the wait in the words of its own restart step ("Not fixed yet: after a slow start ...") and counts
+nothing as failed. Its last words are "If it is still stopped after that, tap Restart", not "try again": after an
+Enter the same limit answered, a check up plans no limit step (that refusal holds the login proof), so only the
+sweep's own look, or Restart, reaches the restart.
+
+It holds for every way of restarting, as the sweep, the check up and the owner's Restart do. The authority itself
+lets a start through its task or its recipe go ahead, since that hoai waits the note out by itself. The limit
+restart's proof that the agent is back would run out before that, and the try would count.
+
+Not covered, each left as it was before this section:
+
+- A turn that got through between the Enter and the refusal. No later look would know that refusal
+  (`loginProofMissedLater` wants no real turn since the Enter), so there nothing is put off: the login proof is
+  written off, no restart is made, and the owner is told that only the reset counts.
+- A check up whose time is nearly over (`LIMIT_RESTART_MIN_MS`) writes the login proof off with no restart, where
+  the same limit answered the Enter.
+- The wait has no end of its own. It lasts as long as Claude Code's note does, and the sweep tells the owner nothing
+  meanwhile: one line in the Helper's log at each look.
+- A restart put off after an Enter is made by the look for a refusal seen late, which also wants the session quiet.
