@@ -36,7 +36,7 @@ const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve
 type Bound = { chatId: string; askId: string | null; deadline: number | null } | null
 
 /** The hold over a recording sender and a tracker double whose bound turn the test sets. */
-function rig(options: { idle?: () => boolean; enabled?: () => boolean } = {}) {
+function rig(options: { idle?: () => boolean; enabled?: () => boolean; ownerFirst?: () => boolean } = {}) {
   const clock = fakeClock()
   let bound: Bound = null
   const deliveries = new Map<string, { actingUserId: string | null; replayed: boolean }>()
@@ -52,6 +52,7 @@ function rig(options: { idle?: () => boolean; enabled?: () => boolean } = {}) {
     },
     idle: options.idle ?? (() => true),
     enabled: options.enabled ?? (() => true),
+    ...(options.ownerFirst ? { ownerFirst: options.ownerFirst } : {}),
   })
   const sent: string[] = []
   const built: string[] = []
@@ -337,7 +338,7 @@ test('a released card keeps its descriptor through the inner hold\'s resend', as
 // ── The switch, the voice cards, and the real server.ts wiring ────────────────
 
 import { readFileSync } from 'node:fs'
-import { createServerQuietSwitch, quietTurnEnabled, voiceQuietCard } from '../lib/quiet-turn.mjs'
+import { createServerQuietSwitch, ownerFirstEnabled, quietTurnEnabled, voiceQuietCard } from '../lib/quiet-turn.mjs'
 
 test('BGOS_QUIET_TURN: on unless it says off, 0, false or no', () => {
   for (const value of [undefined, '', 'on', 'true', '1', 'yes', 'anything']) assert.equal(quietTurnEnabled(value), true, String(value))
@@ -495,6 +496,280 @@ test('review F4: a turn that ended while the CLI still runs keeps holding until 
   await flush()
   assert.deepEqual(fresh.sent, ['peer'])
   void clock
+})
+
+// ── The owner's message first (BGOS_OWNER_FIRST, mission 870) ─────────────────
+//
+// The owner types while the session is busy with something else. With the switch on, their message goes out at once, as
+// today, and every later card waits until that message had its turn; and what waited goes out by rank.
+
+const TYPED_CARD = `the owner's message ${tag(TOKEN)}`
+const MESSAGE = { opens: 'message', chatId: '900' }
+const WAKE = { opens: 'wake', chatId: '900' }
+
+/** The owner types into a busy session (somebody else's turn), then a peer card and a wake arrive. */
+async function typedWhileBusy(ownerFirst: boolean) {
+  const cli = { idle: false }
+  const r = rig({ idle: () => cli.idle, ownerFirst: () => ownerFirst })
+  r.delivered(TOKEN)
+  await r.notify(r.card(TYPED_CARD, MESSAGE))
+  void r.notify(r.card('peer'))
+  void r.notify(r.card('wake', WAKE))
+  await flush()
+  return {
+    ...r,
+    cli,
+    /** The CLI turn stops, as server.ts endHookTurn: not live first, then the recheck. */
+    stop: async () => { cli.idle = true; r.quiet.recheck(); await flush() },
+    /** A prompt begins, in server.ts's order: the hold is told while the CLI still reads as idle. */
+    begin: async (prompt: string) => { r.quiet.noteBegin(prompt); cli.idle = false; await flush() },
+  }
+}
+
+test('owner first, case A: a message typed into a busy session makes every later card wait', async () => {
+  const { quiet, sent, built } = await typedWhileBusy(true)
+  assert.deepEqual(sent, [TYPED_CARD], 'only the owner\'s card went out')
+  assert.deepEqual(built, [TYPED_CARD], 'what waits is not built')
+  assert.equal(quiet.waiting(), 2)
+  assert.deepEqual(quiet.live(), { chatId: '900', ask: false, deadline: null })
+})
+
+test('owner first, case B: what waited goes out as the owner\'s typed message, then their wake, then the rest', async () => {
+  const { clock, quiet, notify, card, sent, bind } = rig({ ownerFirst: () => true })
+  bind(ASK(clock.now() + 20 * 60_000))
+  void notify(card('peer A'))
+  void notify(card('wake', WAKE))
+  void notify(card('peer B'))
+  void notify(card('typed', MESSAGE))
+  void notify(card('ask', { opens: 'ask', chatId: '900' }))
+  await flush()
+  assert.deepEqual(sent, [])
+  bind(null)
+  quiet.recheck()
+  await flush()
+  assert.deepEqual(sent, ['typed', 'ask', 'wake', 'peer A', 'peer B'], 'by rank, in arrival order inside each')
+})
+
+test('owner first off, the default: a message typed into a busy session holds nothing, and a release keeps arrival order', async () => {
+  const off = await typedWhileBusy(false)
+  assert.deepEqual(off.sent, [TYPED_CARD, 'peer', 'wake'])
+  assert.equal(off.quiet.live(), null)
+  // Case B with no option at all: the owner's cards in arrival order, so a wake can go before the typed message.
+  const { clock, quiet, notify, card, sent, bind } = rig()
+  bind(ASK(clock.now() + 20 * 60_000))
+  void notify(card('wake', WAKE))
+  void notify(card('peer'))
+  void notify(card('typed', MESSAGE))
+  await flush()
+  bind(null)
+  quiet.recheck()
+  await flush()
+  assert.deepEqual(sent, ['wake', 'typed', 'peer'])
+})
+
+test('owner first: only the owner\'s own new typed message starts the wait, never a wake, an ask, a replay or nobody\'s card', async () => {
+  const busyLiveAfter = async (quietCard: unknown, actingUserId: string | null = OWNER, replayed = false) => {
+    const r = rig({ idle: () => false, ownerFirst: () => true })
+    r.delivered(TOKEN, actingUserId, replayed)
+    await r.notify(r.card(TYPED_CARD, quietCard))
+    return r.quiet.live()
+  }
+  assert.notEqual(await busyLiveAfter(MESSAGE), null)
+  assert.equal(await busyLiveAfter(WAKE), null)
+  assert.equal(await busyLiveAfter({ opens: 'ask', chatId: '900' }), null)
+  assert.equal(await busyLiveAfter(MESSAGE, OWNER, true), null)
+  assert.equal(await busyLiveAfter(MESSAGE, null), null)
+})
+
+test('owner first: while the message waits, the owner\'s next one in that chat and a Stop go at once', async () => {
+  const { notify, card, sent } = await typedWhileBusy(true)
+  await notify(card('the owner adds a line', MESSAGE))
+  await notify(card('stop', { stop: true }))
+  assert.deepEqual(sent, [TYPED_CARD, 'the owner adds a line', 'stop'])
+})
+
+test('owner first, ending a: at its own prompt, when the tracker bound a turn, that turn decides from there', async () => {
+  const { quiet, sent, bind, stop, begin } = await typedWhileBusy(true)
+  await stop()
+  assert.deepEqual(sent, [TYPED_CARD], 'the busy turn stopped: the owner\'s message comes next, so the rest still wait')
+  bind(TYPED)
+  await begin(TYPED_CARD)
+  assert.equal(quiet.waiting(), 2)
+  // The bound turn loses its trust while its CLI turn runs: what holds now is that turn's tail (review F4), not the message.
+  bind(null)
+  assert.deepEqual(quiet.live(), { chatId: '900', ask: true, deadline: null })
+  // It stops, and nothing of the message is left to wait for: no minute is added.
+  await stop()
+  assert.deepEqual(sent, [TYPED_CARD, 'wake', 'peer'])
+  assert.equal(quiet.live(), null)
+})
+
+test('owner first, ending b: at its own prompt, when the tracker bound none, once that prompt\'s turn stops', async () => {
+  const { clock, quiet, sent, stop, begin } = await typedWhileBusy(true)
+  await stop()
+  // server.ts tells the hold one line before it marks the CLI turn live, so idle() still reads true in here.
+  await begin(TYPED_CARD)
+  assert.deepEqual(sent, [TYPED_CARD], 'not ended by the idle read at the start of its own prompt')
+  quiet.recheck()
+  clock.advance(QUIET_BEGIN_WITHIN_MS)
+  await flush()
+  assert.deepEqual(sent, [TYPED_CARD], 'nor while the answer to it is being written')
+  await stop()
+  assert.deepEqual(sent, [TYPED_CARD, 'wake', 'peer'])
+  assert.equal(quiet.live(), null)
+})
+
+test('owner first, ending c: a minute after the CLI went idle with no prompt of it (it was read inside the running turn)', async () => {
+  const { clock, quiet, sent, stop } = await typedWhileBusy(true)
+  clock.advance(2 * 60_000)
+  await flush()
+  assert.deepEqual(sent, [TYPED_CARD], 'the minute counts from the idle CLI, not from the message')
+  await stop()
+  clock.advance(QUIET_BEGIN_WITHIN_MS - 1)
+  await flush()
+  assert.deepEqual(sent, [TYPED_CARD])
+  clock.advance(1)
+  await flush()
+  assert.deepEqual(sent, [TYPED_CARD, 'wake', 'peer'])
+  assert.equal(quiet.live(), null)
+})
+
+test('owner first, ending c: another prompt that begins first stops that minute, which starts again when it stops', async () => {
+  const { clock, sent, stop, begin } = await typedWhileBusy(true)
+  await stop()
+  clock.advance(20_000)
+  await begin(`somebody else ${tag(OTHER)}`)
+  clock.advance(10_000)
+  await stop()
+  // A whole minute from this second stop: the first one's would have ended thirty seconds sooner.
+  clock.advance(QUIET_BEGIN_WITHIN_MS - 1)
+  await flush()
+  assert.deepEqual(sent, [TYPED_CARD])
+  clock.advance(1)
+  await flush()
+  assert.deepEqual(sent, [TYPED_CARD, 'wake', 'peer'])
+})
+
+test('owner first, ending c: a CLI that got busy with no prompt line seen is not an idle one', async () => {
+  // server.ts marks the turn live from a tool or steps line too, so a lost prompt line leaves only idle() to say it.
+  const unseen = await typedWhileBusy(true)
+  await unseen.stop()
+  unseen.cli.idle = false
+  unseen.clock.advance(QUIET_BEGIN_WITHIN_MS)
+  await flush()
+  assert.deepEqual(unseen.sent, [TYPED_CARD], 'nothing goes into the running turn')
+  // Told of that busy CLI in between (a revoke), the minute starts again at its stop.
+  const told = await typedWhileBusy(true)
+  await told.stop()
+  told.cli.idle = false
+  told.quiet.recheck()
+  told.clock.advance(30_000)
+  await told.stop()
+  told.clock.advance(QUIET_BEGIN_WITHIN_MS - 1)
+  await flush()
+  assert.deepEqual(told.sent, [TYPED_CARD])
+  told.clock.advance(1)
+  await flush()
+  assert.deepEqual(told.sent, [TYPED_CARD, 'wake', 'peer'])
+})
+
+test('owner first, ending d: a message that never reached the CLI makes nothing wait', async () => {
+  const clock = fakeClock()
+  const quiet = createQuietTurns({ ...clock, ownerUserId: OWNER, trusted: () => null, deliveryOf: () => ({ token: TOKEN, actingUserId: OWNER, replayed: false }), idle: () => false, ownerFirst: () => true })
+  let fail = (_err: Error) => {}
+  const sent: string[] = []
+  const notify = holdChannelCardsDuringQuietTurn(quiet, (n: { params: { content: string } | (() => { content: string }) }) => {
+    const { content } = typeof n.params === 'function' ? n.params() : n.params
+    if (content === TYPED_CARD) return new Promise((_resolve, reject) => { fail = reject })
+    sent.push(content)
+    return Promise.resolve()
+  })
+  const typed = notify({ method: 'notifications/claude/channel', params: () => ({ content: TYPED_CARD }), quiet: MESSAGE })
+  void notify({ method: 'notifications/claude/channel', params: () => ({ content: 'peer' }) })
+  await flush()
+  assert.deepEqual(sent, [])
+  fail(new Error('transport closed'))
+  await assert.rejects(Promise.resolve(typed))
+  await flush()
+  assert.equal(quiet.live(), null)
+  assert.deepEqual(sent, ['peer'])
+})
+
+test('owner first: a second message typed meanwhile is the one waited for', async () => {
+  const { notify, card, sent, delivered, bind, stop, begin } = await typedWhileBusy(true)
+  delivered(OTHER)
+  const second = `and one more thing ${tag(OTHER)}`
+  await notify(card(second, MESSAGE))
+  await stop()
+  bind(TYPED)
+  await begin(TYPED_CARD)
+  bind(null)
+  await stop()
+  assert.deepEqual(sent, [TYPED_CARD, second], 'the first had its turn, the second is still to come')
+  bind(TYPED)
+  await begin(second)
+  bind(null)
+  await stop()
+  assert.deepEqual(sent, [TYPED_CARD, second, 'wake', 'peer'])
+})
+
+test('owner first: a message typed once the CLI is idle takes over, so the first adds no minute after it', async () => {
+  const { notify, card, sent, delivered, bind, stop, begin } = await typedWhileBusy(true)
+  // The first was read inside the running turn; the CLI is idle and its minute runs. The owner types again.
+  await stop()
+  delivered(OTHER)
+  const second = `and one more thing ${tag(OTHER)}`
+  await notify(card(second, MESSAGE))
+  bind(TYPED)
+  await begin(second)
+  bind(null)
+  await stop()
+  assert.deepEqual(sent, [TYPED_CARD, second, 'wake', 'peer'])
+})
+
+test('owner first: five minutes and a card\'s own limit still let a card in', async () => {
+  const { clock, notify, card, sent } = await typedWhileBusy(true)
+  void notify(card('meeting line', { within: 150_000 }))
+  void notify(card('consult', { within: 0 }))
+  await flush()
+  assert.deepEqual(sent, [TYPED_CARD, 'consult'])
+  clock.advance(150_000)
+  await flush()
+  assert.deepEqual(sent.slice(2), ['meeting line'])
+  clock.advance(QUIET_CARD_MAX_WAIT_MS - 150_000 - 1)
+  await flush()
+  assert.equal(sent.length, 3)
+  clock.advance(1)
+  await flush()
+  assert.deepEqual(sent.slice(3), ['peer', 'wake'], 'each at its own five minutes, in the order they came')
+})
+
+test('owner first: with the hold itself off nothing waits, whatever this switch says', async () => {
+  let enabled = false
+  const r = rig({ idle: () => false, enabled: () => enabled, ownerFirst: () => true })
+  r.delivered(TOKEN)
+  await r.notify(r.card(TYPED_CARD, MESSAGE))
+  await r.notify(r.card('peer'))
+  assert.deepEqual(r.sent, [TYPED_CARD, 'peer'])
+  assert.equal(r.quiet.live(), null)
+  // Switched off while a message is waited for (the server's switch): that wait is over, and stays over when it is on again.
+  enabled = true
+  await r.notify(r.card(TYPED_CARD, MESSAGE))
+  assert.notEqual(r.quiet.live(), null)
+  enabled = false
+  assert.equal(r.quiet.live(), null)
+  enabled = true
+  assert.equal(r.quiet.live(), null)
+})
+
+test('BGOS_OWNER_FIRST: off unless it says on, 1, true or yes, and server.ts hands it to the hold', () => {
+  for (const value of [undefined, '', 'off', '0', 'false', 'no', 'anything']) assert.equal(ownerFirstEnabled(value), false, String(value))
+  for (const value of ['on', ' ON ', '1', 'true', 'True', 'yes']) assert.equal(ownerFirstEnabled(value), true, value)
+  assert.match(server, /const OWNER_FIRST_ENABLED = ownerFirstEnabled\(process\.env\.BGOS_OWNER_FIRST\)/)
+  const wiring = server.slice(server.indexOf('const quietTurns = createQuietTurns({'), server.indexOf('const scheduleGrantRuns = createScheduleGrantRuns('))
+  assert.match(wiring, /ownerFirst: \(\) => OWNER_FIRST_ENABLED,/)
+  // The order the ending b test plays: the hold is told of a prompt before the CLI turn is marked live.
+  assert.match(server, /quietTurns\.noteBegin\(payload\.prompt\)\n\s*hookTurnLive = true/)
 })
 
 test('review round 2, N5 (P25): the server switch goes off on a failed read, and says each change once', () => {

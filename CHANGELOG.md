@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.89
+
+Your typed message can now go first when an agent is busy. If you wrote while the agent was working on something else, messages from other agents and scheduled wakes that came after yours went into the same queue, and one of them could take away the agent's permission to act for you in your turn. With the new setting `BGOS_OWNER_FIRST=on`, everything that arrives after your message waits until your message had its turn, five minutes at most. What waited then goes out in order: your messages and call questions, your scheduled wakes, then the rest.
+
+The setting is off by default, so nothing changes until it is turned on for a computer. It works only where the server already keeps other messages out of your turn.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
