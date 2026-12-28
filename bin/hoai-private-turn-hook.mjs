@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, rmSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findOwnAttachedKey, floorKey, floorStateRoot, pidIsAlive, sessionFolders } from '../lib/floor-state.mjs'
-import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRan, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
+import { GROUP_LANE_ENV, PRIVATE_TOOL_MATCHER, REPLY_FROM_MAIN, helperStartedInTurn, privateAgentsPath, privateMarkerPath, privateOwnTurnPath, privatePromptHash, privateRan, privateRawCardPrompt, privateTurnRecord, privateUnservedPath, readPrivateJson, writePrivateJson } from '../lib/private-turn.mjs'
 
 const envText = (env, name) => (env && typeof env[name] === 'string' ? env[name].trim() : '')
 
@@ -187,6 +187,8 @@ export function recordPrivateBoundary(payload, env = process.env, report = () =>
   const marker = {
     schemaVersion: 1, turnId, sessionId,
     promptHash: privatePromptHash(payload.prompt), live: event === 'UserPromptSubmit',
+    // This hook marks every reply with who sent it (privateToolRefusal), so the daemon refuses one with no mark.
+    marksReplies: true,
     ...(promptId ? { promptId } : {}),
     ...record,
     ...(ended ? { ended } : {}),
@@ -249,15 +251,17 @@ export function privateToolRefusal(payload, env = process.env, updateReply = (_i
   // email_draft is private only with files (outbound email files, rule 2: a helper from an earlier turn may not
   // attach a file on the next sender's say). A text draft never sends and carries no file, so it passes as before.
   if (/(?:^|_)email_draft$/.test(String(payload?.tool_name ?? '')) && !draftCarriesFiles(payload?.tool_input)) return null
-  if (String(payload?.agent_id ?? '').trim() === '') return null
+  const main = String(payload?.agent_id ?? '').trim() === ''
   if (payload.tool_name.endsWith('__reply')) {
-    // The daemon resolves the destination and checks the helper at reply admission.
+    // The daemon resolves the destination and checks the caller at reply admission. The main agent's reply is marked
+    // too (marksReplies): with no mark, the daemon cannot tell it from a helper's whose hook never answered.
     updateReply({
       ...payload.tool_input,
-      _hoai_reply_helper: { agent_id: helperId(payload) ?? '', session_id: String(payload.session_id ?? '') },
+      _hoai_reply_helper: { agent_id: main ? REPLY_FROM_MAIN : helperId(payload) ?? '', session_id: String(payload.session_id ?? '') },
     })
     return null
   }
+  if (main) return null
   const target = managedMarker(payload, env)
   // A helper in a session whose own daemon is not attached: the turn that started it cannot be checked.
   if (!target.path) return target.why ? 'HOAI refused this private tool: no HOAI daemon of this agent is attached to the session, so the turn that started this helper agent cannot be checked.' : null
