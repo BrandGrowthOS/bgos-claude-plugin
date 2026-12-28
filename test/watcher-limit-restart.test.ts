@@ -1368,7 +1368,7 @@ test('a check up with too little time left for a restart when the same limit ans
       words.detail,
       note
         ? 'Not fixed yet: one Enter was pressed on its usage limit screen, and after a slow start, Claude Code leaves HOAI out for about 14 more minutes, so a restart now would not help. If it is still stopped after that, tap Restart.'
-        : 'Not fixed yet: one Enter was pressed on its usage limit screen and the same limit answered it. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.',
+        : 'Not fixed yet: one Enter was pressed on its usage limit screen and Claude still showed the limit. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.',
       name,
     )
     assert.equal(w.watch('912').loginProofOff, undefined, `${name}: the login proof is not written off`)
@@ -2027,7 +2027,7 @@ test('round 12: the restart right after an Enter is made on a read of the login 
       assert.equal(w.watch('912').loginProofOff, undefined, `${name}: the login proof is not written off`)
       if (same) {
         assert.deepEqual([out.outcome, typeof out.pressedAtMs, typeof out.noLogin], ['restart_due', 'number', 'string'], name)
-        assert.deepEqual(freeLimitResult(out), { step: 'skip', outcome: 'not_fixed', held: 'no_other_login', detail: `Not fixed yet: one Enter was pressed on its usage limit screen and the same limit answered it. ${words}` }, name)
+        assert.deepEqual(freeLimitResult(out), { step: 'skip', outcome: 'not_fixed', held: 'no_other_login', detail: `Not fixed yet: one Enter was pressed on its usage limit screen and Claude still showed the limit. ${words}` }, name)
         assert.equal(w.notice('912'), null, `${name}: the owner is not told to wait for the reset`)
       } else {
         assert.equal(out.outcome, 'not_taken', name)
@@ -2083,7 +2083,7 @@ test('round 12: the first try of a restart cannot be written down right after th
     assert.equal(w.notice('912'), null, `${when}: the owner is not told to wait for the reset`)
     assert.equal(
       freeLimitResult(out).detail,
-      `Not fixed yet: ${later ? '' : 'one Enter was pressed on its usage limit screen and the same limit answered it. '}The Helper could not write the restart down on this computer just now, so it did not restart it. It tries again at its next look. Tap Restart if it is still stopped in a few minutes.`,
+      `Not fixed yet: ${later ? '' : 'one Enter was pressed on its usage limit screen and Claude still showed the limit. '}The Helper could not save the restart request, so it was not restarted. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.`,
       when,
     )
     // A later look makes it, once the session is quiet: a message after that refusal may be running.
@@ -2480,4 +2480,215 @@ test('round 12: back on the login at its limit while Claude Code leaves HOAI out
   assert.deepEqual([out.outcome, out.noLogin, out.held], ['limited', 'the_same_login', undefined])
   assert.match(freeLimitResult(out).detail, /The Claude login that hit the limit is the one signed in right now/)
   assert.deepEqual([w.restarts.length, w.watch('912').loginProofOff], [0, undefined])
+})
+
+// -- round 13 (checker A on 12ac1c292d) --------------------------------------------------------------------------------
+
+test('round 13: the connector\'s own times must fit together, restart, start, answer, now, with a first time before the answer: a clock that was set back in between proves no answer, so the stuck limit screen is not hidden', async () => {
+  const cases: Array<[string, (restartedAt: number, now: number) => { first: unknown; boot: number; last: number }, boolean]> = [
+    ['a marker as a session writes it', (at) => ({ first: iso(at - 9 * HOUR), boot: at + 1000, last: at + 9000 }), true],
+    ['the answer in the very moment of the start', (at) => ({ first: iso(at - 9 * HOUR), boot: at + 2000, last: at + 2000 }), true],
+    ['the start two hours ahead of the clock, the answer two seconds after the restart', (at) => ({ first: iso(at - 9 * HOUR), boot: at + 2 * HOUR, last: at + 2000 }), false],
+    ['an answer from before the start', (at) => ({ first: iso(at - 9 * HOUR), boot: at + 9000, last: at + 2000 }), false],
+    ['a first time ahead of the clock', (at, now) => ({ first: iso(now + 2 * HOUR), boot: at + 1000, last: at + 9000 }), false],
+    ['a first time after the answer', (at) => ({ first: iso(at + 20_000), boot: at + 1000, last: at + 9000 }), false],
+    // No connector writes that by itself as it boots, so it does not say that nobody answered.
+    ['a first time that is none', (at) => ({ first: 'soon', boot: at + 1000, last: at + 9000 }), true],
+  ]
+  for (const [name, times, live] of cases) {
+    const w: World = world(['912'], { screen: pointerMoved, restart: restartAsTheAuthority(() => w) })
+    const restartedAt = w.now() - 5 * MIN
+    w.fs.writeFile(KEEPALIVE, JSON.stringify({ schemaVersion: 1, enabled: true, agents: { 912: { state: 'restarted', reason: 'owner_restart', lastRestartAt: iso(restartedAt) } } }))
+    daemonSays(w, '912')
+    const { first, boot, last } = times(restartedAt, w.now())
+    w.fs.writeFile(LIVE_MARKER, JSON.stringify({ firstLiveAt: first, lastLiveAt: iso(last), bootedAt: iso(boot) }))
+    const out = (await w.pass())['912']
+    assert.deepEqual([out.outcome, out.reason === 'restarted_since', w.restarts.length], live ? ['none', true, 0] : ['restarted', false, 1], name)
+  }
+})
+
+test('round 13: a restart that is known to have failed ten seconds ago started nothing: a check up and the Helper\'s own look restart the agent now, and nobody is told that it was restarted a moment ago', async () => {
+  const failedAt = SWAP_AT + MIN - 10_000
+  const cases: Array<[string, Record<string, unknown>, boolean]> = []
+  for (const [stamp, mark] of [['lastRestartAt', 'restartNotSentAt'], ['lastUpdateRestartAt', 'updateRestartNotSentAt']] as const) {
+    const marked = { [stamp]: iso(failedAt), [mark]: iso(failedAt) }
+    cases.push(
+      [`${stamp}: it failed`, { state: 'failed', reason: 'restart_failed:launcher refused', ...marked }, false],
+      [`${stamp}: it failed, and the sweep has looked again since`, { state: 'waiting_idle', reason: 'busy', ...marked }, false],
+      [`${stamp}: it failed, by a Helper of before those marks`, { state: 'failed', reason: 'restart_failed:launcher refused', [stamp]: iso(failedAt) }, false],
+      [`${stamp}: it went out`, { state: 'restarted', reason: 'owner_restart', [stamp]: iso(failedAt) }, true],
+      // Cut off with the Helper in the middle of it: it may have gone out.
+      [`${stamp}: nobody knows yet`, { state: 'restarted', reason: 'checkup_restarting', ...marked }, true],
+      [`${stamp}: nobody knows yet, by the sweep`, { state: 'restart_pending', reason: 'restarting', ...marked }, true],
+    )
+  }
+  cases.push(
+    ['an update\'s failed, and the owner\'s went out before it', { state: 'failed', reason: 'restart_failed:x', lastRestartAt: iso(failedAt - MIN), lastUpdateRestartAt: iso(failedAt), updateRestartNotSentAt: iso(failedAt) }, true],
+    ['both failed', { state: 'failed', reason: 'restart_failed:x', lastRestartAt: iso(failedAt - MIN), restartNotSentAt: iso(failedAt - MIN), lastUpdateRestartAt: iso(failedAt), updateRestartNotSentAt: iso(failedAt) }, false],
+  )
+  for (const [name, record, starting] of cases) for (const asked of [true, false]) {
+    const w: World = world(['912'], { screen: pointerMoved, restart: restartAsTheAuthority(() => w) })
+    w.fs.writeFile(KEEPALIVE, JSON.stringify({ schemaVersion: 1, enabled: true, agents: { 912: record } }))
+    const out = asked ? await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true, deadlineAt: w.now() + 72_000 }) : (await w.pass())['912']
+    const which = `${name}, ${asked ? 'a check up' : 'the sweep'}`
+    assert.deepEqual([out.outcome, out.starting, w.restarts.length], starting ? ['restart_due', true, 0] : ['restarted', undefined, 1], which)
+    assert.equal(/restarted a moment ago/.test(freeLimitResult(out).detail), starting, which)
+  }
+})
+
+test('round 13: the account file is half written or cannot be read when a restart asks who is signed in: the check up says that it could not read that, and "nobody is signed in" only where the file says so', async () => {
+  const notRead = THEN.find(([, login]) => login === 'failed')![3]
+  const nobody = THEN.find(([, login]) => login === 'signed_out')![3]
+  const file = `${HOME}/.claude.json`
+  const cases: Array<[string, (w: World) => void, string]> = [
+    ['half written', (w) => w.fs.writeFile(file, '{"oauthAc'), notRead],
+    ['empty, about to be written', (w) => w.fs.writeFile(file, ''), notRead],
+    ['held by another program', (w) => {
+      const read = w.fs.readFile
+      w.fs.readFile = (path: string) => (path === file ? null : read(path))
+    }, notRead],
+    ['with no login in it', (w) => w.fs.writeFile(file, '{}'), nobody],
+    ['gone', (w) => w.fs.rm(file), nobody],
+  ]
+  for (const [name, change, words] of cases) for (const pressed of [true, false]) {
+    // On the daemon's word: the Helper's own read fails.
+    const w: World = world(['912'], { seen: false, screen: pressed ? () => limitScreen('week-picker-near') : pointerMoved, restart: restartAsTheAuthority(() => w) })
+    w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+    w.fs.writeFile(file, account(2))
+    daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+    let refused = false
+    w.onSleep.push((nowMs) => {
+      if (w.entered['912'] !== 1 || refused) return
+      refused = true
+      write(w.fs, '912', nowMs, limitRecord(nowMs))
+      change(w)
+    })
+    // With no Enter in it: the file changes while the screen is read.
+    const exec = w.ctx.exec
+    if (!pressed) w.ctx.exec = async (program: string, args: string[]) => {
+      const answer = await exec(program, args)
+      change(w)
+      return answer
+    }
+    const out = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true })
+    const which = `${name}, ${pressed ? 'after an Enter' : 'with no Enter'}`
+    assert.deepEqual([w.entered['912'] ?? 0, w.restarts.length], [pressed ? 1 : 0, 0], which)
+    assert.equal(freeLimitResult(out).detail, `Not fixed yet: ${pressed ? 'one Enter was pressed on its usage limit screen and Claude still showed the limit. ' : ''}${words}`, which)
+  }
+})
+
+test('round 13: what a check up says of a restart it did not make promises only what happens: where the restart request could not be saved, the Helper tries again by itself only for an agent it keeps running, and Restart always helps', () => {
+  const again = 'Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.'
+  const pressed = 'one Enter was pressed on its usage limit screen and Claude still showed the limit. '
+  const detail = (over: Record<string, unknown>) => freeLimitResult({ outcome: 'restart_due', reason: 'x', ...over }).detail
+  assert.equal(detail({ unsaved: true, pressedAtMs: 1 }), `Not fixed yet: ${pressed}The Helper could not save the restart request, so it was not restarted. ${again}`)
+  assert.equal(detail({ unsaved: true }), `Not fixed yet: The Helper could not save the restart request, so it was not restarted. ${again}`)
+  assert.equal(detail({ late: true, pressedAtMs: 1 }), `Not fixed yet: ${pressed}This check up had no time left to restart it on the new login. ${again}`)
+  for (const noLogin of ['the_same_login', 'signed_out', 'failed', 'account_file_unreadable']) {
+    assert.ok(detail({ noLogin, pressedAtMs: 1 }).startsWith(`Not fixed yet: ${pressed}`), noLogin)
+    assert.ok(detail({ noLogin, pressedAtMs: 1 }).length <= 400, `${noLogin}: not cut off`)
+  }
+  assert.ok(detail({ unsaved: true, pressedAtMs: 1 }).length <= 400, 'not cut off')
+})
+
+test('round 13: "restarted since that refusal" ends at the reset: a restart that did not replace the session, or times of a clock that ran ahead and has caught up, hide a stuck limit screen no longer than that', async () => {
+  const caughtUp = RESETS_AT - 30 * MIN
+  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+    // The old session still stands at its limit, and another claude of that agent answered.
+    ['the restart went out and the session was not replaced', { lastRestartAt: iso(LIMIT_AT + 5 * MIN) }, { firstLiveAt: iso(LIMIT_AT - HOUR), bootedAt: iso(LIMIT_AT + 6 * MIN), lastLiveAt: iso(LIMIT_AT + 7 * MIN) }],
+    ['the clock ran days ahead, was set back, and has caught up', { lastRestartAt: iso(caughtUp) }, { firstLiveAt: iso(LIMIT_AT - HOUR), bootedAt: iso(caughtUp + 1000), lastLiveAt: iso(caughtUp + 9000) }],
+  ]
+  for (const [name, restart, marker] of cases) {
+    const w = world(['912'], { screen: () => limitScreen('week-picker-near') })
+    w.ctx.readAccount = () => ({ ok: true, token: seatToken('A'), readAt: w.now() })
+    w.fs.writeFile(KEEPALIVE, JSON.stringify({ schemaVersion: 1, enabled: true, agents: { 912: { state: 'restarted', reason: 'owner_restart', ...restart } } }))
+    w.fs.writeFile(LIVE_MARKER, JSON.stringify(marker))
+    w.set(RESETS_AT - MIN)
+    daemonSays(w, '912')
+    assert.equal((await w.pass())['912'].reason, 'restarted_since', `${name}: before the reset`)
+    w.set(RESETS_AT + 2 * MIN)
+    daemonSays(w, '912')
+    await w.pass()
+    assert.equal(w.entered['912'], 1, `${name}: the reset passed, and its limit screen is up`)
+    assert.deepEqual(w.restarts, [], `${name}: no restart on the reset`)
+  }
+  // On a computer where no key can be pressed, or with a screen that cannot be read, nothing says that the old session still
+  // stands: its owner is not asked to restart an agent that is connected.
+  for (const [name, o] of [['no tmux', { over: { tmuxPath: null } }], ['a screen that cannot be read', { screen: () => ({ code: 1 }) }]] as Array<[string, any]>) {
+    const w = world(['912'], o)
+    restartsOnRecord(w, { state: 'restarted', reason: 'owner_restart', lastRestartAt: iso(LIMIT_AT + 5 * MIN) }, LIMIT_AT + 6 * MIN)
+    w.set(RESETS_AT + 2 * MIN)
+    const out = (await w.pass())['912']
+    assert.deepEqual([out.outcome, out.reason, w.restarts.length, w.notice('912')], ['none', 'restarted_since', 0, null], name)
+    const fix = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true })
+    assert.deepEqual([fix.outcome, fix.reason], ['none', 'restarted_since'], name)
+    assert.match(freeLimitResult(fix).detail, /connected again/, name)
+  }
+  // The limit screen is up with the pointer elsewhere: that is the old session, and only its owner can help.
+  const stands = world(['912'], { screen: pointerMoved })
+  restartsOnRecord(stands, { state: 'restarted', reason: 'owner_restart', lastRestartAt: iso(LIMIT_AT + 5 * MIN) }, LIMIT_AT + 6 * MIN)
+  stands.set(RESETS_AT + 2 * MIN)
+  assert.equal((await stands.pass())['912'].outcome, 'cannot_press')
+  assert.ok(stands.notice('912'))
+  // A session that is up shows no limit screen: nothing is pressed or restarted after the reset either.
+  const up = world(['912'], { screen: () => limitScreen('week-resumed') })
+  restartsOnRecord(up, { state: 'restarted', reason: 'owner_restart', lastRestartAt: iso(LIMIT_AT + 5 * MIN) }, LIMIT_AT + 6 * MIN)
+  up.set(RESETS_AT + 2 * MIN)
+  await up.pass()
+  assert.deepEqual([up.entered['912'] ?? 0, up.restarts.length, up.notice('912')], [0, 0, null])
+  const upFix = await freeLimitFor(rowOf(up, '912'), up.ctx, { asked: true })
+  assert.match(freeLimitResult(upFix).detail, /connected again/, 'a check up says so, and names no reason of the code')
+})
+
+test('round 13: an agent with a Claude folder of its own has a login of its own: where no other login is there for it, the check up says "for this agent", since signing in on the computer does not help it', async () => {
+  const own = `${HOME}/.claude-ava`
+  const words: Array<[Then, string]> = [
+    ['A', 'The Claude login that hit the limit is the one signed in for this agent right now, so it was not restarted. Sign in to another Claude login for this agent and tap Restart, or wait for the limit to reset.'],
+    ['signed_out', 'Nobody is signed in to Claude for this agent right now, so it was not restarted. Sign in for this agent and tap Restart.'],
+    ['failed', 'The Helper could not read which Claude login is signed in for this agent right now, so it did not restart it. Tap Restart if it is still stopped in a few minutes.'],
+  ]
+  for (const folder of ['its own', 'the computer\'s', 'the computer\'s, named', 'the computer\'s, with a slash'] as const) for (const pressed of [true, false]) for (const [login, forAgent] of words) {
+    const name = `${folder}, ${login}, ${pressed ? 'after an Enter' : 'with no Enter'}`
+    const w: World = world(['912'], { screen: pressed ? () => limitScreen('week-picker-near') : pointerMoved, restart: restartAsTheAuthority(() => w) })
+    // Every agent of a computer whose Helper runs with that folder has the computer's login.
+    if (folder === 'the computer\'s' || folder === 'the computer\'s, with a slash') w.ctx.env = { ...w.ctx.env, CLAUDE_CONFIG_DIR: own }
+    const dirOf = folder === 'the computer\'s, named' ? `${HOME}/.claude` : own
+    const recipe = JSON.parse(w.fs.readFile(`${dir('912')}/launch.json`)!)
+    w.fs.writeFile(`${dir('912')}/launch.json`, JSON.stringify({ ...recipe, claudeConfigDir: folder === 'the computer\'s, with a slash' ? `${dirOf}/` : dirOf }))
+    const transcript = transcriptOf('912').replace(`${HOME}/.claude/`, `${dirOf}/`)
+    const copy = (atMs: number) => (w.fs.writeFile(transcript, w.fs.readFile(transcriptOf('912'))!), w.fs.touch(transcript, atMs))
+    copy(LIMIT_AT)
+    let signedIn: Then = 'B'
+    readerOver(w, () => signedIn)
+    assert.equal((await lookAt(w, w.now())).outcome, 'limited', `${name}: its read answers before the next look`)
+    let refused = false
+    w.onSleep.push((nowMs) => {
+      if (w.entered['912'] !== 1 || refused) return
+      refused = true
+      write(w.fs, '912', nowMs, limitRecord(nowMs))
+      copy(nowMs)
+      signedIn = login
+    })
+    if (!pressed) signedIn = login
+    w.set(w.now() + 61_000)
+    const out = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true })
+    assert.deepEqual([w.entered['912'] ?? 0, w.restarts.length], [pressed ? 1 : 0, 0], name)
+    const said = folder === 'its own' ? forAgent : THEN.find(([, who]) => who === login)![3]
+    assert.ok(freeLimitResult(out).detail.endsWith(said), `${name}: ${freeLimitResult(out).detail}`)
+  }
+})
+
+test('round 13: in the seconds the read of the login takes the agent\'s daemon names a turn, with nothing in the transcript yet: no restart over that turn', async () => {
+  const w: World = world(['912'], { screen: pointerMoved, restart: restartAsTheAuthority(() => w) })
+  daemonSays(w, '912')
+  w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken('B'), readAt: w.now() }), {
+    before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken('A') }),
+    fresh: async () => {
+      w.set(w.now() + 4000)
+      daemonSays(w, '912', { turnInFlight: true })
+      return { ok: true, token: seatToken('B'), readAt: w.now() }
+    },
+  })
+  const out = (await w.pass())['912']
+  assert.deepEqual([out.outcome, w.restarts.length, w.watch('912').limitRestart], ['restart_due', 0, undefined])
 })

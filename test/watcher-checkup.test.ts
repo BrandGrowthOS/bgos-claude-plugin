@@ -2137,7 +2137,7 @@ test('restartlimit1: the same limit answers a check up\'s Enter with too little 
   const terminal = terminalOf(backend)
   assert.equal(fake.state.entered, 1)
   assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['free_limit', 'not_fixed']], run.logs.join('\n'))
-  assert.equal(terminal.actions[0].detail, 'Not fixed yet: one Enter was pressed on its usage limit screen and the same limit answered it. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.')
+  assert.equal(terminal.actions[0].detail, 'Not fixed yet: one Enter was pressed on its usage limit screen and Claude still showed the limit. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.')
   assert.match(terminal.message, /not fixed yet 1 \(held: pass_deadline\), failed 0$/)
   assert.equal(terminal.state, 'done')
   assert.equal(watch().loginProofOff, undefined, 'the login proof is not written off')

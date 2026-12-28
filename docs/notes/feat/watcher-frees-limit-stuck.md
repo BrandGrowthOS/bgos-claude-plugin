@@ -333,9 +333,9 @@ From review 5:
 20. A `no_clock` wait (a clock that is not a number) comes back as `waiting`, and the checkup words it as the hour
     hold. It cannot happen with `Date.now`. Return the reason and give it its own words; the `decideLimitFree`
     doc comment does not list it yet.
-21. The same limit is matched by its reset time only. A limit on another account with the same reset instant
-    counts as a miss: no extra press (it fails safe), the login proof waits for that reset. Compare
-    `rate_limit_info.rateLimitType` as well if that matters.
+21. The same limit was matched by its reset time only. Since round 12 (28 Dec) the refused request has its say too: one
+    that names another person is that login's own limit. Two limits of one person, or a request that names nobody, still
+    go by the reset alone: no extra press (it fails safe), the login proof waits for that reset.
 22. A refusal with no reset of its own after a login press: `loginProofOff.until` borrows the earlier reset, so
     once that passes a login change counts as proof again, and the next token refresh may get one more press
     (and a second "still limited" notice under a new key). The owner's words neither promise nor deny that
@@ -473,7 +473,7 @@ Five ways were left in which a restart that was put off went wrong. Each is clos
   the record keeps it: `lastEnterAccount` for the Helper's own reads, and for the daemon's word `lastEnterLogin`, a
   one way name of the record's own for the login the daemon named (`stopLoginName`). The daemon may write its record
   again after a later refusal, so its word at the stop can be gone by the later look, and it is read once at the look
-  of the Enter (`daemonLoginChange`), so the name kept is the one that Enter was decided on. At the later look
+  of the Enter (`daemonStopLogin`), so the name kept is the one that Enter was decided on. At the later look
   `daemonLoginSince` compares that name with the account file as it is then, the same file the daemon's proof was
   read from. A file that names no login, or the daemon's login again, is a no. With no name kept nothing is
   restarted.
@@ -570,6 +570,84 @@ Five ways were left in which a restart that was put off went wrong. Each is clos
 - **A first try that cannot be saved is not lost.** The login proof is written off right before the try. Where the try
   then could not be saved nothing went out, and the proof stayed written off. It is put back, and the next look makes
   the restart (`unsaved`).
+
+### A refusal names its person, and times must fit together (checker round 12, 28 Dec 2026)
+
+- **Two logins can have the same reset.** A is at its limit, the owner signs in to B, the Enter gets a real turn on B,
+  and then B is refused too, with the same reset or one seconds away. Going by the reset alone that was still A's stop,
+  and since round 11 it was written down as such (`lastEnterRefusedAt`), so once the wait of a held restart was over the
+  agent was restarted onto B, which is at its limit. The two refused requests settle it: in one session a person has one
+  stamp (`refusedAnotherPerson`). Where the stop's own request is gone from the part of the transcript that is read, its
+  person is looked up by the login known for the stop. Another person is a limit of its own: the proof is written off until
+  that reset, and nothing is restarted. After a restart that failed the owner may start the agent by hand on the new login, which is
+  refused too: the first stop stays kept, since its login is at its limit still, and the login of the newer refusal does
+  not count as usage back either (`limitOfLoginNow`). A third login does. A request with no stamp, or with nothing to
+  compare it with, says nothing, and the reset decides as before.
+- **The stop can be on the very login signed in now.** The owner is on C for only a moment, C is refused, and the
+  Helper's reads before and after both name A: A is written down for the stop. Back on C, "the login changed" is true
+  against that note, and so an Enter and a restart went out on the limited C. Where the Helper knew no login and the
+  daemon's record was from before a sign in, going back to the limited login did the same. `stopOnLoginNow` asks the
+  refused request, which must name the person signed in now, and one thing more, since a request names no organization:
+  the account file dates this login before that request; or the note is known to be another person's; or the daemon's record
+  names this very login. A record that names another login proves nothing: it can be from before a sign in, or name this
+  person's other organization, which is at its limit while this one is free. It is asked at every place that takes a change of
+  login: the look itself, a look after an Enter, and `loginNow` right before a restart. The daemon's name of the stop is
+  now kept with every Enter on that proof for this, not only with an Enter on the daemon's own word. Where the account
+  file or the transcript cannot be read at that moment there is no answer: nothing goes out, and the next look asks again.
+  A look is given the reader's last answer, up to a minute old, so right after a switch it can still name the login that
+  was left. Where that is the one Claude refused last, it is no proof either (`readsRefusedLogin`): an Enter pressed on it
+  was kept as one for the wrong login, and the restart it needed on the free one was never made.
+- **What the account file proves is written down.** While the refused login is still signed in, the file alone can say which
+  one it was: the request names that person, and the login is dated before the request (`refusedOnLoginNow`). Once the owner
+  signs in to another one that proof is gone from the file, so the first look that has it keeps it (`refusedLogins`, by the
+  watch record's own one way name, for three refusals at the most). It settles the question above before anything else, both
+  ways: back on that login nothing goes out, and that person's other organization is free, also where it was refused after a
+  restart that failed. And a daemon record from before a sign in no longer blocks the login it names once its owner is back on
+  it (`refusedLoginLeft`), at the first look too and not only after an Enter.
+- **Times are proof only when they fit together.** `restartedSince` took a start two hours ahead, or a first time in the
+  future, as long as the reply was not. The order is now restart, start, reply, now, and a first time before the reply.
+  And from the reset on the screen has the word: a wrong clock's times fit together again once it is caught up, and a
+  restart that went out may have left the old session standing while another claude of that agent answers. A session that is
+  up shows no limit picker, and then nothing is pressed. Where no key can be pressed, or the screen cannot be read, nothing
+  says that the old session stands, so the rule holds there after the reset too, and nobody is asked to restart an agent
+  that is connected.
+- **A restart that failed is no start either.** The three minutes of a start made a moment ago (`startedJustNow`) counted
+  a restart whose mark says it did not go out, and a Fix then skipped the picker and said the agent had just been
+  restarted. Both rules now read the same list (`restartTimes`). A restart whose mark stands while the record still says
+  it is being made may have gone out, with the Helper cut off right after: it keeps its three minutes.
+- **The words match what was found.** An account file that is held or half written at that moment does not say that
+  nobody is signed in: it gets the words of a login that could not be read. An agent with a Claude folder of its own has
+  a login of its own, so signing in on the computer does not help it, and the words say "for this agent" (`ownLogin`).
+  And a restart that is due later by itself is promised only for an agent the Helper keeps running, everywhere with the
+  same ending (`RESTART_LATER`).
+
+Named by the checkers and left as they were:
+
+- An Enter on B that met B's own limit spends the login proof until that reset (option A, 2 Nov 2026), so a third login that
+  is free does not free the agent by itself before it. While a restart was held, and with the same reset, the agent used to be
+  restarted at the end of the hold, on whatever login was there: on C that was right, on B it was not.
+- The Helper first looks after the owner has left the limited login, so the account file proves nothing any more, and the
+  daemon's record is missing or from before a sign in. Where the Helper knew no login for the stop, or wrote down that person's
+  other organization, or somebody else's and was started again before it learned whose it is: back on the limited login one Enter
+  and one restart go out, as before. Nothing on this computer tells that login from the same person's other organization then,
+  and holding that one back would leave an agent down that could work.
+- The other way round, one person in two organizations: the Helper wrote down the refused one, the daemon's record names the
+  other one from before the sign in, and the account file has no date that proves anything. Back on that other one, which is free,
+  the agent waits for the reset.
+- The Helper wrote down the wrong login for the stop, an Enter went out on a third one, and its restart waits: back on the
+  login that note names, which is free, the restart is still not made before the reset. On any other free login it is.
+- An agent that was moved to another login folder after its limit, with the same person signed in there in another
+  organization: that login can be dated before the refused request, and is then noted as the refused one.
+- One person in two organizations, and the Helper wrote down somebody else's login for the stop, with no daemon record that
+  names the refused one: neither organization frees the agent before the reset, only a third login does.
+- A Helper cut off in the middle of a restart and back within three minutes: its sweep writes the record anew, so that restart
+  reads as one that failed, and an agent that is starting can be restarted once more.
+- The Helper knew no login for the stop, the refused request names nobody, and the daemon's record is from before a sign
+  in: one restart goes out on the limited login, of an agent that is stopped anyway.
+- A restart failed, and then one more message was refused at the same limit after an Enter: tries two and three are not
+  made, as the note at the top says.
+- The words for a next try after an Enter with no answer name an hour, also where the Helper does not keep that agent
+  running.
 
 The note is asked before the deadline everywhere (`restartHeld` before `restartLate`): while Claude Code leaves HOAI
 out the Restart button is refused too, so a check up that is also out of time names the wait, not that button. A
