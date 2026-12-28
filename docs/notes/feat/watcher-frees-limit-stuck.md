@@ -14,8 +14,8 @@
 > refusal carries the same reset, so it is compared with the login of the stop that restart was for
 > (`limitRestart.stop`), and the owner notice is told once, for that stop. A real turn ends that stop: a refusal
 > after it, at the same reset too, is a stop of its own, kept in its place with its own login (`keepStop`) and told
-> once; the tries stay counted for the limit. Not so after an Enter that the same limit
-> answered: that Enter spent the login proof, so a restart that fails after it is not tried again before the reset.
+> once; the tries stay counted for the limit. The same after an Enter that the same limit
+> answered: a restart that does not go out after it gives the login proof back for the tries that are left.
 > On the daemon's record alone at most three restarts are made in 5 hours
 > (`limitRestart.recent`); a change the watcher read itself is not held back by that. On the reset proof alone
 > nothing changed. The restart is `lib/agent-relaunch.mjs`,
@@ -581,7 +581,7 @@ Five ways were left in which a restart that was put off went wrong. Each is clos
   person is looked up by the login known for the stop. Another person is a limit of its own: the proof is written off until
   that reset, and nothing is restarted. After a restart that failed the owner may start the agent by hand on the new login, which is
   refused too: the first stop stays kept, since its login is at its limit still, and the login of the newer refusal does
-  not count as usage back either (`limitOfLoginNow`). A third login does. A request with no stamp, or with nothing to
+  not count as usage back either (since round 13 `refusedSinceStop`). A third login does. A request with no stamp, or with nothing to
   compare it with, says nothing, and the reset decides as before.
 - **The stop can be on the very login signed in now.** The owner is on C for only a moment, C is refused, and the
   Helper's reads before and after both name A: A is written down for the stop. Back on C, "the login changed" is true
@@ -621,21 +621,65 @@ Five ways were left in which a restart that was put off went wrong. Each is clos
   And a restart that is due later by itself is promised only for an agent the Helper keeps running, everywhere with the
   same ending (`RESTART_LATER`).
 
+### What was proved comes before what was noted (checker round 13, 28 Dec 2026)
+
+- **A daemon's record from before the sign in no longer decides.** The owner went from B to A, A was refused ten seconds
+  later, and the daemon's record still named B. The account file had proved A for that stop (`refusedLogins`), and the two
+  refused requests said so too, but one long turn after the Enter was enough to push the first request out of the last 256
+  KiB of the transcript. Then the daemon's B stood for the stop: refused on B, the agent was restarted on B, and refused
+  on A it was left stopped on the free B. Now the first request is looked for further up, to 8 MiB (`withRefusalAt`,
+  `furtherUp`: read again only once something was written to the transcript), what the account file proved is put in place
+  of the daemon's word, and the daemon has a say about the person of a stop only where no login is known for it. With no
+  word of the daemon the proof alone starts nothing, as before. Between two organizations of one person it is weaker,
+  since it rests on the file's date: there it never speaks against the Helper's own note.
+- **Every refusal since the stop counts, up to the moment of the restart.** A is at its limit, a restart on B failed, its
+  owner started the agent by hand and B was refused too. The look knew that, and the last question before the next try did
+  not: it asked only about A, so a sign in to B at that moment spent try two on it. `refusedSinceStop` goes through all
+  refusals since the stop whose reset, and the minute after it, has not passed, at every place that asks (`backOnStopLogin`).
+  An Enter pressed after a restart that failed is kept with the stop it was pressed for (`lastEnterStopAt`), which is an earlier
+  one than the refusal on the screen then. The session may speak for that later refusal, so a refusal after the Enter is
+  compared with both (`refusedOnThird`): only one on somebody else than either is the new login's own.
+- **A restart that did not go out after an Enter leaves the tries that are left.** After an Enter that the same limit
+  answered, the proof was written off for the one restart that follows, also when that one failed. It stays on the disk now
+  while the restart is made (`triesLeft`), and is written off once it is known that it went out, once the new login is refused
+  itself, or with the third try. So a restart that did not go out, or in the middle of which the Helper was cut off, has its
+  next try half an hour later (`triesAhead`). Until then a look answers `restart_due` with `failed`, or names Claude Code's
+  wait where that stands, a Fix says so in plain words, and the owner gets a message when the agent is back or when all three
+  failed. The same where the restart failed first and an Enter goes out in that half hour.
+- **A note that is wrong is no "same login".** The owner was on C for a moment, C was refused, and the reads around it
+  named A. After an Enter on B its restart waits, and back on A, which is free, `the_same_login` was the answer until the
+  reset. Two things together now rule that note out (`noteIsWrong`): the refused request names another person, and so does what
+  the account file proved or the daemon's word. One alone does not.
+- **A marker with no first time that can be read is no proof** that an agent is connected again (`restartedSince`).
+  Every connector writes one.
+
 Named by the checkers and left as they were:
 
+- After an Enter that the same limit answered, a restart that went out and brought no answer is not made again before the reset.
+  Without that Enter it has three tries. The same three could be given to a restart made after that Enter, and only to that
+  one: where the restart came first and the Enter after it, nothing more is due.
+- A login that was refused before the last stop, with another login at work in between, still gets one Enter when its owner goes
+  back to it, though its refusal and its reset are in the transcript. That Enter also spends the login proof, so a third login
+  that is free does not free the agent before the first one's reset.
+- A Helper cut off after a restart had gone out, or one whose result could not be written to the disk, where the new login was
+  then refused on a request that names nobody: one more restart goes out on that login, half an hour later.
+- The login is asked for before the try is written down. One that changes back to the limited login while a slow disk takes that
+  write is not seen, and that restart goes out on it.
+- With no refused request in reach, no login known for the stop and nothing proved, a daemon's record from before a sign in is
+  still all there is, and it is believed.
+- Two organizations of one person can have the same reset, and a request names only the person. A refusal of the second one
+  after a restart that failed reads as the first one's again, so one more restart can go out on it.
 - An Enter on B that met B's own limit spends the login proof until that reset (option A, 2 Nov 2026), so a third login that
   is free does not free the agent by itself before it. While a restart was held, and with the same reset, the agent used to be
   restarted at the end of the hold, on whatever login was there: on C that was right, on B it was not.
 - The Helper first looks after the owner has left the limited login, so the account file proves nothing any more, and the
   daemon's record is missing or from before a sign in. Where the Helper knew no login for the stop, or wrote down that person's
   other organization, or somebody else's and was started again before it learned whose it is: back on the limited login one Enter
-  and one restart go out, as before. Nothing on this computer tells that login from the same person's other organization then,
-  and holding that one back would leave an agent down that could work.
+  and one restart go out, as before, or up to three where a restart does not go out. Nothing on this computer tells that
+  login from the same person's other organization then, and holding that one back would leave an agent down that could work.
 - The other way round, one person in two organizations: the Helper wrote down the refused one, the daemon's record names the
   other one from before the sign in, and the account file has no date that proves anything. Back on that other one, which is free,
   the agent waits for the reset.
-- The Helper wrote down the wrong login for the stop, an Enter went out on a third one, and its restart waits: back on the
-  login that note names, which is free, the restart is still not made before the reset. On any other free login it is.
 - An agent that was moved to another login folder after its limit, with the same person signed in there in another
   organization: that login can be dated before the refused request, and is then noted as the refused one.
 - One person in two organizations, and the Helper wrote down somebody else's login for the stop, with no daemon record that
@@ -644,8 +688,6 @@ Named by the checkers and left as they were:
   reads as one that failed, and an agent that is starting can be restarted once more.
 - The Helper knew no login for the stop, the refused request names nobody, and the daemon's record is from before a sign
   in: one restart goes out on the limited login, of an agent that is stopped anyway.
-- A restart failed, and then one more message was refused at the same limit after an Enter: tries two and three are not
-  made, as the note at the top says.
 - The words for a next try after an Enter with no answer name an hour, also where the Helper does not keep that agent
   running.
 

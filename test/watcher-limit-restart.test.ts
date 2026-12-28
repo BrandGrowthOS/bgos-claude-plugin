@@ -1187,7 +1187,7 @@ test('a check up that meets the held restart says why in the words of its restar
   // Not "try again": after a refused Enter a second Fix plans no limit step, and Restart always reaches the restart.
   assert.equal(said.detail, 'Not fixed yet: after a slow start, Claude Code leaves HOAI out for about 14 more minutes, so a restart now would not help. If it is still stopped after that, tap Restart.')
   // With an Enter of that look in it: the report still says the Enter was pressed, and no more than that.
-  assert.match(freeLimitResult({ ...out, pressedAtMs: w.now() }).detail, /^Not fixed yet: one Enter was pressed on its usage limit screen, and after a slow start, .* tap Restart\.$/)
+  assert.match(freeLimitResult({ ...out, pressedAtMs: w.now() }).detail, /^Not fixed yet: The Helper pressed Enter once, and after a slow start, .* tap Restart\.$/)
   // The session at work is another case, with its own words.
   assert.equal(freeLimitResult({ outcome: 'restart_due', reason: 'x' }).held, undefined)
 })
@@ -1367,8 +1367,8 @@ test('a check up with too little time left for a restart when the same limit ans
     assert.equal(
       words.detail,
       note
-        ? 'Not fixed yet: one Enter was pressed on its usage limit screen, and after a slow start, Claude Code leaves HOAI out for about 14 more minutes, so a restart now would not help. If it is still stopped after that, tap Restart.'
-        : 'Not fixed yet: one Enter was pressed on its usage limit screen and Claude still showed the limit. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.',
+        ? 'Not fixed yet: The Helper pressed Enter once, and after a slow start, Claude Code leaves HOAI out for about 14 more minutes, so a restart now would not help. If it is still stopped after that, tap Restart.'
+        : 'Not fixed yet: The Helper pressed Enter once. Claude still showed the limit. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.',
       name,
     )
     assert.equal(w.watch('912').loginProofOff, undefined, `${name}: the login proof is not written off`)
@@ -2027,7 +2027,7 @@ test('round 12: the restart right after an Enter is made on a read of the login 
       assert.equal(w.watch('912').loginProofOff, undefined, `${name}: the login proof is not written off`)
       if (same) {
         assert.deepEqual([out.outcome, typeof out.pressedAtMs, typeof out.noLogin], ['restart_due', 'number', 'string'], name)
-        assert.deepEqual(freeLimitResult(out), { step: 'skip', outcome: 'not_fixed', held: 'no_other_login', detail: `Not fixed yet: one Enter was pressed on its usage limit screen and Claude still showed the limit. ${words}` }, name)
+        assert.deepEqual(freeLimitResult(out), { step: 'skip', outcome: 'not_fixed', held: 'no_other_login', detail: `Not fixed yet: The Helper pressed Enter once. Claude still showed the limit. ${words}` }, name)
         assert.equal(w.notice('912'), null, `${name}: the owner is not told to wait for the reset`)
       } else {
         assert.equal(out.outcome, 'not_taken', name)
@@ -2083,7 +2083,7 @@ test('round 12: the first try of a restart cannot be written down right after th
     assert.equal(w.notice('912'), null, `${when}: the owner is not told to wait for the reset`)
     assert.equal(
       freeLimitResult(out).detail,
-      `Not fixed yet: ${later ? '' : 'one Enter was pressed on its usage limit screen and Claude still showed the limit. '}The Helper could not save the restart request, so it was not restarted. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.`,
+      `Not fixed yet: ${later ? '' : 'The Helper pressed Enter once. Claude still showed the limit. '}The Helper could not save the restart request, so it was not restarted. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.`,
       when,
     )
     // A later look makes it, once the session is quiet: a message after that refusal may be running.
@@ -2492,8 +2492,9 @@ test('round 13: the connector\'s own times must fit together, restart, start, an
     ['an answer from before the start', (at) => ({ first: iso(at - 9 * HOUR), boot: at + 9000, last: at + 2000 }), false],
     ['a first time ahead of the clock', (at, now) => ({ first: iso(now + 2 * HOUR), boot: at + 1000, last: at + 9000 }), false],
     ['a first time after the answer', (at) => ({ first: iso(at + 20_000), boot: at + 1000, last: at + 9000 }), false],
-    // No connector writes that by itself as it boots, so it does not say that nobody answered.
-    ['a first time that is none', (at) => ({ first: 'soon', boot: at + 1000, last: at + 9000 }), true],
+    // Every connector writes a first time (round 14, checker A on a8087e247b): a marker with none that can be read is no proof.
+    ['a first time that is none', (at) => ({ first: 'soon', boot: at + 1000, last: at + 9000 }), false],
+    ['no first time at all', (at) => ({ first: undefined, boot: at + 1000, last: at + 9000 }), false],
   ]
   for (const [name, times, live] of cases) {
     const w: World = world(['912'], { screen: pointerMoved, restart: restartAsTheAuthority(() => w) })
@@ -2573,13 +2574,13 @@ test('round 13: the account file is half written or cannot be read when a restar
     const out = await freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true })
     const which = `${name}, ${pressed ? 'after an Enter' : 'with no Enter'}`
     assert.deepEqual([w.entered['912'] ?? 0, w.restarts.length], [pressed ? 1 : 0, 0], which)
-    assert.equal(freeLimitResult(out).detail, `Not fixed yet: ${pressed ? 'one Enter was pressed on its usage limit screen and Claude still showed the limit. ' : ''}${words}`, which)
+    assert.equal(freeLimitResult(out).detail, `Not fixed yet: ${pressed ? 'The Helper pressed Enter once. Claude still showed the limit. ' : ''}${words}`, which)
   }
 })
 
 test('round 13: what a check up says of a restart it did not make promises only what happens: where the restart request could not be saved, the Helper tries again by itself only for an agent it keeps running, and Restart always helps', () => {
   const again = 'Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.'
-  const pressed = 'one Enter was pressed on its usage limit screen and Claude still showed the limit. '
+  const pressed = 'The Helper pressed Enter once. Claude still showed the limit. '
   const detail = (over: Record<string, unknown>) => freeLimitResult({ outcome: 'restart_due', reason: 'x', ...over }).detail
   assert.equal(detail({ unsaved: true, pressedAtMs: 1 }), `Not fixed yet: ${pressed}The Helper could not save the restart request, so it was not restarted. ${again}`)
   assert.equal(detail({ unsaved: true }), `Not fixed yet: The Helper could not save the restart request, so it was not restarted. ${again}`)

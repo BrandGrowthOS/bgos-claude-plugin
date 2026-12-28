@@ -244,7 +244,7 @@ function rig(fs: MemoryFs, backend: ReturnType<typeof fakeBackend>, clock: Retur
 function daemonAnswersProbe(fs: MemoryFs, clock: ReturnType<typeof fakeClock>) {
   clock.onSleep((_ms, nowMs) => {
     if (fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: new Date(nowMs - 3_600_000).toISOString(), lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
 }
@@ -781,7 +781,7 @@ test('several agents on one computer, alone: two stopped agents, one list, two j
   clock.onSleep((_ms, nowMs) => {
     for (const id of ['912', '913']) {
       if (fs.files.has(`${HOME}/.bgos-agent/${id}/probe-requested.json`)) {
-        fs.writeFile(`${HOME}/.bgos-plugin-state/${id}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
+        fs.writeFile(`${HOME}/.bgos-plugin-state/${id}/channel-live.json`, JSON.stringify({ firstLiveAt: new Date(nowMs - 3_600_000).toISOString(), lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
       }
     }
   })
@@ -1247,7 +1247,7 @@ test('finding 1: a wedged claude that does not end for the launcher is ended (SI
   // The relaunched session answers the probe once the old claude is gone.
   clock.onSleep((_ms, nowMs) => {
     if (!live.has(5912) && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: new Date(nowMs - 3_600_000).toISOString(), lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
   const run = rig(fs, backend, clock, PS_912, {
@@ -1762,7 +1762,7 @@ test('item 5: a frozen claude is woken and ended, and when the launcher does not
   // Only a session started by the second step answers the probe.
   clock.onSleep((_ms, nowMs) => {
     if (run.spawns.length > 0 && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: new Date(nowMs - 3_600_000).toISOString(), lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
     }
   })
   await runWatcher(run.deps as any)
@@ -1823,7 +1823,7 @@ async function limitedOwnerRestart(after: (h: { fs: MemoryFs; nowMs: number; sin
 test('restartlimit1: an agent whose session is up but slow to answer is not called down after 75 s: the Restart waits its whole time', async () => {
   const { terminal, took } = await limitedOwnerRestart(({ fs, nowMs, sinceMs }) => {
     if (sinceMs < 110_000) return
-    fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs - 100_000).toISOString() }))
+    fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: new Date(nowMs - 3_600_000).toISOString(), lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs - 100_000).toISOString() }))
   })
   assert.equal(terminal.state, 'done', JSON.stringify(terminal))
   assert.match(terminal.message, /^restarted 912 via marker; it answered at /)
@@ -2031,7 +2031,7 @@ function limitedAndDeaf(o: { unreadableAfter?: boolean; silent?: boolean; turnOn
       return
     }
     if (taken.length > 0 && !o.silent && !o.turnOnly && !o.oldConnectorStays && fs.files.has(`${STATE_DIR}/probe-requested.json`)) {
-      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
+      fs.writeFile(`${PLUGIN_STATE}/channel-live.json`, JSON.stringify({ firstLiveAt: new Date(nowMs - 3_600_000).toISOString(), lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
       if (o.unreadableAfter) os.listed = false
     }
   })
@@ -2137,7 +2137,7 @@ test('restartlimit1: the same limit answers a check up\'s Enter with too little 
   const terminal = terminalOf(backend)
   assert.equal(fake.state.entered, 1)
   assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['free_limit', 'not_fixed']], run.logs.join('\n'))
-  assert.equal(terminal.actions[0].detail, 'Not fixed yet: one Enter was pressed on its usage limit screen and Claude still showed the limit. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.')
+  assert.equal(terminal.actions[0].detail, 'Not fixed yet: The Helper pressed Enter once. Claude still showed the limit. This check up had no time left to restart it on the new login. Tap Restart, or wait a few minutes if the Helper keeps this agent running: it then restarts it by itself.')
   assert.match(terminal.message, /not fixed yet 1 \(held: pass_deadline\), failed 0$/)
   assert.equal(terminal.state, 'done')
   assert.equal(watch().loginProofOff, undefined, 'the login proof is not written off')
