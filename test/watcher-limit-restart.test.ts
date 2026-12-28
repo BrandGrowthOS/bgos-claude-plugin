@@ -1826,7 +1826,7 @@ test('a restart nobody proved: with no connector live since it, or only the old 
   }
 })
 
-test('Claude Code\'s note comes up, or a check up runs out of time, right after the login proof was written off for a restart: the proof is put back whole, no try is spent, the owner is not told to wait for the reset, and a later look makes the restart', async () => {
+test('Claude Code\'s note comes up, or a check up runs out of time, right after the try of a restart was written down, with the login proof written off for it: both are taken back, no try is spent, the owner is not told to wait for the reset, and a later look makes the restart', async () => {
   for (const mode of ['the note comes up at the look of the Enter', 'the note comes up at a later look', 'the check up runs out of time'] as const) {
     const later = mode === 'the note comes up at a later look'
     const outOfTime = mode === 'the check up runs out of time'
@@ -1836,7 +1836,7 @@ test('Claude Code\'s note comes up, or a check up runs out of time, right after 
       w.set(w.now() + 16 * MIN)
     }
     const beganAt = w.now()
-    // The moment the record with the login proof written off is on disk.
+    // The moment the try is on disk, with the login proof it writes off.
     let came = false
     const rename = w.fs.rename
     w.fs.rename = (from: string, to: string) => {
@@ -1857,7 +1857,7 @@ test('Claude Code\'s note comes up, or a check up runs out of time, right after 
     assert.equal(w.watch('912').limitRestart, undefined, `${mode}: no try is spent`)
     assert.deepEqual(w.restarts, [], mode)
     assert.equal(w.notice('912'), null, `${mode}: the owner is not told that only the reset counts now`)
-    assert.ok(w.logs.some((line) => /limit-watch 912: the login changed and the same limit answered its Enter, but .*; the login proof is put back, and the next look makes that restart$/.test(line)), w.logs.join('\n'))
+    assert.ok(w.logs.some((line) => /limit-watch 912: the login changed and the same limit answered its Enter, but .*; not restarted now, and its try is taken back$/.test(line)), w.logs.join('\n'))
     w.set(w.now() + 17 * MIN)
     assert.equal((await w.pass())['912'].outcome, 'restarted', mode)
     assert.equal(w.restarts.length, 1, mode)
@@ -1865,21 +1865,27 @@ test('Claude Code\'s note comes up, or a check up runs out of time, right after 
   }
 })
 
-test('the record cannot be written back when the note comes up after the login proof was written off: the Helper says what is so, that only the reset counts now', async () => {
+test('the record cannot be written back when the note comes up after the try was written down: nothing goes out and that one try counts, but the login proof does not go with it, so the two tries left are made', async () => {
   const w = sameLimitAnswers({ afterMs: 1000, note: false })
   let off = false
+  let later = Number.POSITIVE_INFINITY
   const rename = w.fs.rename
   w.fs.rename = (from: string, to: string) => {
-    if (off && to === WATCH) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    if (off && w.now() < later && to === WATCH) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
     rename(from, to)
     if (off || to !== WATCH || !w.watch('912')?.loginProofOff) return
     off = true
     leftOut(w.fs, w.now(), true)
   }
   const out = (await w.pass())['912']
-  assert.equal(out.outcome, 'still_limited')
-  assert.equal(typeof w.watch('912').loginProofOff?.since, 'string', 'the proof stays written off: nothing could be put back')
-  assert.deepEqual(w.restarts, [])
+  assert.equal(out.outcome, 'restart_due')
+  assert.match(out.held, /Claude Code leaves HOAI out/)
+  assert.deepEqual([w.watch('912').limitRestart.tries, w.watch('912').loginProofOff.afterTry], [1, w.watch('912').limitRestart.at], 'the try stands, and the proof is off only once it is known to have gone out')
+  assert.deepEqual([w.restarts, w.notice('912')], [[], null])
+  later = w.now()
+  w.set(w.now() + 31 * MIN)
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.deepEqual([w.restarts.length, w.watch('912').limitRestart.tries, w.entered['912']], [1, 2, 1])
 })
 
 // -- the check up ----------------------------------------------------------------------------------------------

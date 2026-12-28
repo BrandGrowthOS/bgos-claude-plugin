@@ -96,6 +96,7 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/lost-login.mjs',
     // The limit watch (Kc 2026-11-01): the pass, its key module, its pure rules, the Windows helper.
     'lib/watcher-limit.mjs',
+    'lib/limit-refusals.mjs',
     'lib/limit-keys.mjs',
     'lib/limit-screen.mjs',
     // restartlimit1: the pass's second login proof, and the restart shared with the owner's Restart.

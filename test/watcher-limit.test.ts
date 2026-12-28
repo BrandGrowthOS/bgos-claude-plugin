@@ -1180,7 +1180,9 @@ test('a status read that fails at the limit records nothing, so no later account
   const ok = ctx.readAccount
   ctx.readAccount = (() => ({ ok: false, why: 'timed_out' })) as any
   assert.equal((await runLimitPass(ctx)).agents[0].outcome, 'limited')
-  assert.equal(limitWatch(fs, r), null, 'nothing recorded on a failed read')
+  const { refusals, ...known } = limitWatch(fs, r)
+  assert.deepEqual(known, {}, 'nothing recorded on a failed read')
+  assert.deepEqual(refusals.map((one: any) => [one.at, one.who, one.person, one.login]), [[new Date(LIMIT_AT).toISOString(), undefined, undefined, undefined]], 'but that Claude refused somebody, and until when')
   assert.match(logs.join('\n'), /could not be read \(timed_out\); only the reset time counts/)
   // The owner switches while reads fail; the next read that lands sees B, not the A from before the
   // limit: the account at the limit is unknown, so no later account is proof of anything.
@@ -1477,13 +1479,13 @@ test('structure: the only key the watcher modules can send is one Enter; no path
 
 test('the watcher bundle carries the limit pass, its pure rules, the key module and the Windows helper', async () => {
   const { WATCHER_BUNDLE_FILES } = await import('../lib/watcher-bundle.mjs')
-  for (const rel of ['lib/watcher-limit.mjs', 'lib/limit-screen.mjs', 'lib/claude-account-id.mjs', 'lib/limit-keys.mjs', 'bin/win32-limit-screen.ps1']) {
+  for (const rel of ['lib/watcher-limit.mjs', 'lib/limit-refusals.mjs', 'lib/limit-screen.mjs', 'lib/claude-account-id.mjs', 'lib/limit-keys.mjs', 'bin/win32-limit-screen.ps1']) {
     assert.ok(WATCHER_BUNDLE_FILES.includes(rel), rel)
   }
 })
 
 test('house style: no em or en dashes in the new modules, the helper or this test', () => {
-  for (const path of ['../lib/watcher-limit.mjs', '../lib/limit-keys.mjs', '../lib/claude-account-id.mjs', '../bin/win32-limit-screen.ps1', './watcher-limit.test.ts', './claude-account-id.test.ts']) {
+  for (const path of ['../lib/watcher-limit.mjs', '../lib/limit-refusals.mjs', '../lib/limit-keys.mjs', '../lib/claude-account-id.mjs', '../bin/win32-limit-screen.ps1', './watcher-limit.test.ts', './claude-account-id.test.ts']) {
     const source = readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
     assert.doesNotMatch(source, new RegExp('[\\u2013\\u2014]'), path)
   }

@@ -2114,6 +2114,42 @@ test('restartlimit1: Claude Code\'s note comes up while the restart looks at the
   assert.notEqual(keepAliveRecord(fs)?.reason, 'limit_restart')
 })
 
+test('restartlimit1: the login changes while the restart looks at the agent\'s processes: nothing is woken, no restart is asked for, and the try is taken back', async () => {
+  let disk: MemoryFs | null = null
+  let switched = false
+  const watch = (fs: MemoryFs) => JSON.parse(fs.readFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`) ?? '{"agents":{}}').agents?.['912'] ?? {}
+  const signIn = (fs: MemoryFs, id: string) => {
+    for (const folder of [HOME, CONFIG]) fs.writeFile(`${folder}/.claude.json`, JSON.stringify({ oauthAccount: { accountUuid: id, emailAddress: `${id}@seats.example.test`, organizationUuid: 'synthetic-org' } }))
+  }
+  const { fs, run, backend, notice } = await limitSweep(
+    {
+      backend: checkupJob(),
+      prepare: (made: MemoryFs) => signIn((disk = made), 'synthetic-b'),
+      deps: {
+        hasTmux: false,
+        exec: async (file: string) => {
+          // The first process listing after the try is on disk is the restart's own look at the agent.
+          if (file === 'ps' && !switched && disk && watch(disk).limitRestart) {
+            switched = true
+            signIn(disk, 'synthetic-c')
+          }
+          return { code: file === 'ps' ? 0 : 1, stdout: file === 'ps' ? `${PS_912}\n` : '', stderr: '', error: null, timedOut: false }
+        },
+      },
+    },
+    { enabled: false, agents: [] },
+  )
+  const terminal = terminalOf(backend)
+  assert.equal(switched, true, 'the login changed after the try was written')
+  assert.deepEqual(run.kills, [], 'the session is not woken for a restart that is not made')
+  assert.equal(restartRequested(fs), false, run.logs.join('\n'))
+  assert.equal(watch(fs).limitRestart, undefined, 'the try is taken back')
+  assert.equal(notice, null, 'no "Tap Restart now"')
+  assert.deepEqual(terminal.actions.map((a: any) => [a.did, a.outcome]), [['free_limit', 'not_fixed']])
+  assert.match(terminal.actions[0].detail, /The Claude login changed again just now, so it was not restarted yet\./)
+  assert.notEqual(keepAliveRecord(fs)?.reason, 'limit_restart')
+})
+
 test('restartlimit1: the same limit answers a check up\'s Enter with too little time left for a restart: the login proof is kept, the check up says so, and the sweep\'s next look restarts the agent', async () => {
   const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
   const reset = T0 + 3 * 24 * 60 * MIN

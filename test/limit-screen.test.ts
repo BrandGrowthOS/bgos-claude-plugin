@@ -359,6 +359,19 @@ test('cannot press (no tmux): the owner gets the one tap fix, Restart now, or En
   assert.doesNotMatch(text, /pressed Enter/)
 })
 
+test('no restart went out: the owner is told that the Helper could not restart the agent, and to tap Restart now, on both outcomes a daemon from before that mark knows, which still asks for that tap', () => {
+  for (const over of [{ outcome: 'not_taken' }, { outcome: 'cannot_press', why: 'screen_unclear', pressedAt: null }]) {
+    const parsed = parseLimitNotice(JSON.stringify(notice({ how: 'login_changed', ...over, notRestarted: true })))!
+    assert.equal(parsed.notRestarted, true, over.outcome)
+    const text = limitNoticeText(parsed)
+    assert.match(text, /The Helper could not restart the agent on the new Claude login\. It tried three times\. Tap Restart now in the app\.$/, over.outcome)
+    assert.doesNotMatch(text, /still refuses|limit screen did not close|waits/, over.outcome)
+    const { notRestarted: _unknownToIt, ...older } = parsed
+    assert.match(limitNoticeText(older as typeof parsed), /Tap Restart now in the app/, `${over.outcome}, an older daemon`)
+  }
+  assert.equal('notRestarted' in parseLimitNotice(JSON.stringify(notice({ outcome: 'not_taken' })))!, false)
+})
+
 test('a notice with an unknown token or a bad time is refused whole, so no text ever comes from the file', () => {
   for (const bad of [
     notice({ outcome: 'typed /login' }),
@@ -367,6 +380,10 @@ test('a notice with an unknown token or a bad time is refused whole, so no text 
     notice({ limitAt: 'yesterday' }),
     notice({ schemaVersion: 2 }),
     notice({ key: '' }),
+    // The mark of a restart that never went out, where no such restart is told.
+    notice({ outcome: 'not_taken', how: 'login_changed', notRestarted: 'yes' }),
+    notice({ outcome: 'not_taken', how: 'reset_passed', notRestarted: true }),
+    notice({ outcome: 'still_limited', how: 'login_changed', notRestarted: true }),
   ]) {
     assert.equal(parseLimitNotice(JSON.stringify(bad)), null, JSON.stringify(bad))
   }

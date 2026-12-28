@@ -1,0 +1,144 @@
+/**
+ * Whom Claude refused, and until when (lib/limit-refusals.mjs): one list, one rule. What the watch makes of it is in
+ * test/watcher-limit-switch-after.test.ts.
+ *
+ * Run: npx tsx --test test/limit-refusals.test.ts
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+
+import { mergeRefusals, ranOn, refusalsForRecord, refusalsIn, refusalsOf, refusedLoginName, samePerson, stands } from '../lib/limit-refusals.mjs'
+
+const [MIN, HOUR] = [60_000, 3_600_000]
+const AT = Date.parse('2026-12-23T12:00:00.000Z')
+const RESET = AT + 48 * HOUR
+const iso = (ms: number) => new Date(ms).toISOString()
+const stamp = (id: string, session = 's1') => createHash('sha256').update(`${session}:${id}`).digest('hex')
+const request = (ms: number, id: string | null, session = 's1') => JSON.stringify({ type: 'api-request', timestamp: iso(ms), sessionId: session, ...(id ? { account: stamp(id, session) } : {}) })
+const refused = (ms: number, resetsAtMs: number | null = RESET, text = 'You have hit your limit') =>
+  JSON.stringify({ type: 'assistant', timestamp: iso(ms), error: 'rate_limit', isApiErrorMessage: true, message: { model: '<synthetic>', content: [{ type: 'text', text }] }, ...(resetsAtMs !== null ? { quotaLimits: { resetsAt: resetsAtMs / 1000 } } : {}) })
+const answer = (ms: number, over: object = {}) => JSON.stringify({ type: 'assistant', timestamp: iso(ms), message: { model: 'synthetic-model', content: [] }, ...over })
+const seenIn = (...lines: string[]) => refusalsIn(lines.join('\n'))
+const none = { refusals: [], answers: [] }
+const merge = (o: Partial<Parameters<typeof mergeRefusals>[0]>) => mergeRefusals({ kept: [], seen: none, now: AT + MIN, login: null, current: null, stops: [], ...o })
+
+test('a refusal names the person of the request right before it, and nobody where there is none, it is older than ten seconds, or it has no session', () => {
+  const [one] = seenIn(request(AT - 1000, 'ann'), refused(AT)).refusals
+  assert.deepEqual([one!.atMs, one!.untilMs, one!.resetsAtMs, one!.sentAtMs, one!.session], [AT, RESET, RESET, AT - 1000, 's1'])
+  assert.deepEqual([ranOn(one, 'ann'), ranOn(one, 'bob'), ranOn(null, 'ann')], [true, false, false])
+  assert.match(one!.who!, /^who:[0-9a-f]{32}$/)
+  for (const lines of [[refused(AT)], [request(AT - 11_000, 'ann'), refused(AT)], [request(AT - 1000, null), refused(AT)], [JSON.stringify({ ...JSON.parse(request(AT - 1000, 'ann')), sessionId: '' }), refused(AT)]]) assert.equal(seenIn(...lines).refusals[0]!.who, null)
+})
+
+test('settled: the session was on that person for a minute by then, and on nobody else in between', () => {
+  const settled = (...lines: string[]) => seenIn(...lines, request(AT - 1000, 'ann'), refused(AT)).refusals[0]!.settled
+  assert.deepEqual([settled(), settled(request(AT - 59_000, 'ann')), settled(request(AT - MIN, 'ann')), settled(request(AT - 5 * MIN, 'ann'), request(AT - 30_000, 'bob'))], [false, false, true, false])
+})
+
+test('until when it counts: its own reset and a minute; with none five hours, or seven days for a weekly or a monthly limit', () => {
+  const lasts = (resetsAtMs: number | null, text?: string) => {
+    const [one] = seenIn(refused(AT, resetsAtMs, text)).refusals
+    return [one!.untilMs - AT, stands(one!, one!.untilMs + MIN - 1), stands(one!, one!.untilMs + MIN)]
+  }
+  assert.deepEqual(lasts(AT + 2 * HOUR, 'your weekly limit'), [2 * HOUR, true, false])
+  assert.deepEqual(lasts(null, 'your session limit'), [5 * HOUR, true, false])
+  assert.deepEqual(lasts(null, 'your weekly limit'), [168 * HOUR, true, false])
+  assert.deepEqual(lasts(null, 'your monthly spend limit'), [168 * HOUR, true, false])
+})
+
+test('an answer ends the refusals of the login that got it: not a later one, not another person\'s, and no error, helper agent or synthetic line is an answer', () => {
+  const kept = seenIn(request(AT - 1000, 'ann'), refused(AT), request(AT + 1000, 'bob'), refused(AT + 2000)).refusals
+  const after = (...lines: string[]) => merge({ kept, seen: { ...seenIn(...lines), refusals: [] }, current: AT + 2000, stops: [AT] }).map((one) => one.answered)
+  assert.deepEqual(after(request(AT + 3000, 'ann'), answer(AT + 4000)), [true, false])
+  assert.deepEqual(after(request(AT + 1500, 'bob'), answer(AT + 1900)), [false, false])
+  for (const over of [{ isSidechain: true }, { isApiErrorMessage: true }, { message: { model: '<synthetic>' } }]) assert.deepEqual(after(request(AT + 3000, 'ann'), answer(AT + 4000, over)), [false, false])
+})
+
+test('a person has one name in every session once they were signed in while the refusal was known; two organizations of theirs stay two logins', () => {
+  const [first] = merge({ kept: [], seen: seenIn(request(AT - 1000, 'ann'), refused(AT)), login: { id: 'ann', name: 'on:x' }, current: AT })
+  const other = (login: { id: string; name: string } | null) => merge({ seen: seenIn(request(AT + 1000, 'ann', 's2'), refused(AT + 2000)), login, current: AT + 2000 })[0]!
+  assert.deepEqual([samePerson(first, other({ id: 'ann', name: 'on:x' })), samePerson(first, other(null)), samePerson(first, null)], [true, null, null])
+  // Refused on one organization, answered on the other one, which is signed in now: the first is refused still.
+  const [mine, theirs] = [refusedLoginName('login-1'), refusedLoginName('login-2')]
+  const answered = (name: string | null) => merge({ kept: [{ ...first!, login: mine }], seen: { ...seenIn(request(AT + 1000, 'ann'), answer(AT + 2000)), refusals: [] }, login: { id: 'ann', name }, stops: [AT] })[0]!.answered
+  assert.deepEqual([answered(theirs), answered(mine)], [false, true])
+  // An answer in a new session is one of that login too: the refusal has that person's name for every session.
+  const kept = merge({ seen: seenIn(request(AT - 1000, 'ann'), refused(AT)), login: { id: 'ann', name: mine } })
+  const inNew = (id: string) => merge({ kept, seen: seenIn(request(AT + 1000, id, 's2'), answer(AT + 2000)), login: { id, name: id === 'ann' ? mine : theirs }, stops: [AT] })[0]!.answered
+  assert.deepEqual([inNew('ann'), inNew('bob')], [true, false])
+})
+
+test('what stays: each login\'s refusal that lasts longest, the one the agent stands on, and those the record asks about until an hour after their end', () => {
+  const seen = seenIn(request(AT - 1000, 'ann'), refused(AT), request(AT + 1000, 'ann'), refused(AT + 2000, AT + 2 * HOUR), request(AT + 3000, 'bob'), refused(AT + 4000), request(AT + 5000, 'bob'), refused(AT + 6000))
+  const times = (o: object) => merge({ seen, ...o }).map((one) => (one.atMs - AT) / 1000)
+  assert.deepEqual(times({}), [0, 2, 6], 'the shorter one came later: both, for it says nothing of the longer one. The longer one came later: only that')
+  assert.deepEqual(times({ now: AT + 3 * HOUR }), [0, 6])
+  assert.deepEqual(times({ stops: [AT + 4000] }), [0, 2, 4, 6])
+  assert.deepEqual(times({ now: RESET + 59 * MIN, stops: [AT + 4000] }), [4])
+  assert.deepEqual(times({ now: RESET + HOUR, stops: [AT + 4000] }), [])
+  assert.deepEqual(times({ now: RESET + 24 * HOUR, current: AT + 6000 }), [6])
+  // Refused every hour for a week: the list does not grow.
+  const many = Array.from({ length: 168 }, (_, i) => [request(AT + i * 1000 * 20, 'ann'), refused(AT + i * 1000 * 20 + 1000)]).flat()
+  assert.equal(merge({ seen: seenIn(...many), now: AT + HOUR }).length, 1)
+})
+
+test('the record gives back what was written, and nothing a damaged entry says', () => {
+  const list = merge({ seen: seenIn(request(AT - 1000, 'ann'), refused(AT), refused(AT + 60_000, null)), login: { id: 'ann', name: 'on:x' }, current: AT + 60_000 })
+  const written = JSON.parse(JSON.stringify(refusalsForRecord(list)))
+  assert.deepEqual(refusalsOf({ refusals: written }), list)
+  assert.deepEqual(Object.keys(written[1]), ['at', 'until'])
+  for (const value of [undefined, null, 'x', {}, [null], ['x'], [{ at: iso(AT) }], [{ until: iso(AT) }]]) assert.deepEqual(refusalsOf({ refusals: value }), [])
+  const [one] = refusalsOf({ refusals: [{ ...written[0], who: 'ann', person: 'who:' + '0'.repeat(32), login: 'on:1', settled: true, answered: 'yes' }] })
+  assert.deepEqual([one!.who, one!.person, one!.login, one!.settled, one!.answered], [null, null, null, false, false])
+  assert.equal(refusalsOf({ refusals: [{ ...written[0], session: undefined }] })[0]!.who, null, 'a person inside no session is nobody')
+})
+
+test('no em or en dashes in this test', async () => {
+  const { readFileSync } = await import('node:fs')
+  assert.doesNotMatch(readFileSync(new URL(import.meta.url), 'utf8'), new RegExp('[\\u2013\\u2014]'))
+})
+
+test('a reset is a time as the check up reads one: none, milliseconds or a number no clock can hold is a refusal without a reset', () => {
+  for (const bad of [0, -5, RESET, 1e20]) {
+    const line = JSON.stringify({ ...JSON.parse(refused(AT, null)), quotaLimits: { resetsAt: bad } })
+    const [one] = seenIn(line).refusals
+    assert.deepEqual([one!.resetsAtMs, one!.untilMs], [null, AT + 5 * HOUR], String(bad))
+    assert.doesNotThrow(() => refusalsForRecord([one!]))
+  }
+})
+
+test('an answer ends a refusal of a proven login only while that very login is signed in, and was before the request: a request names no organization', () => {
+  const [x, y] = [{ id: 'ann', name: 'on:' + 'a'.repeat(32) }, { id: 'ann', name: 'on:' + 'b'.repeat(32) }]
+  const proven = { ...seenIn(request(AT - 1000, 'ann'), refused(AT)).refusals[0]!, login: x.name }
+  const seen = { ...seenIn(request(AT + 9 * MIN, 'ann'), answer(AT + 10 * MIN)), refusals: [] }
+  const ask = (kept: any[], login: any) => merge({ kept, seen, login, now: AT + 20 * MIN, current: AT })
+  const left = ask([proven], { ...y, sinceMs: AT + 5 * MIN })
+  assert.deepEqual([left[0]!.answered, left[0]!.leftAtMs], [false, AT + 5 * MIN], 'the other organization is signed in')
+  assert.equal(ask(left, null)[0]!.answered, false, 'nobody is')
+  assert.equal(ask(left, { id: 'bob', name: 'on:' + 'c'.repeat(32), sinceMs: AT + 15 * MIN })[0]!.answered, false, 'a third login is')
+  assert.equal(ask(left, { ...x, sinceMs: AT + 15 * MIN })[0]!.answered, false, 'back on it, after that answer')
+  assert.equal(ask(left, { ...x, sinceMs: AT + 8 * MIN })[0]!.answered, true, 'back on it, before that request')
+  // Nobody else was seen in between.
+  assert.equal(ask([proven], { ...x, sinceMs: AT - 60 * MIN })[0]!.answered, true, 'signed in all along')
+  assert.equal(ask([proven], { ...x, sinceMs: null })[0]!.answered, true, 'no date in the file')
+  assert.equal(ask([proven], { ...x, sinceMs: AT + 15 * MIN })[0]!.answered, false, 'signed in after that answer: the Helper was off, and the other organization may have answered')
+  for (const minutes of [5, 15]) assert.equal(ask([proven], { id: 'bob', name: 'on:' + 'c'.repeat(32), sinceMs: AT + minutes * MIN })[0]!.answered, false, 'somebody else is signed in by now')
+  assert.deepEqual(refusalsOf({ refusals: refusalsForRecord(left) }), left)
+  // Two answers since the last look, and the file of the other organization is dated between them or after both: its profile was
+  // fetched again. Nobody can say that the first one was the refused login's.
+  const both = { ...seenIn(request(AT + 2 * MIN, 'ann'), answer(AT + 3 * MIN), request(AT + 9 * MIN, 'ann'), answer(AT + 10 * MIN)), refusals: [] }
+  assert.equal(merge({ kept: [proven], seen: both, login: { ...y, sinceMs: AT + 5 * MIN }, now: AT + 20 * MIN, current: AT })[0]!.answered, false)
+  assert.equal(merge({ kept: [proven], seen: both, login: { ...y, sinceMs: AT + 15 * MIN }, now: AT + 20 * MIN, current: AT })[0]!.answered, false)
+  // The account file cannot be read at this look.
+  assert.equal(merge({ kept: [proven], seen: both, login: null, now: AT + 20 * MIN, current: AT })[0]!.answered, false)
+  assert.equal(merge({ kept: [{ ...proven, login: null }], seen: both, login: null, now: AT + 20 * MIN, current: AT })[0]!.answered, true, 'not known which login it was')
+  // Back on it, with no date in the file, or with the one it had before: a saved login that was put back.
+  assert.equal(ask(left, { ...x, sinceMs: null })[0]!.answered, false)
+  assert.equal(ask(left, { ...x, sinceMs: AT - 60 * MIN })[0]!.answered, false)
+  assert.equal(ask(ask([proven], { ...y, sinceMs: AT - 90 * MIN }), { ...x, sinceMs: AT - 60 * MIN })[0]!.answered, false, 'both of them')
+  // An answer with no request of its own: not dated by the one that was refused.
+  const alone = { ...seenIn(request(AT - 1000, 'ann'), refused(AT), answer(AT + 10 * MIN)), refusals: [] }
+  assert.equal(merge({ kept: left, seen: alone, login: null, now: AT + 20 * MIN, current: AT })[0]!.answered, false)
+  for (const [minutes, answered] of [[8, true], [12, false]] as const) assert.equal(merge({ kept: left, seen: alone, login: { ...x, sinceMs: AT + minutes * MIN }, now: AT + 20 * MIN, current: AT })[0]!.answered, answered, `back on it after ${minutes} minutes`)
+})
