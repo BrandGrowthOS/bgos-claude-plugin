@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.93
+
+A helper's reply that lost its mark is refused, never sent as the agent's own. The turn hook now marks every reply, the main agent's too, so when the hook times out, is killed or never starts on a helper's reply to another agent or a meeting, that reply no longer goes out as if the agent had sent it. If the hook fails on the agent's own reply to another agent or a meeting, that reply is refused once and has to be sent again. Replies in the main chat and in groups, and sessions whose hook marks no reply, work as before.
+
 ## 0.92.88
 
 On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.

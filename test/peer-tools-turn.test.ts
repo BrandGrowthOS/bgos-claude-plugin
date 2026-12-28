@@ -122,7 +122,8 @@ type ChatOptions = { chat?: string; meeting?: boolean; group?: boolean; input?: 
 async function request(host: Host, name: Tool, afterAdmission?: () => void, options: ChatOptions = {}) {
   const { chat = String(SIDE_CHAT), meeting, group, input } = options
   const sent: Request[] = []
-  const args = input ?? (name === 'reply' ? { ...examples.reply.args, chat_id: chat } : examples[name].args)
+  // With no input of its own, a reply is the main agent's: it goes through the hook as the CLI runs it (no agent_id).
+  const args = input ?? (name === 'reply' ? helperHook(host, 'PreToolUse', { ...examples.reply.args, chat_id: chat }, '') : examples[name].args)
   const bindings = {
     lockHeld: false,
     privateTurns: host.tracker, PRIVATE_MARKER_PATHS: host.markerPaths, USER_ID: OWNER, ASSISTANT_ID: AGENT,
@@ -351,6 +352,57 @@ test('a Stop line ends helper replies even when the turn marker stays live', asy
   host.pump()
   assert.equal(JSON.parse(readFileSync(host.markerPaths[0]!, 'utf8')).live, true)
   await expectHelperReplyRefused(host, input)
+})
+
+// The CLI runs a tool whose hook timed out, was killed or never started, with the input the model wrote: no mark.
+for (const [kind, chat, ordinary] of [
+  ['peer', String(SIDE_CHAT), false], ['meeting', '3', false], ['unclassified', '4', false],
+  ['main', String(OWN_CHAT), true], ['group', '5', true],
+] as const) {
+  test(`a reply with no mark in a ${kind} chat is ${ordinary ? 'sent as before' : "refused, never read as the agent's own"}`, async t => {
+    const host = agentHost(t)
+    const args = { ...examples.reply.args, chat_id: chat }
+    host.submit(host.card(recipientFrame('First request')))
+    helperHook(host, 'SubagentStart', args)
+    host.stop()
+    host.submit(host.card(ownerFrame('Next request')))
+    const { sent, result } = await request(host, 'reply', undefined, { chat, input: args, meeting: kind === 'meeting', group: kind === 'group' })
+    if (ordinary) {
+      assert.ok(!result.isError, result.content[0].text)
+      assert.equal(sent.length, 1)
+      return
+    }
+    assert.deepEqual(sent, [], "an earlier helper's reply went out as the agent's own")
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /could not tell whether you or one of your helpers sent it/)
+  })
+}
+
+test("a helper that writes the main agent's mark itself still gets its own from the hook", async t => {
+  const host = agentHost(t)
+  const args = examples.reply.args
+  host.submit(host.card(recipientFrame('First request')))
+  helperHook(host, 'SubagentStart', args)
+  host.stop()
+  host.submit(host.card(ownerFrame('Next request')))
+  const main = helperHook(host, 'PreToolUse', args, '')
+  assert.notDeepEqual(main, args, "the hook marks the main agent's reply too")
+  expectRequest('reply', await request(host, 'reply', undefined, { input: main }))
+  await expectHelperReplyRefused(host, helperHook(host, 'PreToolUse', main))
+})
+
+test('a reply with no mark is still refused after the turn marker is closed', async t => {
+  const host = agentHost(t)
+  host.submit(host.card(recipientFrame('Send an update')))
+  host.stop()
+  const { sent, result } = await request(host, 'reply', undefined, { input: examples.reply.args })
+  assert.deepEqual(sent, [])
+  assert.equal(result.isError, true)
+})
+
+test('a session whose hook marks no reply sends side replies as before', async t => {
+  const host = agentHost(t)
+  expectRequest('reply', await request(host, 'reply', undefined, { input: examples.reply.args }))
 })
 
 test('a helper reply from another session is refused even with the same helper id', async t => {

@@ -5736,7 +5736,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
           _hoai_reply_helper: {
             type: 'object',
-            description: 'Filled by the local hook when a helper replies. Leave this field omitted.',
+            description: 'Filled by the local hook on every reply. Leave this field omitted.',
             properties: { agent_id: { type: 'string' }, session_id: { type: 'string' } },
             required: ['agent_id', 'session_id'],
           },
@@ -7521,9 +7521,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       !closedPeerChats.has(replyAuth.chatId) && !meetingChatIds.has(replyAuth.chatId) && replyMeeting == null
     try {
       if (req.params.name !== 'reply' || (replyAuth?.ok && !ordinaryReply)) {
-        if (req.params.name === 'reply' && req.params.arguments?._hoai_reply_helper !== undefined) {
-          privateTurns.requireReplyHelper(req.params.arguments._hoai_reply_helper)
-        }
+        if (req.params.name === 'reply') privateTurns.requireReplyHelper(req.params.arguments?._hoai_reply_helper)
         privateCall = turnAwarePrivateTurn({ tracker: privateTurns, markerPaths: PRIVATE_MARKER_PATHS, ownerUserId: USER_ID, toolName: req.params.name })
       }
     } catch (err) {
