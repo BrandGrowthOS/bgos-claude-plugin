@@ -135,3 +135,17 @@ test('mostWeekRoom: a tie keeps the current account, no room or no reading waits
   const hit = [{ id: 'a', signedIn: true, room: 90, blocks: { '*': iso(NOW + HOUR) } }]
   assert.equal(mostWeekRoom({ accounts: hit, model: 'opus', current: 'a', now: NOW }), null)
 })
+
+test('round 16: a limit with no reset blocks the account for as long as the limit itself lasts, also where only its kind says that it is weekly, or its words are one string', () => {
+  const at = NOW - HOUR
+  const lasts = (words: string, over: object = {}, plain = false) => {
+    const entry = JSON.parse(refusal(at, words))
+    return (agentLimitFrom(line({ ...entry, ...over, message: { ...entry.message, content: plain ? words : entry.message.content } }), NOW)!.resetsAtMs - at) / HOUR
+  }
+  const kind = (rateLimitType: string) => ({ apiErrorParams: { rate_limit_info: { rateLimitType } } })
+  assert.equal(lasts("You've hit your session limit"), 5)
+  assert.equal(lasts("You've hit your usage limit", kind('five_hour')), 5)
+  assert.equal(lasts("You've hit your usage limit", kind('seven_day')), 168)
+  assert.equal(lasts("You've hit your weekly limit", {}, true), 168)
+  assert.equal(lasts("You've hit your Opus limit"), 168)
+})

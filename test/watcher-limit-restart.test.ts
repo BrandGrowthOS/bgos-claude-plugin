@@ -33,7 +33,7 @@ import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, freeLimitFor, limitFreeO
 import { listAgents } from '../lib/agent-inventory.mjs'
 import { freeLimitResult } from '../lib/watcher-core.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import { seatToken } from './helpers/claude-auth-status.ts'
+import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { limitScreen } from './helpers/limit-screens.ts'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
@@ -442,11 +442,13 @@ test('refused again with another reset: the new login has a limit of its own, so
 
 // -- the proof -------------------------------------------------------------------------------------------------
 
-const account = (n: number) => JSON.stringify({ oauthAccount: { accountUuid: `${n}1111111-1111-4111-8111-111111111111`, emailAddress: `p${n}@example.test`, organizationUuid: 'o' } })
+/** `seat`: the login a status read names too (seatToken). */
+const account = (n: number, seat?: string) =>
+  JSON.stringify({ oauthAccount: { accountUuid: `${n}1111111-1111-4111-8111-111111111111`, emailAddress: seat ? `${seat.toLowerCase()}@seats.example.test` : `p${n}@example.test`, organizationUuid: seat ? FIXTURE_ORG : 'o' } })
 /** What the agent's own daemon keeps for a stop (lib/limit-wake.ts): the login the stop began on. */
-function daemonSaw(w: World, id: string, n: number, atMs: number) {
+function daemonSaw(w: World, id: string, n: number, atMs: number, seat?: string) {
   const path = `${dir(id)}/limit-wake/limit-wake.json`
-  w.fs.writeFile(path, JSON.stringify({ login: loginTokenOf(account(n)), woke: null }))
+  w.fs.writeFile(path, JSON.stringify({ login: loginTokenOf(account(n, seat)), woke: null }))
   w.fs.touch(path, atMs)
 }
 
@@ -823,13 +825,13 @@ async function secondStopAtTheSameReset(o: Parameters<typeof world>[1], tries: n
   let login = 'B'
   const signIn = (to: 'A' | 'B') => {
     login = to
-    w.fs.writeFile(`${HOME}/.claude.json`, account(to === 'A' ? 1 : 2))
+    w.fs.writeFile(`${HOME}/.claude.json`, account(to === 'A' ? 1 : 2, to))
   }
   signIn('B')
   // The login read a minute before a limit is the one that is signed in at it.
   if (known) w.ctx.readAccount = Object.assign(() => ({ ok: true, token: seatToken(login), readAt: w.now() }), { before: (_input: unknown, atMs: number) => ({ readAt: atMs - MIN, account: seatToken(login) }) })
   else w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
-  daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+  daemonSaw(w, '912', 1, LIMIT_AT + 20_000, 'A')
   const told: string[] = []
   const look = async (atMs: number) => {
     w.set(Math.max(w.now(), atMs))
@@ -850,7 +852,7 @@ async function secondStopAtTheSameReset(o: Parameters<typeof world>[1], tries: n
   signIn('A')
   const stopAt = w.now() + 2 * MIN
   write(w.fs, '912', stopAt, limitRecord(stopAt))
-  daemonSaw(w, '912', 1, stopAt + 20_000)
+  daemonSaw(w, '912', 1, stopAt + 20_000, 'A')
   assert.equal((await look(stopAt + MIN)).outcome, 'limited', 'login A is at its limit')
   signIn('B')
   return { w, told, look, stopAt }
@@ -869,11 +871,10 @@ test('after a restart that failed the agent worked again, and is then stopped at
         const name = `${screen}, ${tries} tries failed before, ${known ? 'login known' : 'login not known'}`
         const { w, told, look, stopAt } = await secondStopAtTheSameReset(o, tries, known)
         assert.equal(told.length, 1, `${name}: told of the first stop`)
-        // At the first look, not hours later. Only on the daemon's word, with its three restarts made, does that
-        // word count again when the first of them is five hours old.
-        const held = tries === 3 && !known
+        // At the first look, not hours later. Also where only the daemon knows the login and its three restarts were made:
+        // its word starts nothing more, but the files say that another login is signed in.
         await look(stopAt + 2 * MIN)
-        assert.equal(told.length, held ? 1 : 2, `${name}: told as soon as another login is signed in`)
+        assert.equal(told.length, 2, `${name}: told as soon as another login is signed in`)
         // Every restart fails, and the old session is refused every hour.
         for (let at = 2 * MIN; at <= 6 * HOUR; at += 10 * MIN) {
           if (at > HOUR && (at - 2 * MIN) % HOUR === 0) write(w.fs, '912', stopAt + at - MIN, limitRecord(stopAt + at - MIN))
@@ -1866,26 +1867,31 @@ test('Claude Code\'s note comes up, or a check up runs out of time, right after 
 })
 
 test('the record cannot be written back when the note comes up after the try was written down: nothing goes out and that one try counts, but the login proof does not go with it, so the two tries left are made', async () => {
-  const w = sameLimitAnswers({ afterMs: 1000, note: false })
-  let off = false
-  let later = Number.POSITIVE_INFINITY
-  const rename = w.fs.rename
-  w.fs.rename = (from: string, to: string) => {
-    if (off && w.now() < later && to === WATCH) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
-    rename(from, to)
-    if (off || to !== WATCH || !w.watch('912')?.loginProofOff) return
-    off = true
-    leftOut(w.fs, w.now(), true)
+  // Claude's clock is a second ahead of the Helper's: by its times the refusal came after the try that was made for it.
+  for (const connector of [false, true]) {
+    const w = sameLimitAnswers({ afterMs: 1000, note: false })
+    let off = false
+    let later = Number.POSITIVE_INFINITY
+    const rename = w.fs.rename
+    w.fs.rename = (from: string, to: string) => {
+      if (off && w.now() < later && to === WATCH) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      rename(from, to)
+      if (off || to !== WATCH || !w.watch('912')?.loginProofOff) return
+      off = true
+      leftOut(w.fs, w.now(), true)
+    }
+    const out = (await w.pass())['912']
+    assert.equal(out.outcome, 'restart_due')
+    assert.match(out.held, /Claude Code leaves HOAI out/)
+    assert.deepEqual([w.watch('912').limitRestart.tries, w.watch('912').loginProofOff.afterTry], [1, w.watch('912').limitRestart.at], 'the try stands, and the proof is off only once it is known to have gone out')
+    assert.deepEqual([w.restarts, w.notice('912')], [[], null])
+    later = w.now()
+    w.set(w.now() + 31 * MIN)
+    // One came up since, and nothing was refused since: that refusal is not its answer.
+    if (connector) w.fs.writeFile(`${rowOf(w, '912').credentialsPath}.lock`, JSON.stringify({ pid: 78, heartbeatAt: w.now(), bootedAt: w.now() - 20 * MIN }))
+    assert.equal((await w.pass())['912'].outcome, 'restarted')
+    assert.deepEqual([w.restarts.length, w.watch('912').limitRestart.tries, w.entered['912']], [1, 2, 1])
   }
-  const out = (await w.pass())['912']
-  assert.equal(out.outcome, 'restart_due')
-  assert.match(out.held, /Claude Code leaves HOAI out/)
-  assert.deepEqual([w.watch('912').limitRestart.tries, w.watch('912').loginProofOff.afterTry], [1, w.watch('912').limitRestart.at], 'the try stands, and the proof is off only once it is known to have gone out')
-  assert.deepEqual([w.restarts, w.notice('912')], [[], null])
-  later = w.now()
-  w.set(w.now() + 31 * MIN)
-  assert.equal((await w.pass())['912'].outcome, 'restarted')
-  assert.deepEqual([w.restarts.length, w.watch('912').limitRestart.tries, w.entered['912']], [1, 2, 1])
 })
 
 // -- the check up ----------------------------------------------------------------------------------------------
@@ -2698,4 +2704,26 @@ test('round 13: in the seconds the read of the login takes the agent\'s daemon n
   })
   const out = (await w.pass())['912']
   assert.deepEqual([out.outcome, w.restarts.length, w.watch('912').limitRestart], ['restart_due', 0, undefined])
+})
+
+test('round 16: the first look at a second stop, and nothing says yet whose it is: its owner is not told that a restart on another login failed', async () => {
+  for (const [screen, o] of NO_CHOICES) {
+    const w = world(['912'], { ...o, seen: false, restart: () => ({ ok: false, back: false, message: 'launchctl timed out' }) })
+    w.ctx.readAccount = () => ({ ok: false, why: 'failed' })
+    w.fs.writeFile(`${HOME}/.claude.json`, account(2))
+    daemonSaw(w, '912', 1, LIMIT_AT + 20_000)
+    const look = async (atMs: number) => (w.set(Math.max(w.now(), atMs)), (await w.pass())['912'])
+    const start = w.now()
+    for (let at = 0; w.restarts.length < 3 && at < 3 * HOUR; at += 5 * MIN) await look(start + at)
+    assert.equal(w.restarts.length, 3, screen)
+    write(w.fs, '912', w.now() + 2 * MIN, turn(w.now() + 2 * MIN))
+    assert.equal((await look(w.now() + 3 * MIN)).outcome, 'none', screen)
+    // Login A again, and its limit: the agent's daemon has not written that down yet.
+    w.fs.writeFile(`${HOME}/.claude.json`, account(1))
+    w.fs.rm(`${dir('912')}/${LIMIT_NOTICE_FILE_NAME}`)
+    const stopAt = w.now() + 2 * MIN
+    write(w.fs, '912', stopAt, limitRecord(stopAt))
+    assert.equal((await look(stopAt + 20_000)).outcome, 'limited', screen)
+    assert.equal(w.notice('912'), null, screen)
+  }
 })

@@ -352,6 +352,20 @@ test('still limited never contradicts itself or promises a press: usage only LOO
   }
 })
 
+test('round 16: held at its reset by another limit: the owner reads which login holds it and until when, or that it may be so', () => {
+  const held = notice({ outcome: 'other_limit', how: 'reset_passed', resetsAt: '2026-11-09T08:30:00.000Z', pressedAt: null })
+  assert.equal(
+    limitNoticeText(parseLimitNotice(JSON.stringify(held))!),
+    'Your agent stopped at 2026-11-01 16:39 UTC on the Claude usage limit screen. That limit has reset, but the Claude login signed in right now is at a usage limit of its own until 2026-11-09 08:30 UTC. Sign in to another Claude login, or wait for that.',
+  )
+  // With no time nobody knows that for sure, and the owner is told so, with a way to try that login all the same.
+  assert.equal(
+    limitNoticeText(parseLimitNotice(JSON.stringify({ ...held, resetsAt: null }))!),
+    'Your agent stopped at 2026-11-01 16:39 UTC on the Claude usage limit screen. That limit has reset, but the Claude login signed in right now may be at a usage limit of its own, so the Helper waits. Sign in to another Claude login, or tap Restart now in the app to try this one.',
+  )
+  assert.equal(parseLimitNotice(JSON.stringify({ ...held, how: 'login_changed' })), null)
+})
+
 test('cannot press (no tmux): the owner gets the one tap fix, Restart now, or Enter in the window', () => {
   const text = limitNoticeText(parseLimitNotice(JSON.stringify(notice({ outcome: 'cannot_press', why: 'no_tmux', pressedAt: null })))!)
   assert.match(text, /Restart now/)
@@ -364,7 +378,7 @@ test('no restart went out: the owner is told that the Helper could not restart t
     const parsed = parseLimitNotice(JSON.stringify(notice({ how: 'login_changed', ...over, notRestarted: true })))!
     assert.equal(parsed.notRestarted, true, over.outcome)
     const text = limitNoticeText(parsed)
-    assert.match(text, /The Helper could not restart the agent on the new Claude login\. It tried three times\. Tap Restart now in the app\.$/, over.outcome)
+    assert.match(text, /The Helper tried three times to restart the agent on another Claude login, and that did not work\. Tap Restart now in the app\.$/, over.outcome)
     assert.doesNotMatch(text, /still refuses|limit screen did not close|waits/, over.outcome)
     const { notRestarted: _unknownToIt, ...older } = parsed
     assert.match(limitNoticeText(older as typeof parsed), /Tap Restart now in the app/, `${over.outcome}, an older daemon`)

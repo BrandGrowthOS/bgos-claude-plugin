@@ -486,9 +486,24 @@ test('C9 after every restart for the login change failed: the owner is told that
   const free = { usageBack: false, how: null, keyPath: { ok: true, reason: 'none' }, lastEnterAtMs: null }
   const pass = checkupPass(obs(back({ ...free, cannotRestart: true })))
   assert.deepEqual([pass.findings[0].fixable, steps(pass.actions), pass.actions[0].ownerAction?.kind], [false, ['report:planned'], 'press_enter'])
-  assert.equal(pass.actions[0].ownerAction?.text, 'The Helper could not restart the agent on the new Claude login. It tried three times. Tap Restart now.')
+  assert.equal(pass.actions[0].ownerAction?.text, 'The Helper tried three times to restart the agent on another Claude login, and that did not work. Tap Restart now.')
   const waits = checkupPass(obs(back(free)))
   assert.equal(waits.actions[0].ownerAction?.kind, 'wait')
+})
+
+test('round 16: C9 where the reset has passed and the login signed in now is refused for longer: the owner is told that, and never a reset time that is over', () => {
+  const free = { usageBack: false, how: null, keyPath: { ok: true, reason: 'tmux' }, lastEnterAtMs: null }
+  for (const [refusedHere, words] of [
+    ['its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now is at a usage limit of its own. Sign in to another Claude login, or wait for that limit to reset.'],
+    ['maybe_its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now may be at a usage limit of its own. Sign in to another Claude login, or tap Restart to try this one.'],
+    ['account_file_unreadable', 'The usage limit that stopped this agent has reset. The Helper could not read which Claude login is signed in just now. It looks again in a minute.'],
+  ]) {
+    const pass = checkupPass(obs(back({ ...free, refusedHere })))
+    assert.deepEqual([pass.findings[0].fixable, steps(pass.actions), pass.actions[0].ownerAction?.kind], [false, ['report:planned'], refusedHere === 'maybe_its_own_limit' ? 'press_enter' : 'wait'], refusedHere)
+    assert.equal(pass.actions[0].ownerAction?.text, words)
+    assert.ok(words!.length <= 240)
+    assert.doesNotMatch(JSON.stringify(pass), /Nov 6, 8pm/, refusedHere)
+  }
 })
 
 test('C9 with usage back still blocks every restart and start but the C3 connector restart', () => {

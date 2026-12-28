@@ -2059,7 +2059,7 @@ test('round 15: the Helper is stopped right after any one of its writes around t
 })
 
 test('round 15: the restart went out and the Helper was stopped before it could write that down: a refusal after it is the new session\'s own, unless it names the person of the stop. Then the old session still stands, and so do the other tries', async () => {
-  for (const [name, refused, launches] of [['the refusal names nobody', null, 1], ['it names the new login', 'B', 1], ['it names the login of the stop', 'A', 2], ['no refusal', undefined, 2]] as const) {
+  for (const [name, refused, launches] of [['the refusal names nobody, and the new session has a connector', null, 1], ['it names the new login', 'B', 1], ['it names the login of the stop', 'A', 2], ['no refusal', undefined, 2]] as const) {
     const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), restart: true, onEnter: refusedOn('A') })
     const { restart } = w.ctx
     const launched: string[] = []
@@ -2069,6 +2069,7 @@ test('round 15: the restart went out and the Helper was stopped before it could 
     await looksUntil(w, () => launched.length === 1, name)
     // What the disk held as the restart went out is all that a Helper that starts again knows.
     w.fs.writeFile(w.watchPath, launched[0]!)
+    if (refused === null) w.fs.writeFile(`${rowOf(w).credentialsPath}.lock`, JSON.stringify({ pid: 78, heartbeatAt: w.now() + SEC, bootedAt: w.now() + SEC }))
     if (refused !== undefined) refusedNext(w, refused)
     writtenJustNow(w)
     helperStartsAgain(w, 'B')
@@ -2332,7 +2333,7 @@ test('round 15: the try that did not go out cannot be taken back: nothing is res
 })
 
 test('round 15: three restarts did not go out, and nobody was refused but the first login: Fix and the owner\'s notice say that the Helper could not restart the agent, and to tap Restart. Not that Claude refuses the new login, nor that nothing was pressed', async () => {
-  const COULD_NOT = /The Helper could not restart (?:the agent|it) on the new Claude login\. .*[Tt]ap Restart now/
+  const COULD_NOT = /The Helper tried three times to restart the agent on another Claude login, and that did not work\. .*[Tt]ap Restart now/
   for (const [flow, screen] of [['after an Enter', PICKER], ['no limit screen', IDLE]] as const) {
     const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen, restart: 'fails', onEnter: refusedOn('A') })
     await looks(w, 5 * MIN)
@@ -2766,26 +2767,28 @@ test('round 15: the Enter was answered on the other organization, its owner star
 })
 
 test('round 15: the Helper is stopped in the middle of the third restart after a refused Enter: no try is left, so Fix and the owner\'s notice say that it could not restart the agent', async () => {
-  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), restart: 'fails', onEnter: refusedOn('A') })
-  await looks(w, 5 * MIN)
-  w.signIn('B')
-  const { restart } = w.ctx
-  let disk: string | null = null
-  w.ctx.restart = async (...asked: any[]) => {
-    if (w.restarts.length === 2) disk = w.fs.readFile(w.watchPath)
-    return restart(...asked)
+  for (const turn of [false, true]) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), restart: 'fails', onEnter: refusedOn('A', RESETS_AT, { turn }) })
+    await looks(w, 5 * MIN)
+    w.signIn('B')
+    const { restart } = w.ctx
+    let disk: string | null = null
+    w.ctx.restart = async (...asked: any[]) => {
+      if (w.restarts.length === 2) disk = w.fs.readFile(w.watchPath)
+      return restart(...asked)
+    }
+    await looksUntil(w, () => w.restarts.length === 3, 'the third')
+    // As it was on the disk when that restart was asked for: no result, and nothing said.
+    w.fs.writeFile(w.watchPath, disk!)
+    w.fs.rm(w.noticePath)
+    const out: any = await w.look(w.now() + 75 * SEC)
+    const words = /tried three times to restart the agent/
+    assert.equal(out.outcome, 'cannot_restart', turn ? 'the Enter was answered once before that' : 'refused at once')
+    assert.match(freeLimitResult(out).detail, words)
+    assert.match(limitNoticeText(parseLimitNotice(w.fs.readFile(w.noticePath))!), words)
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 3])
   }
-  await looksUntil(w, () => w.restarts.length === 3, 'the third')
-  // As it was on the disk when that restart was asked for: no result, and nothing said.
-  w.fs.writeFile(w.watchPath, disk!)
-  w.fs.rm(w.noticePath)
-  const out: any = await w.look(w.now() + 75 * SEC)
-  const words = /could not restart the agent/
-  assert.equal(out.outcome, 'cannot_restart')
-  assert.match(freeLimitResult(out).detail, words)
-  assert.match(limitNoticeText(parseLimitNotice(w.fs.readFile(w.noticePath))!), words)
-  await looks(w, 3 * HOUR)
-  assert.deepEqual([w.entered(), w.restarts.length], [1, 3])
 })
 
 test('round 15: three restarts failed for one limit, its owner\'s own Restart helped, and a later limit has another reset: it has three of its own, also where the Helper was off in between', async () => {
@@ -2811,8 +2814,845 @@ test('round 15: three restarts failed for one limit, its owner\'s own Restart he
     const row = listAgents({ home: w.ctx.home, env: w.ctx.env, platform: 'linux', fs: w.fs, pidAlive: w.ctx.pidAlive } as any).find((one: any) => one.assistantId === '912')!
     const seen: any = limitFreeObservation(row, w.ctx)
     assert.deepEqual([w.restarts.length, seen.how, seen.cannotRestart], [3, 'login_changed', undefined], 'the check up does not say that the Helper could not restart it')
-    assert.doesNotMatch(freeLimitResult(out).detail, /could not restart/)
+    assert.doesNotMatch(freeLimitResult(out).detail, /tried three times|could not restart/)
     await looks(w, 2 * HOUR)
     assert.deepEqual([w.entered(), w.restarts.length], [0, 6], off ? 'the Helper was off' : 'the Helper saw it work')
+  }
+})
+
+// -- round 16 (checker A on c5cbea7285) ---------------------------------------------------------------------------
+
+/** A refusal as Claude Code writes it where Claude gave no reset. `type`: the kind of limit, where it names one. `plain`: its
+ *  words as one string, not as a list of parts. */
+const undatedLine = (atMs: number, words: string, { type, plain }: { type?: string; plain?: boolean } = {}) => {
+  const { apiErrorParams: _dated, ...line } = JSON.parse(limitLine(atMs))
+  return JSON.stringify({
+    ...line,
+    ...(type ? { apiErrorParams: { rate_limit_info: { status: 'rejected', rateLimitType: type } } } : {}),
+    message: { ...line.message, content: plain ? words : [{ type: 'text', text: words }] },
+  })
+}
+/** A session limit with its reset: one that is forgotten an hour after it, where a weekly one is kept in mind for seven days. */
+const sessionLine = (atMs: number, resetsAtMs: number) =>
+  JSON.stringify({ ...JSON.parse(undatedLine(atMs, "You've hit your session limit")), apiErrorParams: { rate_limit_info: { status: 'rejected', resetsAt: resetsAtMs / 1000, rateLimitType: 'five_hour' } } })
+/** One more message on this login, and this refusal of it. */
+const refusedWith = (w: ReturnType<typeof night>, name: Name | null, refusal: (atMs: number) => string) => {
+  w.append(`${requestLine(w.now() + SEC, name)}\n${refusal(w.now() + 2 * SEC)}`)
+  writtenJustNow(w)
+}
+/** The agent as the Helper lists it. */
+const rowOf = (w: ReturnType<typeof night>): any =>
+  listAgents({ home: w.ctx.home, env: w.ctx.env, platform: w.ctx.platform, fs: w.fs, pidAlive: w.ctx.pidAlive, execSync: w.ctx.execSync, now: w.now(), uid: 501 }).find((row: any) => row.assistantId === '912')
+/** Never sooner than half an hour after the one before. */
+const halfAnHourApart = (restarts: number[]) => restarts.every((ms, i) => i === 0 || ms - restarts[i - 1]! >= 30 * MIN)
+
+test('round 16: Claude refuses the stopped agent again and again, with no reset or another one each time, and it never worked in between: that is one stop, so it has three tries in all, half an hour apart', async () => {
+  for (const reset of ['none', 'none, and the request names nobody', 'a minute later each time'] as const) for (const goesBack of [true, false]) {
+    const name = `${reset}, ${goesBack ? 'its owner goes back to the limited login each time' : 'the free login stays signed in'}`
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    for (let i = 0; i < 5; i++) {
+      if (goesBack || i === 0) w.signIn('A')
+      refusedWith(w, reset === 'none, and the request names nobody' ? null : 'A', (ms) => (reset.startsWith('none') ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, RESETS_AT + i * 61 * SEC)))
+      await looks(w, 6 * MIN)
+      if (goesBack || i === 0) w.signIn('B')
+      await looks(w, 7 * MIN)
+    }
+    assert.ok(w.restarts.length >= 1 && w.restarts.length <= 3 && halfAnHourApart(w.restarts), `${name}: ${w.restarts.map((ms) => Math.round((ms - w.restarts[0]!) / MIN))}`)
+    await looks(w, 100 * MIN)
+    if (reset === 'none, and the request names nobody') assert.ok(w.restarts.length <= 3 && halfAnHourApart(w.restarts), name)
+    else {
+      assert.deepEqual([w.restarts.length, w.record().limitRestart.tries, halfAnHourApart(w.restarts)], [3, 3, true], name)
+      // As before: that screen is not safe to press, and its owner is asked to tap Restart.
+      assert.equal((await w.look(w.now() + 75 * SEC)).outcome, 'cannot_press', name)
+    }
+    assert.equal(w.entered(), 0, name)
+  }
+})
+
+test('round 16: three tries were made for a refusal without a reset. The next one has its own three where it is another limit: the agent worked in between, another person is refused, or the first one has run out by then', async () => {
+  for (const next of ['it worked', 'it worked while the Helper was off', 'another person', 'it ran out', 'it ran out a few minutes ago', 'its reset passed'] as const) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    // The week it was stopped for first is over: it worked since.
+    w.append(`${requestLine(w.now() + SEC, 'A')}\n${turnLine(w.now() + 2 * SEC)}`)
+    await looks(w, 4 * MIN)
+    const reset = w.now() + 3 * HOUR
+    refusedWith(w, 'A', (ms) => (next === 'its reset passed' ? limitLine(ms, reset) : undatedLine(ms, 'Session limit reached')))
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 3, 'all three')
+    await looks(w, 40 * MIN)
+    assert.equal(w.restarts.length, 3, next)
+    if (next === 'it worked') {
+      w.append(`${requestLine(w.now() + SEC, 'B')}\n${turnLine(w.now() + 5 * SEC)}`)
+      writtenJustNow(w)
+      await looks(w, 5 * MIN)
+    }
+    if (next === 'it worked while the Helper was off') {
+      w.append(`${requestLine(w.now() + SEC, 'A')}\n${turnLine(w.now() + 5 * SEC)}`)
+      for (let i = 0; i < 3; i++) muchElse(w, 300)
+    }
+    if (next === 'it ran out') await w.look(LIMIT_AT + 6 * HOUR)
+    if (next === 'it ran out a few minutes ago') await w.look(reset + 2 * HOUR + 2 * MIN)
+    if (next === 'its reset passed') {
+      // The weekly limit holds it by then.
+      refusedWith(w, 'A', (ms) => limitLine(ms, RESETS_AT))
+      await looks(w, 30 * MIN)
+      assert.equal(w.restarts.length, 3, `${next}: not yet`)
+      await w.look(reset + 59 * SEC)
+      assert.equal(w.restarts.length, 3, `${next}: not yet`)
+      await looks(w, 100 * MIN)
+      assert.deepEqual([w.restarts.length, halfAnHourApart(w.restarts), w.entered()], [6, true, 0], next)
+      continue
+    }
+    const refused = next === 'another person' ? 'C' : 'A'
+    w.signIn(refused)
+    await looks(w, 11 * MIN)
+    refusedWith(w, refused, (ms) => undatedLine(ms, 'Session limit reached'))
+    await looks(w, 6 * MIN)
+    w.signIn('B')
+    await looks(w, 100 * MIN)
+    assert.deepEqual([w.restarts.length, halfAnHourApart(w.restarts), w.entered()], [6, true, 0], next)
+  }
+})
+
+test('round 16: how long a refusal without a reset counts is its own: a weekly one for seven days also where its words are one string, or only its kind says so', async () => {
+  for (const [name, words, o, hours] of [
+    ['a session limit', 'Session limit reached', {}, 5],
+    ['weekly, its words as one string', 'Weekly limit reached', { plain: true }, 168],
+    ['only the kind says that it is weekly', 'You have reached your usage limit', { type: 'seven_day' }, 168],
+    ['the week of one model', 'You have reached your usage limit', { type: 'seven_day_opus', plain: true }, 168],
+  ] as const) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    const t = w.now() + 2 * SEC
+    refusedWith(w, 'B', (ms) => undatedLine(ms, words, o))
+    await looks(w, 3 * MIN)
+    w.signIn('C')
+    refusedNext(w, 'C')
+    await looks(w, 5 * MIN)
+    refusedWith(w, 'C', (ms) => limitLine(ms, t + 200 * HOUR))
+    await looks(w, 5 * MIN)
+    w.signIn('B')
+    await looks(w, 5 * MIN)
+    const before = w.restarts.length
+    for (const at of [...(hours > 5 ? [6 * HOUR, 6 * HOUR + 75 * SEC, 100 * HOUR] : []), hours * HOUR + 59 * SEC]) {
+      await w.look(t + at)
+      assert.equal(w.restarts.length, before, `${name}: ${at / HOUR} h after it B is still refused`)
+    }
+    await w.look(t + hours * HOUR + 60 * SEC)
+    await looks(w, 5 * MIN)
+    assert.equal(w.restarts.length, before + 1, `${name}: then B is free`)
+  }
+})
+
+test('round 16: the login that was refused after an Enter stays out for as long as that refusal of its own counts, not for the reset of the limit before it, nor for ever', async () => {
+  for (const first of ['no reset', 'a week', 'three hours'] as const) for (const [then, restarts] of [['Session limit reached', 1], ['Weekly limit reached', 0]] as const) {
+    const name = `the first limit: ${first}, then on B: ${then}`
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), restart: 'fails', onEnter: (ms) => `${requestLine(ms + SEC, 'B')}\n${undatedLine(ms + 2 * SEC, then)}` })
+    await looks(w, 4 * MIN)
+    if (first !== 'a week') {
+      refusedWith(w, 'A', (ms) => (first === 'no reset' ? undatedLine(ms, 'Session limit reached') : limitLine(ms, ms + 3 * HOUR)))
+      await looks(w, 5 * MIN)
+    }
+    w.signIn('B')
+    await looksUntil(w, () => w.entered() === 1, name)
+    const own = w.now()
+    await looks(w, 5 * MIN)
+    const { until } = w.record().loginProofOff
+    assert.ok(Math.abs(Date.parse(until) - own - (restarts ? 5 : 168) * HOUR) < 5 * MIN, `${name}: ${until}`)
+    await w.look(own + 6 * HOUR)
+    w.signIn('A')
+    await looks(w, 11 * MIN)
+    refusedWith(w, 'A', (ms) => limitLine(ms, RESETS_AT + 4 * HOUR))
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 5 * MIN)
+    w.signIn('B')
+    await looks(w, 10 * MIN)
+    assert.deepEqual([w.restarts.length, w.entered()], [restarts, 1], name)
+  }
+})
+
+test('round 16: a login was refused while the Helper was off, and more was written after that than any one read brings: the transcript is read back to the last refusal that is known, so no try goes out on that login', async () => {
+  for (const reader of ['whole', 'in parts', 'a part cannot be read'] as const) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+    refusedNext(w, 'B')
+    for (let i = 0; i < 5; i++) muchElse(w, reader === 'whole' ? 6_600 : 300)
+    refusedNext(w, 'C', 30 * SEC)
+    let parts = 0
+    let fails = reader === 'a part cannot be read'
+    if (reader !== 'whole') {
+      // As the real disk gives it (lib/watcher-bundle.mjs nodeFs readLinesFrom), in parts of 200 KiB.
+      ;(w.fs as any).readLinesFrom = (path: string, from: number) => {
+        parts += 1
+        if (fails && parts % 3 === 0) return null
+        const bytes = Buffer.from(w.fs.readFile(path)!, 'utf8')
+        const whole = bytes.indexOf('\n', Math.min(bytes.length, from + 200 * 1024))
+        const next = whole < 0 ? bytes.length : whole + 1
+        return { text: bytes.subarray(from, next).toString('utf8'), next: next < bytes.length ? next : null }
+      }
+      const { readTail } = w.fs
+      w.fs.readTail = (path: string, bytes: number) => {
+        assert.ok(bytes <= 256 * 1024, 'never all of it at once where it can be read in parts')
+        return readTail(path, bytes)
+      }
+    }
+    await w.look(w.now() + 100 * SEC)
+    await w.look(w.now() + 31 * MIN)
+    await w.look(w.now() + 2 * MIN)
+    assert.deepEqual([w.restarts.length, w.entered()], [1, 0], `${reader}: B is at its limit`)
+    if (reader === 'whole') continue
+    if (fails) assert.equal(w.record().refusals.length, 1, 'nothing is known of what could not be read')
+    fails = false
+    await looks(w, 3 * MIN)
+    const read = parts
+    assert.ok(read >= 4, reader)
+    w.signIn('A2')
+    await looks(w, 10 * MIN)
+    assert.deepEqual([w.restarts.length, parts], [2, read], `${reader}: a free login gets the next try, and that part is not read again`)
+  }
+})
+
+const HELD = 'The usage limit that stopped this agent has reset, but the Claude login signed in right now is at a usage limit of its own. Sign in to another Claude login, or wait for that limit to reset.'
+const MAY_BE_HELD = 'The usage limit that stopped this agent has reset, but the Claude login signed in right now may be at a usage limit of its own. Sign in to another Claude login, or tap Restart to try this one.'
+
+test('round 16: the reset of the stop has passed, but the login signed in now is refused until later: no Enter on it. A free login gets it, at once or days later, and so does the refused one when its own time is over', async () => {
+  for (const then of ['the free login signs in at the reset', 'a day later', 'nobody else: its own time runs out'] as const) for (const how of ['proven by the file', 'a request that names it'] as const) {
+    const name = `${then}, ${how}`
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade') })
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    if (how !== 'proven by the file') w.fs.writeFile(w.accountPath, accountFile('B', w.now() + 5 * SEC))
+    const own = w.now() + 30 * HOUR
+    refusedWith(w, 'B', (ms) => limitLine(ms, own))
+    await looks(w, 4 * MIN)
+    w.signIn('C')
+    const reset = w.now() + 20 * MIN
+    refusedWith(w, 'C', (ms) => sessionLine(ms, reset))
+    await looks(w, 4 * MIN)
+    w.signIn(then === 'the free login signs in at the reset' ? 'C' : 'B')
+    w.show(PICKER)
+    await w.look(reset + 59 * SEC)
+    assert.equal(w.entered(), 0, `${name}: not yet`)
+    let out = await w.look(reset + 60 * SEC)
+    if (then === 'the free login signs in at the reset') {
+      assert.equal(w.entered(), 1, name)
+      continue
+    }
+    assert.deepEqual([w.entered(), out.outcome], [0, 'limited'], `${name}: B is refused`)
+    // A request only names the person, and they may have another organization that is free.
+    const sure = how === 'proven by the file'
+    assert.equal(freeLimitResult(out).detail, `Not fixed yet: ${sure ? HELD : MAY_BE_HELD}`, name)
+    assert.equal(limitFreeObservation(rowOf(w), w.ctx)!.refusedHere, sure ? 'its_own_limit' : 'maybe_its_own_limit', name)
+    const told = limitNoticeText(parseLimitNotice(w.fs.readFile(w.noticePath)!)!)
+    assert.match(told, sure ? /is at a usage limit of its own until 2026-12-2\d \d\d:\d\d UTC\. Sign in to another Claude login, or wait for that\.$/ : /may be at a usage limit of its own, so the Helper waits\./, name)
+    w.fs.rm(w.noticePath)
+    await looks(w, 5 * MIN)
+    await w.look(reset + 6 * HOUR)
+    await looks(w, 5 * MIN)
+    await w.look(reset + 24 * HOUR)
+    out = await looks(w, 5 * MIN)
+    assert.deepEqual([w.entered(), out.outcome], [0, 'limited'], `${name}: B is refused still, and the agent is not forgotten`)
+    assert.equal(w.fs.readFile(w.noticePath), null, `${name}: told once`)
+    if (then === 'a day later') {
+      w.signIn('C')
+      await looks(w, 3 * MIN)
+    } else {
+      await w.look(own + 59 * SEC)
+      assert.equal(w.entered(), 0, `${name}: not yet`)
+      await looks(w, 3 * MIN)
+    }
+    assert.equal(w.entered(), 1, `${name}: freed`)
+    await looks(w, 2 * HOUR)
+    assert.equal((await w.look(w.now() + 75 * SEC)).outcome, 'none', name)
+  }
+})
+
+test('round 16: at the reset nobody can read just now who is signed in: no Enter at that look, and the next one asks again', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade') })
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  refusedNext(w, 'B')
+  await looks(w, 4 * MIN)
+  w.signIn('C')
+  const reset = w.now() + 20 * MIN
+  refusedWith(w, 'C', (ms) => limitLine(ms, reset))
+  await looks(w, 4 * MIN)
+  w.show(PICKER)
+  const { readFile } = w.fs
+  w.fs.readFile = ((path: string) => (path === w.accountPath ? '{"oauth' : readFile(path))) as typeof readFile
+  await w.look(reset + 2 * MIN)
+  assert.equal(w.entered(), 0)
+  w.fs.readFile = readFile
+  await w.look(reset + 3 * MIN)
+  assert.equal(w.entered(), 1)
+})
+
+test('round 16: the owner goes back to a refused login while the Enter is written down, or right before the key: no key goes out, and that Enter is not spent, so the free login gets it as soon as it is there', async () => {
+  // On Windows the key is pressed by a program of its own, so there is nothing to ask once it was started.
+  for (const [platform, when] of [['linux', 'while it is written down'], ['linux', 'right before the key'], ['win32', 'while it is written down']] as const) for (const wake of ['the login changed', 'the reset passed'] as const) for (const undo of ['taken back', 'cannot be taken back'] as const) {
+    const name = `${platform}, ${wake}, ${when}, ${undo}`
+    const w = night({ platform, logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade') })
+    await looks(w, 4 * MIN)
+    let [refused, free]: [Name, Name] = ['A', 'B']
+    let reset = 0
+    if (wake === 'the reset passed') {
+      ;[refused, free] = ['B', 'C']
+      w.signIn('B')
+      refusedNext(w, 'B')
+      await looks(w, 4 * MIN)
+      w.signIn('C')
+      reset = w.now() + 20 * MIN
+      refusedWith(w, 'C', (ms) => limitLine(ms, reset))
+      await looks(w, 4 * MIN)
+    }
+    const enterPath = [...w.fs.files.keys()].find((path) => path.endsWith('limit-enter.json'))
+    assert.equal(enterPath, undefined, 'no Enter yet')
+    const { rename, writeFile } = w.fs
+    const { exec } = w.ctx
+    let turned: number | null = null
+    const turn = () => {
+      turned = w.now()
+      w.signIn(refused)
+    }
+    w.fs.rename = (from: string, dest: string) => {
+      rename(from, dest)
+      if (turned === null && when === 'while it is written down' && dest.endsWith('limit-enter.json')) turn()
+    }
+    let captures = 0
+    w.ctx.exec = async (program: string, args: string[]) => {
+      const out = await exec(program, args)
+      if (args[2] === 'capture-pane' && w.record()?.lastEnterAt && ++captures === 1 && when === 'right before the key' && turned === null) turn()
+      return out
+    }
+    w.fs.writeFile = (path: string, ...rest: any[]) => {
+      if (undo === 'cannot be taken back' && turned === w.now() && /limit-(enter|watch)\.json/.test(path)) throw new Error('busy')
+      return (writeFile as any)(path, ...rest)
+    }
+    if (wake === 'the login changed') w.signIn('B')
+    w.show(PICKER)
+    if (wake === 'the reset passed') await w.look(reset + 60 * SEC)
+    else await looksUntil(w, () => turned !== null, 'the Enter')
+    assert.ok(turned !== null, name)
+    assert.equal(w.entered(), 0, `${name}: no key`)
+    const spent = w.now()
+    if (undo === 'taken back') assert.deepEqual([w.record().lastEnterAt, w.record().lastEnterHow, [...w.fs.files.keys()].some((path) => path.endsWith('limit-enter.json') && JSON.parse(w.fs.readFile(path)!).lastEnterAt)], [undefined, undefined, false], name)
+    await looks(w, 10 * MIN)
+    assert.equal(w.entered(), 0, `${name}: that login is refused`)
+    w.signIn(free)
+    await looks(w, 5 * MIN)
+    assert.equal(w.entered(), undo === 'taken back' ? 1 : 0, name)
+    if (undo === 'cannot be taken back') {
+      // Nobody can say that it did not go out: it holds the key for its hour.
+      await looks(w, 40 * MIN)
+      assert.equal(w.entered(), 0, name)
+      await looks(w, 12 * MIN)
+      assert.ok(w.entered() === 1 && w.now() - spent >= HOUR, name)
+    }
+  }
+})
+
+test('round 16: the owner signs out after the login was read, and before the try is written down: no session is started with nobody signed in', async () => {
+  for (const screen of [PICKER, pointerOn('3. Upgrade'), IDLE]) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen, restart: true, onEnter: refusedOn('A') })
+    await looks(w, 5 * MIN)
+    if (screen === IDLE) writtenJustNow(w)
+    w.signIn('B')
+    const reads = w.ctx.readAccount
+    let out = false
+    w.ctx.readAccount = Object.assign((...asked: any[]) => reads(...asked), reads, {
+      fresh: async (...asked: any[]) => {
+        const read = await reads.fresh(...asked)
+        out = true
+        w.fs.writeFile(w.accountPath, JSON.stringify({ numStartups: 8 }))
+        return read
+      },
+    })
+    await looksUntil(w, () => out, 'the read right before it')
+    assert.deepEqual([w.restarts.length, w.record().limitRestart], [0, undefined])
+  }
+  // The same where Claude's answer to the Enter is seen at a later look.
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), restart: true, onEnter: () => null })
+  await looks(w, 5 * MIN)
+  w.signIn('B')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  refusedNext(w, 'A')
+  let out = false
+  const reads = w.ctx.readAccount
+  w.ctx.readAccount = Object.assign((...asked: any[]) => reads(...asked), reads, {
+    fresh: async (...asked: any[]) => {
+      const read = await reads.fresh(...asked)
+      out = true
+      w.fs.writeFile(w.accountPath, JSON.stringify({ numStartups: 8 }))
+      return read
+    },
+  })
+  await looksUntil(w, () => out, 'the read right before the restart')
+  assert.deepEqual([w.restarts.length, w.record().limitRestart], [0, undefined], 'at a later look')
+})
+
+test('round 16: the Helper was cut off in a restart, and the next refusal names nobody (an older Claude Code): it is the new session\'s only where a connector of the agent booted since. Else the tries left are made, and nobody is told that Claude refused a restart that never went out', async () => {
+  for (const screen of [PICKER, pointerOn('3. Upgrade')]) for (const wentOut of [false, 'by its lock', 'by its live marker'] as const) {
+    const name = `${screen === PICKER ? 'after an Enter' : 'no Enter'}, ${wentOut ? `it went out, ${wentOut}` : 'it did not go out'}`
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen, restart: 'fails', onEnter: refusedOn('A') })
+    const lock = `${rowOf(w).credentialsPath}.lock`
+    // The connector of the session that stands at its limit.
+    w.fs.writeFile(lock, JSON.stringify({ pid: 77, heartbeatAt: LIMIT_AT, bootedAt: LIMIT_AT - 6 * HOUR }))
+    const { restart } = w.ctx
+    const cut: string[] = []
+    w.ctx.restart = async (...args: any[]) => {
+      cut.push(w.fs.readFile(w.watchPath)!)
+      return restart(...args)
+    }
+    await looks(w, 5 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 1, name)
+    // What the disk held at that moment is all that a Helper that starts again knows.
+    w.fs.writeFile(w.watchPath, cut[0]!)
+    w.fs.rm(w.noticePath)
+    const bootedAt = w.now() + 20 * SEC
+    if (wentOut === 'by its lock') w.fs.writeFile(lock, JSON.stringify({ pid: 78, heartbeatAt: bootedAt, bootedAt }))
+    if (wentOut === 'by its live marker') w.fs.writeFile(rowOf(w).liveMarkerPath, JSON.stringify({ firstLiveAt: iso(LIMIT_AT - 5 * HOUR), lastLiveAt: iso(bootedAt + SEC), bootedAt: iso(bootedAt) }))
+    await w.look(w.now() + 3 * MIN)
+    refusedNext(w, null)
+    w.show(screen)
+    await looks(w, 5 * MIN)
+    const told = w.fs.readFile(w.noticePath)
+    // Where no key is safe it is told that, between two tries too.
+    if (!wentOut && screen === PICKER) assert.equal(told, null, `${name}: ${told}`)
+    if (!wentOut) assert.doesNotMatch(told ?? '', /still_limited/, name)
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.restarts.length, w.record().limitRestart.tries], wentOut ? [1, 1] : [3, 3], name)
+    if (!wentOut && screen === PICKER) assert.equal(JSON.parse(w.fs.readFile(w.noticePath)!).notRestarted, true, name)
+  }
+})
+
+test('round 16: the Helper cannot read the login itself, only the agent\'s daemon named the one of the stop, and three restarts failed: Fix says that, and not that nothing was pressed. Back on the refused login, or signed out, it says that', async () => {
+  for (const screen of [PICKER, pointerOn('3. Upgrade'), IDLE]) for (const request of [requestLine(REQUEST_AT, 'A'), requestLine(REQUEST_AT, null)]) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), request, screen, restart: 'fails', onEnter: request.includes('"account"') ? refusedOn('A') : (ms) => limitLine(ms + 2 * SEC) })
+    readsFail(w)
+    await w.look()
+    w.daemonSays('A')
+    await looks(w, 3 * MIN)
+    w.signIn('B')
+    writtenJustNow(w)
+    const which = `${screen === PICKER ? 'picker' : screen === IDLE ? 'idle' : 'unsafe'}, ${request.includes('"account"') ? 'the request names A' : 'it names nobody'}`
+    await looksUntil(w, () => w.restarts.length === 3, `three tries: ${which}`)
+    const says = async (outcome: string, words: RegExp, what: string) => {
+      const out = await looks(w, 5 * MIN)
+      assert.equal(out.outcome, outcome, `${what}: ${which}`)
+      assert.match(freeLimitResult(out).detail, words, `${what}: ${which}`)
+      assert.equal(limitFreeObservation(rowOf(w), w.ctx)!.cannotRestart, outcome === 'cannot_restart' ? true : undefined, what)
+    }
+    await says('cannot_restart', /tried three times to restart the agent on another Claude login, and that did not work\. Tap Restart now\.$/, 'B')
+    w.signIn('A')
+    await says('limited', /The Claude login that hit the limit is the one signed in right now/, 'A again')
+    w.fs.writeFile(w.accountPath, JSON.stringify({ numStartups: 8 }))
+    await says('limited', /Nobody is signed in to Claude on this computer right now/, 'signed out')
+    w.signIn('B')
+    await says('cannot_restart', /tried three times/, 'B again')
+    assert.equal(w.restarts.length, 3)
+  }
+})
+
+test('round 16: a stop keeps its tries for as long as the agent stands on a refusal that came before the first one ran out', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+  await looks(w, 4 * MIN)
+  // The week it was stopped for first is over: it worked since.
+  w.append(`${requestLine(w.now() + SEC, 'A')}\n${turnLine(w.now() + 2 * SEC)}`)
+  await looks(w, 4 * MIN)
+  const first = w.now()
+  refusedWith(w, 'A', (ms) => undatedLine(ms, 'Session limit reached'))
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  await looksUntil(w, () => w.restarts.length === 3, 'all three')
+  await w.look(first + 4 * HOUR + 50 * MIN)
+  refusedWith(w, 'A', (ms) => undatedLine(ms, 'Session limit reached'))
+  for (const hours of [4.9, 5.5, 6.5, 7, 9.7]) {
+    await w.look(first + hours * HOUR)
+    assert.equal(limitFreeObservation(rowOf(w), w.ctx)!.cannotRestart, true, `${hours} h: its owner reads that no restart worked`)
+  }
+  assert.equal(w.restarts.length, 3)
+})
+
+test('round 16: three restarts failed, then the choices can be pressed again and Claude refuses the Enter too: no try is left, so none is promised', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails', onEnter: refusedOn('A') })
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  await looksUntil(w, () => w.restarts.length === 3, 'all three')
+  w.show(PICKER)
+  let out: any
+  while (w.entered() === 0) out = await w.look(w.now() + 75 * SEC)
+  assert.equal(out.outcome, 'cannot_restart')
+  await looks(w, 3 * HOUR)
+  assert.deepEqual([w.restarts.length, w.entered()], [3, 1])
+})
+
+test('round 16: a refusal with no reset is looked at right after the agent worked, or after another login was refused: at that very look no try of the stop before it counts', async () => {
+  for (const next of ['it worked', 'C is refused'] as const) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    refusedWith(w, 'A', (ms) => undatedLine(ms, 'Session limit reached'))
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 3, 'all three')
+    if (next === 'it worked') w.append(`${requestLine(w.now() + SEC, 'A')}\n${turnLine(w.now() + 2 * SEC)}`)
+    refusedWith(w, next === 'it worked' ? 'A' : 'C', (ms) => undatedLine(ms + 5 * SEC, 'Session limit reached'))
+    const out = await w.look(w.now() + 75 * SEC)
+    assert.equal(out.outcome, 'limited', next)
+    assert.equal(limitFreeObservation(rowOf(w), w.ctx)!.cannotRestart, undefined, next)
+  }
+})
+
+test('round 16: the old session of a restart that failed is refused again with no reset, and by then the owner is on the refused login again, or on that person\'s other organization: nothing goes out on either', async () => {
+  for (const back of ['A', 'A2'] as const) for (const again of [false, true]) {
+    const name = `${back}${again ? ', and the Helper was started again' : ''}`
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT + 10 * SEC), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    // The account file proves neither: Claude Code fetched that profile again after the refusal.
+    w.fs.writeFile(w.accountPath, accountFile('A', w.now() + 5 * SEC))
+    refusedWith(w, 'A', (ms) => undatedLine(ms, 'Weekly limit reached'))
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+    if (back === 'A2') {
+      w.signIn('A2')
+      await looks(w, 5 * MIN)
+      w.fs.writeFile(w.accountPath, accountFile('A2', w.now() + 5 * SEC))
+    }
+    const before = w.restarts.length
+    refusedWith(w, 'A', (ms) => undatedLine(ms, 'Weekly limit reached'))
+    await looks(w, 5 * MIN)
+    if (back === 'A') w.signIn('A')
+    if (again) helperStartsAgain(w, back)
+    await looks(w, 100 * MIN)
+    assert.deepEqual([w.restarts.length, w.entered()], [before, 0], name)
+  }
+})
+
+test('round 16: a stop that was held past its reset is let go an hour after usage is back, as any other', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade') })
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  refusedWith(w, 'B', (ms) => limitLine(ms, w.now() + 30 * HOUR))
+  await looks(w, 4 * MIN)
+  w.signIn('C')
+  const reset = w.now() + 20 * MIN
+  refusedWith(w, 'C', (ms) => sessionLine(ms, reset))
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  w.show(IDLE)
+  for (const hours of [0.1, 1, 2, 3, 8]) assert.equal((await w.look(reset + hours * HOUR)).outcome, 'limited', `${hours} h`)
+  w.signIn('C')
+  const outcomes = []
+  for (const minutes of [2, 30, 59, 63, 90]) outcomes.push((await w.look(reset + 8 * HOUR + minutes * MIN)).outcome)
+  assert.deepEqual([outcomes, w.entered()], [['no_picker', 'no_picker', 'no_picker', 'none', 'none'], 0])
+})
+
+test('round 16: the account file names nobody at any look, only the Helper\'s own reads do: that is no sign out, and the agent is restarted', async () => {
+  const w = night({ platform: 'linux', logins: [], calmFile: null, file: null, screen: pointerOn('3. Upgrade'), restart: true })
+  await looks(w, 5 * MIN)
+  w.ctx.readAccount = peekAccount(createStatusReader({ now: w.now, read: async () => ({ read: true, signedIn: true, account: tokenOf('B') }) }))
+  await looks(w, 10 * MIN)
+  assert.equal(w.restarts.length, 1)
+})
+
+test('round 16: the same where three restarts failed, and those reads say that the owner is back on the login at its limit: they are not asked to tap Restart on it', async () => {
+  const w = night({ platform: 'linux', logins: [], calmFile: null, file: null, screen: pointerOn('3. Upgrade'), restart: 'fails' })
+  await looks(w, 5 * MIN)
+  let login: Name = 'B'
+  w.ctx.readAccount = peekAccount(createStatusReader({ now: w.now, read: async () => ({ read: true, signedIn: true, account: tokenOf(login) }) }))
+  await looksUntil(w, () => w.restarts.length === 3, 'all three')
+  assert.equal((await looks(w, 5 * MIN)).outcome, 'cannot_press')
+  login = 'A'
+  const out = await looks(w, 5 * MIN)
+  assert.deepEqual([out.outcome, out.noLogin], ['limited', 'the_same_login'])
+})
+
+const SID2 = '8c1f0000-0000-4000-8000-000000000913'
+/** The owner starts the agent by hand: a new session, with a transcript of its own. */
+function startedByHand(w: ReturnType<typeof night>) {
+  const path = w.transcriptPath.replace(SID, SID2)
+  w.fs.writeFile([...w.fs.files.keys()].find((file) => file.endsWith('session-id'))!, `${SID2}\n`)
+  const append = (name: Name, line: string) => {
+    w.fs.writeFile(path, `${w.fs.readFile(path) ?? ''}${requestLine(w.now() + SEC, name, { sessionId: SID2, account: stampOf(name, SID2) })}\n${line}\n`)
+    w.fs.touch(path, w.now())
+  }
+  return { refused: (name: Name, refusal: (atMs: number) => string) => append(name, refusal(w.now() + 2 * SEC)), answered: (name: Name) => append(name, turnLine(w.now() + 2 * SEC)) }
+}
+
+test('round 16: three restarts failed, the owner starts the agent by hand and that login is refused too: that is another stop, with tries of its own, also where nobody can say whose the first one was', async () => {
+  for (const [name, second, o] of [
+    ['the first login was never learned', 'B', {}],
+    ['one person, two organizations, both proven', 'A2', { logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR) }],
+  ] as const) for (const reset of ['its own reset', 'no reset'] as const) {
+    const w = night({ platform: 'linux', screen: pointerOn('3. Upgrade'), restart: 'fails', ...(o as any) })
+    await looks(w, 4 * MIN)
+    if (second === 'A2') w.signIn('A2')
+    await looksUntil(w, () => w.restarts.length === 3, `${name}: all three`)
+    await looks(w, 10 * MIN)
+    startedByHand(w).refused(second, (ms) => (reset === 'no reset' ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, RESETS_AT + 30 * HOUR)))
+    await looks(w, 12 * MIN)
+    assert.equal(w.restarts.length, 3, `${name}, ${reset}: nothing on the login that was refused`)
+    w.signIn('C')
+    await looks(w, 100 * MIN)
+    assert.deepEqual([w.restarts.length, halfAnHourApart(w.restarts.slice(3)), w.entered()], [6, true, 0], `${name}, ${reset}`)
+  }
+})
+
+test('round 16: a restart failed, and the old session is refused once more with a session limit: at that reset its weekly limit still counts, so no Enter on it', async () => {
+  for (const failed of [true, false]) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    if (failed) {
+      w.signIn('B')
+      await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+      w.fs.writeFile(w.accountPath, accountFile('A', LIMIT_AT - 3 * HOUR))
+      w.fs.touch(w.accountPath, w.now())
+    }
+    await looks(w, 4 * MIN)
+    const reset = w.now() + 40 * MIN
+    refusedWith(w, 'A', (ms) => sessionLine(ms, reset))
+    await looks(w, 5 * MIN)
+    w.show(PICKER)
+    const out = await w.look(reset + 61 * SEC)
+    await looks(w, 5 * MIN)
+    assert.deepEqual([w.entered(), out.noLogin], [0, 'its_own_limit'], failed ? 'after a restart that failed' : 'no restart')
+  }
+})
+
+test('round 16: at the reset of another person\'s stop, in a session of its own: the login signed in now was refused before, and only its request says so', async () => {
+  const w = night({ platform: 'linux', onEnter: (ms) => `${requestLine(ms + SEC, 'B')}\n${turnLine(ms + 2 * SEC)}` })
+  await looks(w, 5 * MIN)
+  assert.equal(w.entered(), 1, 'freed on B')
+  const session = startedByHand(w)
+  session.answered('B')
+  await looks(w, 90 * MIN)
+  const reset = Math.round((w.now() + 40 * MIN) / 1000) * 1000
+  session.refused('B', (ms) => sessionLine(ms, reset))
+  w.show(PICKER)
+  // Seen by nobody: the Helper is off, and the owner is on A again when it starts.
+  await w.ctx.sleep(8 * MIN)
+  w.signIn('A')
+  await w.ctx.sleep(4 * MIN)
+  helperStartsAgain(w, 'A')
+  await looks(w, 10 * MIN)
+  await w.look(reset - 3 * MIN)
+  const out = await w.look(reset + 61 * SEC)
+  assert.deepEqual([w.entered(), out.noLogin], [1, 'maybe_its_own_limit'])
+})
+
+test('round 16: at the reset the login signed in then was refused with no reset of its own: the owner reads no time that Claude never gave, and that it may be at its limit', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade') })
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  refusedWith(w, 'B', (ms) => undatedLine(ms, 'Weekly limit reached'))
+  await looks(w, 4 * MIN)
+  assert.notEqual(w.record().refusals.at(-1).login, null, 'proven')
+  w.signIn('C')
+  const reset = w.now() + 20 * MIN
+  refusedWith(w, 'C', (ms) => sessionLine(ms, reset))
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  w.show(PICKER)
+  const out = await w.look(reset + 61 * SEC)
+  assert.deepEqual([w.entered(), out.noLogin, freeLimitResult(out).detail], [0, 'maybe_its_own_limit', `Not fixed yet: ${MAY_BE_HELD}`])
+  assert.doesNotMatch(limitNoticeText(parseLimitNotice(w.fs.readFile(w.noticePath)!)!), /until/)
+})
+
+test('round 16: one person with two organizations, and the old session is refused again while the other one is signed in, and then the first again: that is one stop, with three tries', async () => {
+  for (const reset of ['no reset', 'another reset each time'] as const) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 3, 'all three')
+    await looks(w, 10 * MIN)
+    for (const [i, name] of (['A2', 'A', 'A2'] as const).entries()) {
+      w.signIn(name)
+      await looks(w, 5 * MIN)
+      refusedWith(w, 'A', (ms) => (reset === 'no reset' ? undatedLine(ms, 'Weekly limit reached') : sessionLine(ms, ms + 9 * HOUR + i * 20 * MIN)))
+      await looks(w, 5 * MIN)
+      w.signIn('B')
+      await looks(w, 100 * MIN)
+      assert.equal(w.restarts.length, 3, `${reset}, refused once more with ${name} signed in`)
+    }
+  }
+})
+
+test('round 16: the last tries were made for a session limit of a login whose weekly limit still counts: once the shorter one is over they are used up all the same', async () => {
+  // An older Claude Code writes no name with a refusal: the longer limit is known from the tries before it then.
+  for (const named of ['A', null] as const) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+    // For five hours, as it names no reset.
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Session limit reached'))
+    if (named === null) {
+      // It may be the refusal of the login signed in by then: only one signed in since is known to be another.
+      await looks(w, 3 * MIN)
+      w.signIn('C')
+    }
+    await looksUntil(w, () => w.restarts.length === 3, 'the other two')
+    await looks(w, 5 * MIN)
+    await w.look(w.now() + 5 * HOUR)
+    for (const reset of ['its reset', 'no reset'] as const) {
+      w.signIn('A')
+      await looks(w, 5 * MIN)
+      refusedWith(w, 'A', (ms) => (reset === 'no reset' ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, RESETS_AT)))
+      await looks(w, 5 * MIN)
+      w.signIn('B')
+      await looks(w, 100 * MIN)
+      assert.deepEqual([w.restarts.length, w.entered()], [3, 0], `the shorter one names ${named ?? 'nobody'}, refused once more, ${reset}`)
+    }
+  }
+})
+
+test('round 16: three restarts failed and the owner was back on the login at its limit for a while: as soon as they sign in to a free one Fix says what is true, and not that this is the login that hit the limit', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  await looksUntil(w, () => w.restarts.length === 3, 'all three')
+  await looks(w, 10 * MIN)
+  w.signIn('A')
+  assert.equal((await looks(w, 10 * MIN)).noLogin, 'the_same_login')
+  const at = w.now()
+  w.signIn('C')
+  for (const s of [10, 40, 85, 160]) {
+    const out = await w.look(at + s * SEC)
+    // After two minutes it has read that login itself, and names the screen: the same tap.
+    assert.match(freeLimitResult(out).detail, s < 120 ? /tried three times to restart the agent on another Claude login, and that did not work/ : /Could not press Enter here .* Tap Restart now/, `${s} s after the sign in`)
+  }
+})
+
+test('round 16: the Helper wrote down the login it read before and after the stop, and that was not the one refused: the old session answers the Enter on a third login with the refusal of that same person, so it is that stop still and not the new login\'s own limit', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT + 10 * SEC), request: requestLine(REQUEST_AT, 'C'), restart: true, onEnter: refusedOn('C') })
+  await w.look()
+  assert.equal(w.record().limitAccount.token, tokenOf('A'), 'written down from the reads around the stop')
+  w.signIn('B')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 3 * MIN)
+  assert.equal(w.restarts.length, 1, 'B is free')
+})
+
+test('round 16: the last try was made for a later refusal of the same stop, and once the first one is over Claude refuses again: that is one stop still, with no new tries', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+  await looks(w, 4 * MIN)
+  // It worked again, and is stopped anew with no reset: for five hours, as each one below.
+  w.append(`${requestLine(w.now() + SEC, 'A')}\n${turnLine(w.now() + 2 * SEC)}`)
+  await looks(w, 4 * MIN)
+  const refuse = () => refusedWith(w, 'A', (ms) => undatedLine(ms, 'Session limit reached'))
+  refuse()
+  const stopAt = w.now()
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  await looksUntil(w, () => w.restarts.length === 2, 'two tries')
+  for (const after of [4, 6]) {
+    w.signIn('A')
+    await w.look(stopAt + after * HOUR)
+    // More than a look reads of the transcript: what is known of the refusal before it stands on the record alone.
+    muchElse(w, 300)
+    refuse()
+    await looks(w, 5 * MIN)
+    w.signIn('B')
+    await looks(w, 100 * MIN)
+    assert.equal(w.restarts.length, 3, `refused again after ${after} h`)
+  }
+})
+
+test('round 16: at the reset the login signed in then has two limits of its own: the owner reads when the later one is over', async () => {
+  const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade') })
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  const week = RESETS_AT + 30 * HOUR
+  refusedWith(w, 'B', (ms) => limitLine(ms, week))
+  await looks(w, 4 * MIN)
+  refusedWith(w, 'B', (ms) => sessionLine(ms, ms + 3 * HOUR))
+  await looks(w, 4 * MIN)
+  w.signIn('C')
+  const reset = w.now() + 20 * MIN
+  refusedWith(w, 'C', (ms) => sessionLine(ms, reset))
+  await looks(w, 4 * MIN)
+  w.signIn('B')
+  w.show(PICKER)
+  assert.equal((await w.look(reset + 61 * SEC)).noLogin, 'its_own_limit')
+  assert.deepEqual([w.entered(), parseLimitNotice(w.fs.readFile(w.noticePath)!)!.resetsAt], [0, iso(week)])
+})
+
+test('round 16: the week of a login is used up, and a new session the owner starts by hand on it is refused for a shorter time, or twice: that is one stop, with three tries half an hour apart, whatever runs out first', async () => {
+  const start = () => night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+  const short = (ms: number) => undatedLine(ms, 'Session limit reached')
+  // The shorter one runs out, and the week is used up still.
+  for (const [other, before] of [['B', 2], ['A2', 2], ['B', 0]] as const) {
+    const w = start()
+    await looks(w, 4 * MIN)
+    if (before > 0) {
+      w.signIn(other)
+      await looksUntil(w, () => w.restarts.length === before, `${other}: two tries`)
+      await looks(w, 5 * MIN)
+      w.signIn('A')
+      await looks(w, 4 * MIN)
+    }
+    const session = startedByHand(w)
+    session.refused('A', short)
+    await looks(w, 4 * MIN)
+    w.signIn(other)
+    await looksUntil(w, () => w.restarts.length === 3, `${other}: the third`)
+    w.signIn('A')
+    await looks(w, 6 * HOUR)
+    session.refused('A', (ms) => limitLine(ms, RESETS_AT))
+    await looks(w, 5 * MIN)
+    w.signIn('C')
+    await looks(w, 100 * MIN)
+    assert.equal(w.restarts.length, 3, `refused for its week again, the tries were made with ${other} signed in, ${before} of them before the shorter one`)
+  }
+  // Refused twice in the new session, and once more while nobody could read whose that is.
+  for (const tries of [2, 3]) for (const third of ['weekly', 'short'] as const) {
+    const w = start()
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+    await looks(w, 3 * MIN)
+    w.signIn('A')
+    await looks(w, 3 * MIN)
+    const session = startedByHand(w)
+    session.refused('A', (ms) => limitLine(ms, RESETS_AT))
+    await looks(w, 5 * MIN)
+    session.refused('A', short)
+    await looks(w, 5 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === tries, `${tries} tries`)
+    session.refused('A', third === 'weekly' ? (ms) => limitLine(ms, RESETS_AT) : short)
+    await looks(w, 5 * MIN)
+    w.signIn('C')
+    await looks(w, 150 * MIN)
+    assert.deepEqual([w.restarts.length, halfAnHourApart(w.restarts)], [3, true], `after ${tries} tries, then ${third}`)
+  }
+})
+
+test('round 16: two logins with nearly the same reset, and the last tries were made for the second one: refused again it has no new ones', async () => {
+  for (const apart of [-40, 40]) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    await looks(w, 4 * MIN)
+    w.signIn('B')
+    await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+    const session = startedByHand(w)
+    session.refused('B', (ms) => limitLine(ms, RESETS_AT + apart * SEC))
+    await looks(w, 10 * MIN)
+    w.signIn('C')
+    await looksUntil(w, () => w.restarts.length === 3, 'the other two')
+    await looks(w, 10 * MIN)
+    w.signIn('B')
+    await looks(w, 5 * MIN)
+    session.refused('B', (ms) => undatedLine(ms, 'Weekly limit reached'))
+    await looks(w, 5 * MIN)
+    w.signIn('C')
+    await looks(w, 100 * MIN)
+    assert.equal(w.restarts.length, 3, `${apart} s apart`)
   }
 })

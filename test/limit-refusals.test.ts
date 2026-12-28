@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
-import { mergeRefusals, ranOn, refusalsForRecord, refusalsIn, refusalsOf, refusedLoginName, samePerson, stands } from '../lib/limit-refusals.mjs'
+import { mergeRefusals, ranOn, refusalsForRecord, refusalsIn, refusalsOf, refusedLoginName, refusedThrough, samePerson, stands } from '../lib/limit-refusals.mjs'
 
 const [MIN, HOUR] = [60_000, 3_600_000]
 const AT = Date.parse('2026-12-23T12:00:00.000Z')
@@ -77,6 +77,11 @@ test('what stays: each login\'s refusal that lasts longest, the one the agent st
   assert.deepEqual(times({ stops: [AT + 4000] }), [0, 2, 4, 6])
   assert.deepEqual(times({ now: RESET + 59 * MIN, stops: [AT + 4000] }), [4])
   assert.deepEqual(times({ now: RESET + HOUR, stops: [AT + 4000] }), [])
+  // The refusal a restart was tried for stays as long as its login was refused at that try: for longer than by itself.
+  const tried = { atMs: AT + 2000, untilMs: RESET + 5 * HOUR }
+  assert.deepEqual(times({ now: RESET + 5 * HOUR, stops: [AT + 2000], tried }), [2])
+  assert.deepEqual(times({ now: RESET + 5 * HOUR, stops: [AT + 2000] }), [])
+  assert.deepEqual(times({ now: RESET + 6 * HOUR, stops: [AT + 2000], tried }), [])
   assert.deepEqual(times({ now: RESET + 24 * HOUR, current: AT + 6000 }), [6])
   // Refused every hour for a week: the list does not grow.
   const many = Array.from({ length: 168 }, (_, i) => [request(AT + i * 1000 * 20, 'ann'), refused(AT + i * 1000 * 20 + 1000)]).flat()
@@ -141,4 +146,26 @@ test('an answer ends a refusal of a proven login only while that very login is s
   const alone = { ...seenIn(request(AT - 1000, 'ann'), refused(AT), answer(AT + 10 * MIN)), refusals: [] }
   assert.equal(merge({ kept: left, seen: alone, login: null, now: AT + 20 * MIN, current: AT })[0]!.answered, false)
   for (const [minutes, answered] of [[8, true], [12, false]] as const) assert.equal(merge({ kept: left, seen: alone, login: { ...x, sinceMs: AT + minutes * MIN }, now: AT + 20 * MIN, current: AT })[0]!.answered, answered, `back on it after ${minutes} minutes`)
+})
+
+test('round 16: with no reset, a refusal lasts as long as its own words or its kind say, also where the words are one string', () => {
+  const line = (content: unknown, type?: string) =>
+    JSON.stringify({ type: 'assistant', timestamp: iso(AT), error: 'rate_limit', isApiErrorMessage: true, message: { model: '<synthetic>', content }, ...(type ? { apiErrorParams: { rate_limit_info: { rateLimitType: type } } } : {}) })
+  const hours = (content: unknown, type?: string) => (seenIn(line(content, type)).refusals[0]!.untilMs - AT) / HOUR
+  const parts = (text: string) => [{ type: 'text', text }]
+  for (const content of ['You have hit your weekly limit', parts('You have hit your weekly limit'), 'You have hit your monthly limit']) assert.equal(hours(content), 168)
+  for (const content of ['You have hit your session limit', parts('You have hit your limit'), undefined, null, 7, [null, 'weekly', { type: 'image' }]]) assert.equal(hours(content), 5)
+  for (const type of ['seven_day', 'seven_day_opus', 'seven_day_sonnet', 'weekly', 'monthly']) assert.equal(hours('You have hit your limit', type), 168, type)
+  for (const type of ['five_hour', 'overage', '']) assert.equal(hours('You have hit your limit', type), 5, type)
+  assert.equal(hours('You have hit your weekly limit', 'five_hour'), 168, 'the longer of the two')
+})
+
+test('round 16: until when a login is refused, by all of its refusals that count: not one of another person, of a login proven to be another one, or one that was answered', () => {
+  const list = seenIn(request(AT - 1000, 'ann'), refused(AT), request(AT + 1000, 'ann'), refused(AT + 2000, AT + 2 * HOUR), request(AT + 3000, 'bob'), refused(AT + 4000, RESET + HOUR)).refusals
+  const [week, short] = list
+  assert.equal(refusedThrough(short!, list), RESET)
+  assert.equal(refusedThrough(short!, [short!, list[2]!]), AT + 2 * HOUR, 'another person')
+  assert.equal(refusedThrough(short!, [{ ...week!, answered: true }, short!]), AT + 2 * HOUR, 'answered')
+  assert.equal(refusedThrough({ ...short!, login: 'on:1' }, [{ ...week!, login: 'on:2' }]), AT + 2 * HOUR, 'two organizations, both proven')
+  assert.equal(refusedThrough({ ...short!, login: 'on:1' }, [week!]), RESET, 'nothing says which one')
 })

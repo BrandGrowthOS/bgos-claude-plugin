@@ -27,6 +27,7 @@ import assert from 'node:assert/strict'
 
 import { REQUEST_TIMEOUT_MS, freeLimitResult, runWatcher } from '../lib/watcher-core.mjs'
 import { checkupTarget, endOldClaudes, isOwnerChannelText, observeAgentForCheckup, parseTranscriptTail, writeKeepAliveRecord } from '../lib/watcher-checkup.mjs'
+import { relaunchOnNewLogin } from '../lib/agent-relaunch.mjs'
 import { switchSafe } from '../lib/helper-account-watcher.mjs'
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { bundleFingerprint } from '../lib/watcher-bundle.mjs'
@@ -35,7 +36,7 @@ import { CONNECT_FAILURE_FILE_NAME, CONNECT_FAILURE_KEY } from '../lib/claude-pr
 import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
-import { seatToken } from './helpers/claude-auth-status.ts'
+import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { limitScreen } from './helpers/limit-screens.ts'
 
 const HOME = '/home/person'
@@ -1119,6 +1120,31 @@ test('parseTranscriptTail: a session cap older than its 5 h window says nothing;
   const weekly = parseTranscriptTail(apiError(T0 - 3 * 24 * 60 * MIN, 'rate_limit', "You've hit your weekly limit · resets Jul 10 at 10pm (Asia/Dubai)"), T0)
   assert.equal(weekly.error?.kind, 'rate_limit')
   assert.equal(weekly.error?.resetAt, 'Jul 10 at 10pm (Asia/Dubai)')
+})
+
+test('round 16: parseTranscriptTail: a cap with no reset holds for as long as its words or its kind say, also where the words are one string', () => {
+  const at = T0 - 6 * 60 * MIN
+  const cap = (content: unknown, type?: string) =>
+    JSON.stringify({ ...JSON.parse(apiError(at, 'rate_limit', '')), message: { role: 'assistant', model: '<synthetic>', content }, ...(type ? { apiErrorParams: { rate_limit_info: { rateLimitType: type } } } : {}) })
+  for (const [content, type, days] of [['Weekly limit reached', undefined, 7], ['You have reached your usage limit', 'seven_day', 7], ['You have reached your usage limit', 'five_hour', 0], ['Session limit reached', undefined, 0]] as const) {
+    const error: any = parseTranscriptTail(cap(content, type), T0).error
+    assert.equal(error?.kind, days ? 'rate_limit' : undefined, `${content} ${type}`)
+    if (days) assert.equal(error.untilMs, at + days * 24 * 60 * MIN)
+    assert.equal(parseTranscriptTail(cap(content, type), at + 60 * MIN).error?.kind, 'rate_limit')
+    assert.equal(parseTranscriptTail(cap(content, type), at + 8 * 24 * 60 * MIN).error, null)
+  }
+  const reset = T0 + 3 * 60 * MIN
+  assert.equal((parseTranscriptTail(limitEnvelope(at, reset), T0).error as any).untilMs, reset, 'its own reset, where Claude gave one')
+})
+
+test('round 16: parseTranscriptTail: a stop that is held counts until then and an hour longer, that one and no other', () => {
+  const [at, reset] = [T0 - 40 * 60 * MIN, T0 - 30 * 60 * MIN]
+  const kind = (held: { atMs: number, untilMs: number } | null, now = T0) => parseTranscriptTail(limitEnvelope(at, reset), now, held).error?.kind
+  assert.equal(kind(null), undefined)
+  assert.equal(kind({ atMs: at, untilMs: T0 - 59 * MIN }), 'rate_limit')
+  assert.equal(kind({ atMs: at, untilMs: T0 - 61 * MIN }), undefined)
+  assert.equal(kind({ atMs: at + 1, untilMs: T0 + 60 * MIN }), undefined, 'another refusal')
+  assert.equal(kind({ atMs: at, untilMs: at }, reset + 59 * MIN), 'rate_limit', 'never shorter than without it')
 })
 
 test('parseTranscriptTail: the machine readable reset time rides along (rate_limit_info.resetsAt, else quotaLimits.resetsAt)', () => {
@@ -2643,5 +2669,137 @@ test('round 11: Claude Code\'s note comes up as the agent is woken for its resta
     assert.match(terminal.actions[0].detail, /^Not fixed yet: after a slow start, Claude Code leaves HOAI out for about \d+ more minutes?, so a restart now would not help\. If it is still stopped after that, tap Restart\.$/, name)
     assert.match(terminal.message, /not fixed yet 1 \(held: plugin_skipped\), failed 0$/, name)
     assert.equal(terminal.steps.some((s: any) => s.state === 'failed'), false, `${name}: ${JSON.stringify(terminal.steps)}`)
+  }
+})
+
+// -- round 16: the login is asked for at the very start, and at a second one (checker A on c5cbea7285) ---------------
+
+test('round 16: a restart on the new login is asked for once more in the same step as each start: the owner goes back to the limited login, or signs out, at the wake or before the second start, and no session is started on it', async () => {
+  const watched = (fs: MemoryFs) => JSON.parse(fs.readFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`) ?? '{"agents":{}}').agents?.['912'] ?? {}
+  // The first look at the processes, the wake (SIGCONT), and the start again of an agent whose first start could not be written.
+  for (const change of ['none', 'at the look', 'at the wake', 'at the second start', 'signed out at the second start', 'none, and the first start fails'] as const) {
+    let disk!: MemoryFs
+    let who = 'b'
+    let looks = 0
+    let switched = false
+    const starts: string[] = []
+    const owed: unknown[] = []
+    const again = change.includes('second start') || change.endsWith('fails')
+    const signIn = (id: string) => {
+      who = id
+      const file = id === 'out' ? { numStartups: 2 } : { oauthAccount: { accountUuid: `synthetic-${id}`, emailAddress: `${id}@seats.example.test`, organizationUuid: FIXTURE_ORG, profileFetchedAt: T0 - (id === 'a' ? 100 : 25) * MIN } }
+      for (const dir of [HOME, CONFIG]) disk.writeFile(`${dir}/.claude.json`, JSON.stringify(file))
+    }
+    const goBack = () => {
+      if (switched || change.startsWith('none')) return
+      switched = true
+      signIn(change.startsWith('signed out') ? 'out' : 'a')
+    }
+    const { fs, backend } = await limitSweep({
+      backend: checkupJob(),
+      prepare: (made: MemoryFs) => {
+        disk = made
+        signIn('b')
+        // The daemon's record of an earlier stop: it names no login for this one, and is what a restart owes the wake in.
+        disk.writeFile(`${STATE_DIR}/limit-wake/limit-wake.json`, JSON.stringify({ login: `login:${'0'.repeat(32)}`, woke: null }))
+        disk.touch(`${STATE_DIR}/limit-wake/limit-wake.json`, T0 - 90 * MIN)
+        const write = disk.writeFile
+        disk.writeFile = (path, text, ...rest) => {
+          if (path.endsWith('/restart-requested.json')) {
+            starts.push(who)
+            owed.push(JSON.parse(disk.readFile(`${STATE_DIR}/limit-wake/limit-wake.json`)!).relaunched)
+            if (starts.length === 1 && again) {
+              disk.rm(`${PLUGIN_STATE}/agent-state.json`)
+              throw new Error('busy')
+            }
+          }
+          write(path, text, ...rest)
+        }
+      },
+      deps: {
+        hasTmux: false,
+        pidAlive: (pid: number) => [4242, 3000].includes(pid) || (starts.length === 0 && [5912, 4912].includes(pid)),
+        kill: (_pid: number, signal: string) => void (signal === 'SIGCONT' && change === 'at the wake' && goBack()),
+        exec: async (file: string) => {
+          const acting = file === 'ps' && watched(disk).limitRestart
+          if (acting) looks++
+          if (acting && change === 'at the look') goBack()
+          const down = acting && looks >= 2 && again
+          if (down) goBack()
+          return { code: file === 'ps' ? 0 : 1, stdout: file === 'ps' ? `${down ? PS_912.split('\n').slice(0, 2).join('\n') : PS_912}\n` : '', stderr: '', error: null, timedOut: false }
+        },
+        readClaudeAccount: () => ({ ok: true, token: who === 'b' ? ACCOUNT_B : ACCOUNT_A, readAt: T0 }),
+      },
+    }, { enabled: false, agents: [] })
+    const detail = terminalOf(backend).actions[0].detail
+    assert.equal(switched, !change.startsWith('none'), change)
+    assert.deepEqual(starts, change === 'none' || (again && switched) ? ['b'] : again ? ['b', 'b'] : [], `${change}: started only while the free login was signed in`)
+    assert.ok(owed.every((one) => one === true), `${change}: a new session is owed the wake before it starts`)
+    if (!switched) {
+      assert.equal(watched(fs).limitRestart.tries, 1, change)
+      continue
+    }
+    assert.deepEqual([watched(fs).limitRestart, restartRequested(fs)], [undefined, false], `${change}: no session was started, and its try is taken back`)
+    assert.notEqual(keepAliveRecord(fs)?.reason, 'limit_restart_not_back', `${change}: nor is it written down as a restart that did not bring the agent back`)
+    assert.match(detail, change.startsWith('signed out') ? /^\S.*Nobody is signed in to Claude/s : /the one signed in right now, so it was not restarted/, change)
+    if (starts.length === 0) assert.equal(JSON.parse(fs.readFile(`${STATE_DIR}/limit-wake/limit-wake.json`)!).relaunched, undefined, `${change}: nobody was restarted, so no wake is owed`)
+  }
+})
+
+test('round 16: the restart was handed over and the agent stayed down: it is started again only while the login it is for is signed in, and then its try counts', async () => {
+  for (const by of ['its marker', 'a service that did not answer in time'] as const) for (const [login, why] of [['free', null], ['limited', 'the_same_login'], ['signed out', 'no_login_in_account_file']] as const) {
+    const fs = agentFs({ [`${PLUGIN_STATE}/agent-state.json`]: agentState() })
+    const clock = fakeClock()
+    const live = new Set([4242, 3000, 5912, 4912])
+    let who = 'free'
+    const starts: string[] = []
+    const write = fs.writeFile
+    fs.writeFile = (path, text, ...rest) => {
+      if (path.endsWith('/restart-requested.json')) starts.push(who)
+      write(path, text, ...rest)
+    }
+    /** The old session ended, and the new one did not come up. */
+    const down = () => {
+      live.delete(5912)
+      live.delete(4912)
+      fs.rm(`${PLUGIN_STATE}/agent-state.json`)
+      who = login
+    }
+    clock.onSleep(() => void (starts.length > 0 && down()))
+    const run = rig(fs, fakeBackend(), clock, PS_912, {
+      pidAlive: (pid: number) => live.has(pid),
+      exec: async (file: string, args: readonly string[]) => {
+        const asked = file !== 'ps' && args.includes('restart')
+        if (asked) {
+          starts.push(who)
+          down()
+        }
+        return { code: file === 'ps' ? 0 : asked ? null : 1, stdout: file === 'ps' ? `${starts.length > 0 ? PS_912.split('\n').slice(0, 2).join('\n') : PS_912}\n` : '', stderr: '', error: null, timedOut: asked }
+      },
+    })
+    const ctx = { ...run.deps, log: () => {}, manifest: { pluginRoot: ROOT, version: '0.38.4', files: [] }, pluginRootOverride: ROOT } as any
+    const listed = listAgents({ ...ctx, now: T0 } as any).find((one: any) => one.assistantId === '912')!
+    const row = by === 'its marker' ? listed : { ...listed, supervisor: 'service', launcherLive: false, service: { kind: 'systemd', handle: 'bgos-agent-912', via: 'unit', file: null } }
+    const out: any = await relaunchOnNewLogin(ctx, row, { loginMoved: () => (who === 'free' ? null : why) })
+    assert.deepEqual(starts, login === 'free' ? ['free', 'free'] : ['free'], `${by}, ${login}`)
+    // The first start went out, so nobody may take this try back (lib/watcher-limit.mjs reads `moved` as "nothing was started").
+    assert.deepEqual([out.ok, out.moved], login === 'free' ? [true, undefined] : [false, undefined], `${by}, ${login}`)
+  }
+})
+
+test('round 16: the Helper holds a stop past its reset, for the login signed in then was refused for longer: a check up hours later still finds the usage limit', async () => {
+  for (const held of [true, false]) {
+    const at = T0 - 40 * 60 * MIN
+    const { backend } = await limitSweep({
+      backend: checkupJob(),
+      prepare: (fs: MemoryFs) => {
+        writeTranscript(fs, [assistantTurn(at - 10 * MIN), limitEnvelope(at, T0 - 30 * 60 * MIN)], at)
+        const path = `${HOME}/.bgos-agent/watcher/limit-watch.json`
+        const watch = JSON.parse(fs.readFile(path)!)
+        if (held) watch.agents['912'].limitHeld = { limitAt: new Date(at).toISOString(), until: new Date(T0 + 60 * MIN).toISOString() }
+        fs.writeFile(path, JSON.stringify(watch))
+      },
+    }, { enabled: false, agents: [] })
+    assert.equal(terminalOf(backend).findings.some((finding: any) => finding.cause === 'usage_limit'), held)
   }
 })

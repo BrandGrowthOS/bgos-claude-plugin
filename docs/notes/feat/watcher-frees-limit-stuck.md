@@ -297,7 +297,8 @@ Other:
 8. Option A's state lives in the watcher's record only. If that file is lost, the lost record already holds
    every key for an hour, but after that hour a login change counts as proof again for that agent: at most one
    more press on that proof. Keep `loginProofOff` in the agent's own copy too if that matters.
-9. With the login proof spent and no reset time known, nothing proves usage is back again until a real turn:
+9. (Until round 16, 28 Dec: such a proof now comes back when the refusal's own time is over, five hours or seven days.)
+   With the login proof spent and no reset time known, nothing proves usage is back again until a real turn:
    the watcher never presses, and the owner's words say so and point at Restart now once the limit is over.
 10. There is no lock across two watcher processes on one machine (pre-existing; no single instance lock
     anywhere in the watcher). The read back just before the key narrows the race; it does not close it.
@@ -336,7 +337,8 @@ From review 5:
 21. The same limit was matched by its reset time only. Since round 12 (28 Dec) the refused request has its say too: one
     that names another person is that login's own limit. Two limits of one person, or a request that names nobody, still
     go by the reset alone: no extra press (it fails safe), the login proof waits for that reset.
-22. A refusal with no reset of its own after a login press: `loginProofOff.until` borrows the earlier reset, so
+22. (Until round 16, 28 Dec: no reset is borrowed any more.)
+    A refusal with no reset of its own after a login press: `loginProofOff.until` borrows the earlier reset, so
     once that passes a login change counts as proof again, and the next token refresh may get one more press
     (and a second "still limited" notice under a new key). The owner's words neither promise nor deny that
     press (351f60b's message says it "would not come": it can, on a login change). Hold the proof until a real
@@ -662,12 +664,12 @@ rules take the place of the patches for each such moment.
   carries the try it belongs to (`loginProofOff.afterTry`) and is in force only once that restart is known to have gone out,
   or as the third one (`proofOffOf`). So wherever the Helper is stopped, the next look finds every try that is left, and no
   more. A second write says how it ended: `back`, or `failed`. With neither, it may have gone out: a refusal after it is then the
-  new session's own, unless it names the person of the stop (`onTheNewSession`).
+  new session's own, unless it names the person of the stop (`onTheNewSession`), or nobody (round 16, below).
 - **One list has whom Claude refused, and one rule says until when** (`lib/limit-refusals.mjs`, `refusals` on the record): until
   that refusal's own reset and the minute after it, or, where Claude gave none, as long as such a limit lasts; or until the same
   login has answered again. Every question about a refused login is asked of this list, so none depends on how much was written to
   the transcript since. A look that finds a refusal which the usual end of the transcript does not join to the last one known
-  reads a longer end once, up to 32 MiB. Where that cannot be read nobody can say who was refused in between: nothing goes out on
+  reads all of it once, in parts of 8 MiB (since round 16; it was a longer end of 32 MiB). Where that cannot be read nobody can say who was refused in between: nothing goes out on
   a change of login, and the next look asks again.
 - **A refusal of the login in use counts, before the stop or after it** (`refusedToo`): where the account file proved it for that
   very login, or where it names this person and the stop was another person's. The first one is new: with a daemon's record from
@@ -696,10 +698,79 @@ rules take the place of the patches for each such moment.
   not restart the agent, and to tap Restart. The agent's daemon may be older than the Helper, so the message goes out under an
   outcome such a daemon knows, whose words ask for the same tap, with a mark that a newer one reads (`notRestarted`).
 
+### The same two rules, held at every start and every end (checker round 16, 28 Dec 2026)
+
+- **The login is asked for in the same step as each start** (`beforeAct` in `lib/agent-restart.mjs`, `mayRun` for a Windows
+  task). It was asked once, before the agent's processes were woken. But the restart marker may not be written, and then the agent
+  is started a second time after a look that takes a while, and its owner may switch in between. Now every way to start an agent
+  asks right before the act, both times: the marker, the kept alive session, the service, the task (also under its new name) and a
+  launch file. A no starts nothing, and the try is taken back. Once a first start was handed over it counts, whatever comes then,
+  and so does one whose service or task did not answer in time (`unsure`): it may have been started.
+  The card a new session is owed is written down at that moment too, and not for a start nobody made.
+- **Signed out is seen from the look on.** The restart compared the login right before the act with the one a moment earlier.
+  Where the owner had signed out in between, nobody was compared with nobody. It is compared with the login the look itself saw.
+- **A stop has three tries, however Claude names its reset** (`triesFor`). They were matched by the reset, so a refusal that
+  carries none, or another one each time, had three more. Now a later refusal is that stop's as long as no restart went out, the
+  agent did not work since, nobody else was refused as far as the requests say, and it came before the tries ran out
+  (`triedRefusal`). They count for as long as the login is refused, and not only until the one refusal they were made for is
+  over: it can be refused for some hours while its week is used up too. So each try writes down until when that login was
+  refused then, by whatever refusal of it lasts longest, and the next try keeps what the one before it knew (`refusedUntil`,
+  `refusedThrough`). Once that has passed, what holds the agent is another limit with tries of its own. Another organization of
+  the same person, or where nobody can say whose the first one was, is a stop of its own only in a session that somebody started
+  since. In the old one it says nothing: that session can still run on the login it began with, whatever is signed in by then,
+  and each change of login would give three tries more. In the same way a refusal of that stop is compared with the login of the
+  stop, and not with the one signed in by then (`oldSessionRefused`).
+- **A refusal ends when it ends itself** (`limitUntilMs` in `lib/watcher-checkup.mjs`): at its own reset, or with none after
+  seven days for a weekly or monthly one and five hours for any other. Weekly is what its words say, also where they are one
+  string, or its kind (`rateLimitType`). The stop, the list, the login proof that is written off and the account switcher all ask
+  this one function. The written off proof used to borrow the reset of the limit before it, or had no end at all.
+- **The whole transcript is read back to what is known** (`refusalsInAll`, `readLinesFrom`). A refusal made while the Helper was
+  off, with more than 32 MiB written after it, was never seen. 320 MB take about four seconds, once.
+- **A reset frees the login that was refused, and no other** (`refusedPastReset`). Its owner may have signed in to one that is at
+  its limit for longer: an Enter there did nothing but use up the hour. The stop is then held for as long as that refusal counts
+  (`limitHeld`, `holdStop`), for a session limit used to be forgotten an hour after its reset. (A weekly one is kept in mind for
+  seven days from its refusal, as before.) A free login gets the Enter at once, days later too. A file that cannot be read at a
+  reset is asked again at the next look. Fix, a check up and one message to the owner say so (`HELD_BY_OTHER_LIMIT`, and the
+  notice `other_limit`, which an agent on an older version drops), and no reset is named that is over. That the login signed in now
+  is at a limit of its own is said as a fact, with the time, only where the account file proved it and Claude gave a reset. Else
+  it may be: a request names no organization, and the end was worked out. Then the owner is offered a Restart, to try that login.
+- **The last question comes in the same step as the key** (`notNow` in `pressEnterOnce`), after the Enter was written down. On a
+  no the Enter is taken back from both records (`takeEnterBack`); where that cannot be written it holds the key for its hour.
+- **A refusal that names nobody is not the new session's by itself** (`onTheNewSession`). After a Helper that was cut off in a
+  restart, an older Claude Code's refusal counted as one on the new login, though no session was started: the tries left were
+  dropped, and the owner read that Claude refuses that login. It counts as the new session's now only where a connector of that
+  agent booted since (`connectorBootedSince`: its lock or its live marker).
+- **Three failed restarts are said also where only the daemon knows the login.** Its word is not taken after three restarts, so
+  Fix said "Nothing pressed (limited)." The files are asked instead (`otherLoginNow`), also for the owner who is back on the
+  refused login or signed out. This look's own read of the login is asked before the files, unless they name another login by
+  now (that read is kept for two minutes), and nothing is said as long as nobody knows whose stop it is, as at the first look at
+  a new one. The owner who was told so is not asked for the same tap again for that stop. The words no longer say that the
+  restarts were tried on "the new Claude login": by then one can be signed in that none of them was made on.
+
 Named by the checkers and left as they were:
 
-- The login changes in the seconds between that last question and the key or the restart itself, which on Windows has a
-  PowerShell start in it. Nothing can be asked in between.
+- Three failed restarts stay used at the same reset also after the agent worked in between (the owner started it by hand). So a
+  second stop at that reset is not restarted, and its owner is asked to tap Restart. Three is a safety, so it was not loosened.
+  The same where the second refusal carries no reset, if the Helper was off while the agent worked: nobody saw that it did.
+- The tries count until an end that was worked out (seven days for a week with no reset), also where Claude names an earlier one
+  afterwards. The next limit has none of its own then, unless the agent worked in between. The same date holds for both
+  organizations of one person where the refusals only name the person.
+- A login is refused for some hours, all three tries are made, and only then is its week used up: once the hours are over that is
+  another limit, with three tries of its own. The same once for a record written by an older version, which has no such date.
+- One person with two organizations: a refusal that names only the person holds an Enter on the other organization at a reset too,
+  until that refusal ends. Nothing on the disk tells the two apart. The owner is told that it may be so, and can tap Restart.
+- After three failed restarts the owner starts the agent by hand on their other organization, in the same session (as `hoai` does),
+  and that one is refused too: it shares those three tries, so a third login that is free gets none by itself. The owner is asked
+  to tap Restart.
+- After three failed restarts each session that is really new, started by hand, has three tries of its own where its refusal
+  names nobody, or where its login was signed out again before the Helper saw it.
+- At the reset of the stop a login is signed in that is refused for longer, and the old session may still run on the one that has
+  reset. An Enter might free it there. Which login a waiting session uses is not known here, so nothing is pressed.
+- The login changes between that last question and the key itself. On tmux that is no time at all; on Windows the key has a
+  PowerShell start in it, and nothing can be asked in between.
+- The owner signs out in the few milliseconds between the start of a look and its first read of the account file, while Claude
+  Code's own answer still names them. The file names nobody at that look then, as it always does on some computers, where the
+  agent must be restarted all the same. So the restart, or the Enter, goes out with nobody signed in.
 - One person in two organizations, signed in to the first less than a minute before its limit (or with that one request in the
   session) and to the second right after it, and the Helper saw only the second. Nothing tells that from one login that was
   refused twice, so the second one, which may be free, waits for the reset.

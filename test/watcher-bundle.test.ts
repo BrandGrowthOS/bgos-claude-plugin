@@ -388,6 +388,37 @@ test('nodeFs: the real adapter round trips a bundle install in a temp dir (mode,
   }
 })
 
+test('round 16: nodeFs readLinesFrom gives a file of any length in whole lines, part by part: nothing lost, nothing twice, no letter cut in half', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-bundle-lines-'))
+  try {
+    const fs = nodeFs()
+    const path = join(dir, 'long.jsonl')
+    const all = (maxBytes: number) => {
+      const parts: string[] = []
+      for (let from: number | null = 0; from !== null; ) {
+        const part: { text: string; next: number | null } | null = fs.readLinesFrom!(path, from, maxBytes)
+        assert.ok(part)
+        assert.ok(part.next === null || part.next > from, 'each part goes on from the one before')
+        if (part.next !== null) assert.equal(part.text.endsWith('\n'), true, 'whole lines')
+        parts.push(part.text)
+        from = part.next
+      }
+      return parts
+    }
+    const body = ['short', '\u2019 \u00e9 \ud83d\ude00 '.repeat(9), 'a line longer than any part '.repeat(40), '', 'after it', 'the last one is not finished'].join('\n')
+    for (const text of [body, `${body}\n`, '', '\n', 'one']) {
+      fs.writeFile(path, text)
+      for (const maxBytes of [1, 7, 64, 100_000]) assert.equal(all(maxBytes).join(''), text, `${maxBytes} bytes`)
+    }
+    fs.writeFile(path, body)
+    assert.ok(all(64).length > 2, 'in parts')
+    assert.equal(all(100_000).length, 1)
+    assert.equal(fs.readLinesFrom!(join(dir, 'nope'), 0, 64), null, 'a file that cannot be read')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 /**
  * THE BUNDLE LIST MUST COVER EVERY FILE THE WATCHER ACTUALLY IMPORTS.
  *

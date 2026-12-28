@@ -905,8 +905,9 @@ test('a refusal with no reset time of its own: the owner is never promised a pre
   assert.equal(told.resetsAt, null, 'Claude gave no reset time with this refusal')
   assert.match(limitNoticeText(told), /gave no reset time/)
   assert.doesNotMatch(limitNoticeText(told), /2026-11-06 16:00 UTC/)
-  // The login proof stays spent until the earlier reset, as before: only the words changed.
-  assert.equal(limitWatch(fs, r).loginProofOff.until, new Date(RESETS_AT).toISOString())
+  // The login proof stays spent for as long as such a refusal lasts, a weekly one here: no reset is borrowed for that either.
+  const refusedAt = Date.parse(JSON.parse(fs.readFile(r.transcript)!.trim().split('\n').at(-1)!).timestamp)
+  assert.equal(limitWatch(fs, r).loginProofOff.until, new Date(refusedAt + 7 * 24 * HOUR).toISOString())
 })
 
 test('option A ends with the episode: after a real turn (the owner fixed it), the next limit may use a login change again', async () => {
