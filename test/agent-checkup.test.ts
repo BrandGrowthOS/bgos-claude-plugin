@@ -496,7 +496,8 @@ test('round 16: C9 where the reset has passed and the login signed in now is ref
   for (const [refusedHere, words] of [
     ['its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now is at a usage limit of its own. Sign in to another Claude login, or wait for that limit to reset.'],
     ['maybe_its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now may be at a usage limit of its own. Sign in to another Claude login, or tap Restart to try this one.'],
-    ['account_file_unreadable', 'The usage limit that stopped this agent has reset. The Helper could not read which Claude login is signed in just now. It looks again in a minute.'],
+    ['account_file_unreadable', 'The usage limit that stopped this agent has reset. The Helper could not read which Claude login is signed in just now. Try again in a few minutes.'],
+    ['history_unreadable', "The usage limit that stopped this agent has reset. The Helper could not read this agent's history just now. Try again in a few minutes."],
   ]) {
     const pass = checkupPass(obs(back({ ...free, refusedHere })))
     assert.deepEqual([pass.findings[0].fixable, steps(pass.actions), pass.actions[0].ownerAction?.kind], [false, ['report:planned'], refusedHere === 'maybe_its_own_limit' ? 'press_enter' : 'wait'], refusedHere)

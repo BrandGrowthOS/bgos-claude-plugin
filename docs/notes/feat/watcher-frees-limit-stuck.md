@@ -94,7 +94,7 @@ limit), about 3 h 9 min earlier than the manual Enter.
 | Platform | Agent runs in | Read | One Enter |
 |---|---|---|---|
 | Windows | hidden console of `hoai-core --keep-alive` (task "HOAI Agent <id> home-<hid>"); its pid is in `~/.bgos-agent/<id>/supervisor.json` | `bin/win32-limit-screen.ps1 -Mode read`: AttachConsole, ReadConsoleOutputCharacterW (the viewer's way) | the same helper `-Mode press -ExpectHash <sha256>`: re-reads, presses VK_RETURN ONCE only if the screen hash is unchanged (WriteConsoleInputW, the dev channels helper's way) |
-| macOS, Linux with tmux | `tmux -L hoai-<id>-home-<hid>` session of the same name (bin/bgos-agent) | `tmux -L <s> capture-pane -p -t =<s>:` | re-capture, must equal the approved text, then `tmux -L <s> send-keys -t =<s>: Enter` (a key name, never `-l`, never text) |
+| macOS, Linux with tmux | `tmux -L hoai-<id>-home-<hid>` session of the same name (bin/bgos-agent) | `tmux -L <s> capture-pane -p -t =<s>:` | re-capture, must equal the approved text, then `tmux -L <s> if-shell -F` that sends `send-keys -t =<s>: Enter` only while the approved row is there (a key name, never `-l`, never text) |
 | macOS, Linux without tmux | expect holds the PTY (`expect eof`, stdin /dev/null) | cannot | cannot: nothing outside expect can type into its PTY (TIOCSTI is off on current kernels). The owner is told the one tap fix instead: Restart now, or Enter in the window |
 | a person's own terminal (no supervisor) | not ours | not read | not pressed |
 
@@ -698,6 +698,52 @@ rules take the place of the patches for each such moment.
   not restart the agent, and to tap Restart. The agent's daemon may be older than the Helper, so the message goes out under an
   outcome such a daemon knows, whose words ask for the same tap, with a mark that a newer one reads (`notRestarted`).
 
+### Every slow question first, and one stop told from the next (checker round 17, 29 Dec 2026)
+
+- **The key goes out only on the approved row, and tmux itself looks** (`tmuxEnterArgs`, `safeRowOf`). The last question read the
+  transcript after the last look at the screen. In that time the pointer could move to a choice that costs money, and the Enter
+  landed there. Now every long read comes first, then the screen is compared, then the account file alone is read once more
+  (`movedSince`). The key is one tmux command that looks for the pointed safe row and sends Enter in the same step of its server
+  (`if-shell -F '#{C:...}'`), or sends nothing. A screen that shows that row twice, a quote of it in the chat, is not pressed.
+  Tried on tmux 3.4. `#{C:}` is in tmux since 2.6 (2017); an older one sends nothing. On Windows the helper compares the screen
+  itself right before the key, as before.
+- **The login is asked for once more after the wake was written down** (`beforeAct` in `lib/agent-relaunch.mjs`), at both starts.
+  On a no the wake is taken back, unless an earlier restart of that stop is still owed it.
+- **A later boot does not say who was refused** (`onTheNewSession`, `connectorBooted`). It counted from the restart on, with no
+  end. Now the times must fit: the try, the boot, the refusal, now. So a lock or a marker dated ahead proves nothing either. And
+  a refusal that names the person of the refusal that try was made for is the old session's still, not only one that names the
+  person of the first stop.
+- **A stop that is proven to be a new one has tries of its own** (`anotherStop` in `triesFor`). Tries were matched by the reset
+  first, and two logins may well have the same one. Another person, or another login in a session that somebody started since, is
+  told apart before that. The tries of the stops before are kept with the new ones (`earlier`), so two logins that are refused in
+  turn have three each, and not three at every turn, also where each is refused for its week and for some hours by turns
+  (`mergeRefusals` gets the end of every try that is kept). Which login to compare with is not asked of this rule: where only the
+  daemon knows the login of the stop, the one of the first stop is still all there is.
+- **Three restarts in five hours on the daemon's word, for every stop together, if they went out** (`recentRestarts`). Only those
+  that failed (`recentFailed`) are left out for another stop, so a free login gets its tries there too. If the others were left out
+  as well, a session that is refused on two logins in turn would be restarted without end.
+- **A stop is told once** (`toldStopAt`, `toldFrom`): by the refusal kept with the restarts that failed, or by the one kept with the
+  tries for this stop (`first`), however often its login is refused after that. Once the agent worked, or somebody started a session,
+  the next stop is told again.
+- **What only a newer agent knows goes out as a mark** (`otherLimit`). `other_limit` was an outcome of its own, and every older
+  agent drops an outcome it does not know, so the owner heard nothing. It goes out as `still_limited` now, which all of them know.
+  A current agent says the exact words. An older one says that this login is still refused and until when, which is true, and that
+  Enter was pressed once, which may not be.
+- **A reset that Claude gave wins over one that was worked out** (`mergeRefusals`). A plain "Request rejected (429)" counts for five
+  hours and a weekly refusal with no reset for seven days. When the same login is then refused with a reset, that is the limit it
+  is at, and the first one ends with it at the latest. The agent used to wait for the guess, and Fix blamed another limit. For the
+  same reason a refusal with a reset never leaves the list for one whose end is a guess: refused until Monday, then once with no
+  reset, then for half an hour, that login is still refused until Monday. A last refusal with no reset at all is freed by another
+  login only, never by the time, as before.
+- **Files that cannot be read do not hold the agent for ever** (`REFUSALS_UNREAD_MS`). At a reset nothing goes out while nobody can
+  say who is signed in or who was refused. That had no end. After ten minutes only what is known counts: the list on the record
+  where the history cannot be read, and nothing where the account file cannot. Two looks before that one have to fail too
+  (`UNREAD_LOOKS`), and none in between may work: two that each caught the file half written, with a computer asleep in between, are
+  no ten minutes. Looks are counted and not the time between them, for its owner's Fix may be all that looks. Fix names the one that
+  could not be read.
+- **Fix speaks plainly, and says no more than is known**: no name of a rule or of a reason from the code is in its words any more
+  (the log still has them). A menu the Helper does not see may be there all the same, so it no longer says that no key is needed.
+
 ### The same two rules, held at every start and every end (checker round 16, 28 Dec 2026)
 
 - **The login is asked for in the same step as each start** (`beforeAct` in `lib/agent-restart.mjs`, `mayRun` for a Windows
@@ -730,16 +776,16 @@ rules take the place of the patches for each such moment.
   its limit for longer: an Enter there did nothing but use up the hour. The stop is then held for as long as that refusal counts
   (`limitHeld`, `holdStop`), for a session limit used to be forgotten an hour after its reset. (A weekly one is kept in mind for
   seven days from its refusal, as before.) A free login gets the Enter at once, days later too. A file that cannot be read at a
-  reset is asked again at the next look. Fix, a check up and one message to the owner say so (`HELD_BY_OTHER_LIMIT`, and the
-  notice `other_limit`, which an agent on an older version drops), and no reset is named that is over. That the login signed in now
+  reset is asked again at the next look. Fix, a check up and one message to the owner say so (`HELD_BY_OTHER_LIMIT`, and a
+  notice with the mark `otherLimit`, see round 17), and no reset is named that is over. That the login signed in now
   is at a limit of its own is said as a fact, with the time, only where the account file proved it and Claude gave a reset. Else
   it may be: a request names no organization, and the end was worked out. Then the owner is offered a Restart, to try that login.
-- **The last question comes in the same step as the key** (`notNow` in `pressEnterOnce`), after the Enter was written down. On a
+- **The last question comes right before the key** (`notNow` in `pressEnterOnce`; its order is from round 17), after the Enter was written down. On a
   no the Enter is taken back from both records (`takeEnterBack`); where that cannot be written it holds the key for its hour.
 - **A refusal that names nobody is not the new session's by itself** (`onTheNewSession`). After a Helper that was cut off in a
   restart, an older Claude Code's refusal counted as one on the new login, though no session was started: the tries left were
   dropped, and the owner read that Claude refuses that login. It counts as the new session's now only where a connector of that
-  agent booted since (`connectorBootedSince`: its lock or its live marker).
+  agent booted since (`connectorBooted`: its lock or its live marker; its end is from round 17).
 - **Three failed restarts are said also where only the daemon knows the login.** Its word is not taken after three restarts, so
   Fix said "Nothing pressed (limited)." The files are asked instead (`otherLoginNow`), also for the owner who is back on the
   refused login or signed out. This look's own read of the login is asked before the files, unless they name another login by
@@ -766,11 +812,12 @@ Named by the checkers and left as they were:
   names nobody, or where its login was signed out again before the Helper saw it.
 - At the reset of the stop a login is signed in that is refused for longer, and the old session may still run on the one that has
   reset. An Enter might free it there. Which login a waiting session uses is not known here, so nothing is pressed.
-- The login changes between that last question and the key itself. On tmux that is no time at all; on Windows the key has a
-  PowerShell start in it, and nothing can be asked in between.
-- The owner signs out in the few milliseconds between the start of a look and its first read of the account file, while Claude
-  Code's own answer still names them. The file names nobody at that look then, as it always does on some computers, where the
-  agent must be restarted all the same. So the restart, or the Enter, goes out with nobody signed in.
+- The login changes between that last question and the key itself. On tmux that is the start of one command; on Windows the key
+  has a PowerShell start in it, and nothing can be asked in between. The key is the safe choice all the same.
+- The owner signs out between two looks, while the last answer of Claude Code still names them. The file names nobody at the next
+  look then, as it always does on some computers, or with a token in its place, where the agent must be freed all the same. So one
+  Enter can go out with nobody signed in, up to about 20 seconds after the sign out (8 of 672 tries of a checker). A restart asks
+  Claude Code again first, so there it is a matter of milliseconds.
 - One person in two organizations, signed in to the first less than a minute before its limit (or with that one request in the
   session) and to the second right after it, and the Helper saw only the second. Nothing tells that from one login that was
   refused twice, so the second one, which may be free, waits for the reset.

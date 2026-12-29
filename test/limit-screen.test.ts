@@ -352,8 +352,14 @@ test('still limited never contradicts itself or promises a press: usage only LOO
   }
 })
 
+test('round 17: the row an Enter may land on is on the screen twice, once in the chat: nothing is pressed, since nobody could tell the two apart when the pointer moves', () => {
+  for (const quote of ['> 1. Stop and wait for limit to reset', '  It says "❯ 1. Stop and wait for limit to reset", what now?']) assert.deepEqual(pick(readLimitScreen([quote, picker()].join('\n'))), [false, 'two_dialogs'], quote)
+  // Its words alone are no such row.
+  assert.deepEqual(pick(readLimitScreen(['  Choose Stop and wait for limit to reset there.', picker()].join('\n'))), [true, 'limit_picker_on_safe_option'])
+})
+
 test('round 16: held at its reset by another limit: the owner reads which login holds it and until when, or that it may be so', () => {
-  const held = notice({ outcome: 'other_limit', how: 'reset_passed', resetsAt: '2026-11-09T08:30:00.000Z', pressedAt: null })
+  const held = notice({ outcome: 'still_limited', otherLimit: true, how: 'reset_passed', resetsAt: '2026-11-09T08:30:00.000Z', pressedAt: null })
   assert.equal(
     limitNoticeText(parseLimitNotice(JSON.stringify(held))!),
     'Your agent stopped at 2026-11-01 16:39 UTC on the Claude usage limit screen. That limit has reset, but the Claude login signed in right now is at a usage limit of its own until 2026-11-09 08:30 UTC. Sign in to another Claude login, or wait for that.',
@@ -363,7 +369,8 @@ test('round 16: held at its reset by another limit: the owner reads which login 
     limitNoticeText(parseLimitNotice(JSON.stringify({ ...held, resetsAt: null }))!),
     'Your agent stopped at 2026-11-01 16:39 UTC on the Claude usage limit screen. That limit has reset, but the Claude login signed in right now may be at a usage limit of its own, so the Helper waits. Sign in to another Claude login, or tap Restart now in the app to try this one.',
   )
-  assert.equal(parseLimitNotice(JSON.stringify({ ...held, how: 'login_changed' })), null)
+  // The mark is refused anywhere else, and so is the name an earlier draft gave this outcome, which no older version knows.
+  for (const bad of [{ how: 'login_changed' }, { outcome: 'not_taken' }, { outcome: 'freed' }, { otherLimit: 'yes' }, { otherLimit: false }, { outcome: 'other_limit' }]) assert.equal(parseLimitNotice(JSON.stringify({ ...held, ...bad })), null, JSON.stringify(bad))
 })
 
 test('cannot press (no tmux): the owner gets the one tap fix, Restart now, or Enter in the window', () => {

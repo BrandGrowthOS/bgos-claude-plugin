@@ -36,6 +36,7 @@ import { CONNECT_FAILURE_FILE_NAME, CONNECT_FAILURE_KEY } from '../lib/claude-pr
 import { keepAliveCachePath } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { tmuxKey } from './helpers/tmux-key.ts'
 import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { limitScreen } from './helpers/limit-screens.ts'
 
@@ -496,10 +497,9 @@ function limitExec(ps: string) {
       tmux.push([...args])
       if (args[1] !== SOCKET) return { code: 1, stdout: '', stderr: 'no server running', error: null, timedOut: false }
       if (args[2] === 'capture-pane') return { code: 0, stdout: state.entered ? '│ > \n' : `${LIMIT_SCREEN}\n`, stderr: '', error: null, timedOut: false }
-      if (args[2] === 'send-keys') {
-        state.entered += 1
-        return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
-      }
+      const key = tmuxKey(args, state.entered ? '' : LIMIT_SCREEN)
+      if (key?.pressed) state.entered += 1
+      if (key) return { code: 0, stdout: key.stdout, stderr: '', error: null, timedOut: false }
     }
     return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
   }
@@ -532,7 +532,7 @@ test('a usage limit with usage back (the login changed after it): the checkup pr
   for (const args of fake.tmux) {
     const verb = args[2]
     if (verb === 'capture-pane') assert.deepEqual(args, ['-L', SOCKET, 'capture-pane', '-p', '-t', `=${SOCKET}:`])
-    else assert.deepEqual(args, ['-L', SOCKET, 'send-keys', '-t', `=${SOCKET}:`, 'Enter'])
+    else assert.ok(tmuxKey(args, ''), `tmux ${verb}`)
   }
   assert.equal(restartRequested(fs), false, 'a usage limit is never restarted')
   assert.deepEqual(run.spawns, [])
@@ -1927,7 +1927,9 @@ async function limitSweep(over: Record<string, unknown> = {}, keepAlive: any = {
       const out = (code: number, stdout = '') => ({ code, stdout, stderr: '', error: null, timedOut: false })
       if (file === 'ps') return out(0, `${PS_912}\n`)
       if (file === 'tmux' && args[2] === 'capture-pane') return out(0, `${screen}\n`)
-      if (file === 'tmux' && args[2] === 'send-keys') keys.push(args)
+      const key = file === 'tmux' ? tmuxKey(args, screen) : null
+      if (key?.pressed) keys.push(args)
+      if (key) return out(0, key.stdout)
       return out(1)
     },
     ...(over.deps as object),
@@ -2743,6 +2745,86 @@ test('round 16: a restart on the new login is asked for once more in the same st
     assert.notEqual(keepAliveRecord(fs)?.reason, 'limit_restart_not_back', `${change}: nor is it written down as a restart that did not bring the agent back`)
     assert.match(detail, change.startsWith('signed out') ? /^\S.*Nobody is signed in to Claude/s : /the one signed in right now, so it was not restarted/, change)
     if (starts.length === 0) assert.equal(JSON.parse(fs.readFile(`${STATE_DIR}/limit-wake/limit-wake.json`)!).relaunched, undefined, `${change}: nobody was restarted, so no wake is owed`)
+  }
+})
+
+test('round 17: what Fix says of a usage limit is plain: no name of a rule or of a reason from the code, whatever came out', () => {
+  const at = T0
+  const reasons = ['selection_elsewhere', 'selection_unreadable', 'no_safe_option', 'limit_line_far', 'below_footer', 'two_dialogs', 'row_unread', 'no_tmux', 'no_console', 'screen_unreadable', 'unsupported']
+  const outs: any[] = [
+    ...reasons.map((reason) => ({ outcome: 'cannot_press', reason })),
+    ...['screen_changed', 'record_unsaved', 'helper_timed_out', 'inject_failed', 'no_tmux', 'no_console', 'screen_unreadable', 'something_new'].map((reason) => ({ outcome: 'not_pressed', reason })),
+    ...['login_changed', 'reset_passed'].flatMap((how) => [{ outcome: 'freed', how, answeredAtMs: at, pressedAtMs: at }, { outcome: 'closed', how, pressedAtMs: at }, { outcome: 'restart_due', how, pressedAtMs: at }]),
+    ...['its limit screen is not safe to press (selection_elsewhere)', 'no key can be pressed here (no_tmux)', 'its limit screen is not up (no_picker)'].flatMap((reason) => [{ outcome: 'restart_due', reason }, { outcome: 'restart_due', reason, starting: true }]),
+    { outcome: 'waiting' }, { outcome: 'limited' }, { outcome: 'none' }, { outcome: 'no_picker', reason: 'no_limit_line' }, { outcome: 'something_new', reason: 'odd_code' },
+  ]
+  for (const out of outs) {
+    const { detail } = freeLimitResult(out)
+    assert.doesNotMatch(detail, /[a-z]_[a-z]|undefined|\((?:limited|none|unsupported)\)|: ?\.|\( ?\)/, JSON.stringify(out))
+  }
+  // And it says no more than is known: a menu that is not seen may be there all the same, a history that cannot be read says nothing
+  // of a limit, an Enter may have been pressed before the files could not be read, and one that was tried may not have gone out.
+  const says = (out: any) => freeLimitResult(out).detail
+  for (const reason of ['no_limit_line', 'no_footer', 'no_picker', 'empty']) assert.equal(says({ outcome: 'no_picker', reason }), 'Nothing pressed: the Helper does not see the choices of its usage limit screen. Tap Restart now if it is still stopped.')
+  assert.equal(says({ outcome: 'none' }), 'Nothing pressed: the Helper sees no usage limit that stops it right now.')
+  assert.equal(says({ outcome: 'waiting' }), 'Nothing pressed: the Helper already tried Enter on its usage limit screen less than an hour ago, and it does that at most once an hour.')
+  for (const why of ['history_unreadable', 'account_file_unreadable', 'the_same_login', 'login_moved', 'no_login_in_account_file', 'its_own_limit', 'maybe_its_own_limit']) for (const out of [{ outcome: 'limited', noLogin: why }, { outcome: 'restart_due', noLogin: why, pressedAtMs: at }]) assert.doesNotMatch(says(out), /did nothing|pressed nothing|[a-z]_[a-z]/, `${why}: ${says(out)}`)
+  assert.equal(freeLimitResult({ outcome: 'cannot_press', reason: 'selection_elsewhere' }).detail, 'Could not press Enter here (another choice than Stop and wait for limit to reset is marked on its screen). Tap Restart now, or choose Stop and wait for limit to reset in its window.')
+})
+
+test('round 17: the owner goes back to the limited login, or signs out, while the wake is written down for the new session: nothing is started, at the first start and at the second one, no try is spent and no wake is owed', async () => {
+  const watched = (fs: MemoryFs) => JSON.parse(fs.readFile(`${HOME}/.bgos-agent/watcher/limit-watch.json`) ?? '{"agents":{}}').agents?.['912'] ?? {}
+  const wake = `${STATE_DIR}/limit-wake/limit-wake.json`
+  for (const start of ['first', 'second'] as const) for (const to of ['the limited login', 'nobody', 'the same login'] as const) for (const before of [false, true]) {
+    const name = `${to}, at the ${start} start${before ? ', and an earlier restart owes that wake already' : ''}`
+    let disk!: MemoryFs
+    let who = 'b'
+    let owed = 0
+    let down = false
+    const starts: string[] = []
+    const signIn = (id: string) => {
+      who = id
+      const file = id === 'out' ? { numStartups: 2 } : { oauthAccount: { accountUuid: `synthetic-${id}`, emailAddress: `${id}@seats.example.test`, organizationUuid: FIXTURE_ORG, profileFetchedAt: T0 - (id === 'a' ? 100 : 25) * MIN } }
+      for (const dir of [HOME, CONFIG]) disk.writeFile(`${dir}/.claude.json`, JSON.stringify(file))
+    }
+    const { fs, backend } = await limitSweep({
+      backend: checkupJob(),
+      prepare: (made: MemoryFs) => {
+        disk = made
+        signIn('b')
+        disk.writeFile(wake, JSON.stringify({ login: `login:${'0'.repeat(32)}`, woke: null, ...(before ? { relaunched: true } : {}) }))
+        disk.touch(wake, T0 - 90 * MIN)
+        const write = disk.writeFile
+        disk.writeFile = (path, text, ...rest) => {
+          if (path.endsWith('/restart-requested.json')) {
+            starts.push(who)
+            if (starts.length === 1 && start === 'second') {
+              down = true
+              disk.rm(`${PLUGIN_STATE}/agent-state.json`)
+              throw new Error('busy')
+            }
+          }
+          write(path, text, ...rest)
+          if (path !== wake || JSON.parse(text).relaunched !== true || ++owed !== (start === 'first' ? 1 : 2)) return
+          signIn(to === 'nobody' ? 'out' : to === 'the limited login' ? 'a' : 'b')
+        }
+      },
+      deps: {
+        hasTmux: false,
+        pidAlive: (pid: number) => [4242, 3000].includes(pid) || (!down && starts.length === 0 && [5912, 4912].includes(pid)),
+        kill: () => {},
+        exec: async (file: string) => ({ code: file === 'ps' ? 0 : 1, stdout: file === 'ps' ? `${down ? PS_912.split('\n').slice(0, 2).join('\n') : PS_912}\n` : '', stderr: '', error: null, timedOut: false }),
+        readClaudeAccount: () => ({ ok: true, token: who === 'b' ? ACCOUNT_B : ACCOUNT_A, readAt: T0 }),
+      },
+    }, { enabled: false, agents: [] })
+    const same = to === 'the same login'
+    assert.equal(owed, start === 'first' ? 1 : 2, `${name}: the wake was written down`)
+    assert.deepEqual(starts, [...(start === 'second' ? ['b'] : []), ...(same ? ['b'] : [])], `${name}: never asked for on another login`)
+    assert.deepEqual([watched(fs).limitRestart?.tries, restartRequested(fs)], same ? [1, true] : [undefined, false], name)
+    if (same) continue
+    assert.match(terminalOf(backend).actions[0].detail, to === 'nobody' ? /Nobody is signed in to Claude/ : /the one signed in right now, so it was not restarted/, name)
+    // After a first start that may have gone wrong half way the new session is still owed its wake.
+    if (start === 'first') assert.equal(JSON.parse(fs.readFile(wake)!).relaunched, before ? true : undefined, `${name}: nobody was restarted, so no wake is owed but the one from before`)
   }
 })
 

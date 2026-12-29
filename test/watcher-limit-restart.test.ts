@@ -36,6 +36,7 @@ import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { limitScreen } from './helpers/limit-screens.ts'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { tmuxKey } from './helpers/tmux-key.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -114,11 +115,13 @@ function world(
       const id = agentOf(args[1]!)
       const none = { code: 1, stdout: '', stderr: 'no server running', error: null, timedOut: false }
       if (!/tmux$/.test(file) || !id) return none
-      if (args[2] === 'send-keys') {
-        entered[id] = (entered[id] ?? 0) + 1
-        return { ...none, code: 0 }
-      }
       const shown = (o.screen ?? (() => limitScreen('week-picker-far')))(id, entered[id] ?? 0)
+      if (args[2] !== 'capture-pane') {
+        const key = tmuxKey(args, typeof shown === 'string' ? shown : '')
+        assert.ok(key, `tmux ${args[2]}: one key by its name, on the approved row alone`)
+        if (key.pressed) entered[id] = (entered[id] ?? 0) + 1
+        return { ...none, code: 0, stdout: key.stdout }
+      }
       return typeof shown === 'string' ? { code: 0, stdout: `${shown}\n`, stderr: '', error: null, timedOut: false } : { ...none, code: shown.code }
     },
     execSync: () => ({ code: 1, stdout: '' }),

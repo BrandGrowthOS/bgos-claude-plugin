@@ -78,7 +78,7 @@ test('what stays: each login\'s refusal that lasts longest, the one the agent st
   assert.deepEqual(times({ now: RESET + 59 * MIN, stops: [AT + 4000] }), [4])
   assert.deepEqual(times({ now: RESET + HOUR, stops: [AT + 4000] }), [])
   // The refusal a restart was tried for stays as long as its login was refused at that try: for longer than by itself.
-  const tried = { atMs: AT + 2000, untilMs: RESET + 5 * HOUR }
+  const tried = [{ atMs: AT + 1000, untilMs: 0 }, { atMs: AT + 2000, untilMs: RESET + 5 * HOUR }]
   assert.deepEqual(times({ now: RESET + 5 * HOUR, stops: [AT + 2000], tried }), [2])
   assert.deepEqual(times({ now: RESET + 5 * HOUR, stops: [AT + 2000] }), [])
   assert.deepEqual(times({ now: RESET + 6 * HOUR, stops: [AT + 2000], tried }), [])
@@ -158,6 +158,35 @@ test('round 16: with no reset, a refusal lasts as long as its own words or its k
   for (const type of ['seven_day', 'seven_day_opus', 'seven_day_sonnet', 'weekly', 'monthly']) assert.equal(hours('You have hit your limit', type), 168, type)
   for (const type of ['five_hour', 'overage', '']) assert.equal(hours('You have hit your limit', type), 5, type)
   assert.equal(hours('You have hit your weekly limit', 'five_hour'), 168, 'the longer of the two')
+})
+
+test('round 17: a refusal with no reset gives way to a later one of the same login that has a reset: from then on it lasts no longer than that one, on the record too', () => {
+  const guess = (id: string | null, session = 's1') => [request(AT - 1000, id, session), refused(AT, null, 'You have hit your weekly limit')]
+  const real = AT + 2 * HOUR
+  const ends = (o: Partial<Parameters<typeof mergeRefusals>[0]>) => merge({ current: null, stops: [AT], ...o }).map((one) => (one.untilMs - AT) / HOUR)
+  assert.deepEqual(ends({ seen: seenIn(...guess('ann')) }), [168], 'alone it lasts as long as such a limit may')
+  assert.deepEqual(ends({ seen: seenIn(...guess('ann'), request(AT + MIN, 'ann'), refused(AT + MIN + 1000, real)), now: AT + 2 * MIN }), [2, 2])
+  // Known from an earlier look, in another session, and read back from the record later.
+  const kept = merge({ seen: seenIn(...guess('ann')), login: { id: 'ann', name: 'on:x' }, current: AT })
+  const later = merge({ kept, seen: seenIn(request(AT + MIN, 'ann', 's2'), refused(AT + MIN + 1000, real)), login: { id: 'ann', name: 'on:x' }, now: AT + 2 * MIN, current: AT + MIN + 1000, stops: [AT] })
+  assert.deepEqual(later.map((one) => one.untilMs), [real, real])
+  assert.deepEqual(refusalsOf({ refusals: refusalsForRecord(later) }).map((one) => one.untilMs), [real, real])
+  // It does not where the later one is another person's, or names nobody, has no reset either, or ends later than the guess.
+  for (const [second, resetsAtMs, hours] of [['bob', real, 168], [null, real, 168], ['ann', null, 168], ['ann', AT + 200 * HOUR, 168]] as const) assert.equal(ends({ seen: seenIn(...guess('ann'), request(AT + MIN, second), refused(AT + MIN + 1000, resetsAtMs)), now: AT + 2 * MIN })[0], hours, String(second))
+  // Two organizations of one person, both proven, are two logins.
+  const [one] = kept
+  const two = { ...seenIn(request(AT + MIN, 'ann'), refused(AT + MIN + 1000, real)).refusals[0]!, person: one!.person }
+  const on = (login: string | null) => merge({ kept: [{ ...one!, login: 'on:1' }, { ...two, login }], now: AT + 2 * MIN, stops: [AT] })[0]!.untilMs
+  assert.deepEqual([on('on:2'), on('on:1'), on(null)], [AT + 168 * HOUR, real, real])
+  // Nor does an earlier one that has a reset end a later one with none, or the other way round.
+  assert.deepEqual(ends({ seen: seenIn(request(AT - 1000, 'ann'), refused(AT, real), request(AT + MIN, 'ann'), refused(AT + MIN, null)), now: AT + 2 * MIN, stops: [AT, AT + MIN] }), [2, 5 + 1 / 60])
+  assert.deepEqual(ends({ seen: seenIn(request(AT - 1000, 'ann'), refused(AT, AT + 9 * HOUR), request(AT + MIN, 'ann'), refused(AT + MIN + 1000, null)), now: AT + 2 * MIN })[0], 9)
+  // So an end that Claude gave stays on the list when a later one with none may last longer, and what was proven for it with it.
+  const monday = merge({ seen: seenIn(request(AT - 1000, 'ann'), refused(AT, AT + 90 * HOUR)), login: { id: 'ann', name: 'on:x' }, current: AT })
+  const guessed = merge({ kept: monday, seen: seenIn(request(AT + MIN, 'ann'), refused(AT + MIN + 1000, null, 'You have hit your weekly limit')), login: { id: 'ann', name: 'on:x' }, now: AT + 2 * MIN, current: AT + MIN + 1000, stops: [] })
+  assert.deepEqual(guessed.map((one) => [Math.round((one.untilMs - AT) / HOUR), one.person !== null]), [[90, true], [168, true]])
+  const short = merge({ kept: guessed, seen: seenIn(request(AT + 3 * MIN, 'ann'), refused(AT + 3 * MIN + 1000, AT + HOUR)), login: { id: 'ann', name: 'on:x' }, now: AT + 4 * MIN, current: AT + 3 * MIN + 1000, stops: [] })
+  assert.equal(Math.max(...short.map((one) => one.untilMs)), AT + 90 * HOUR)
 })
 
 test('round 16: until when a login is refused, by all of its refusals that count: not one of another person, of a login proven to be another one, or one that was answered', () => {

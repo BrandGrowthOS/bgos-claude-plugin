@@ -19,11 +19,13 @@ import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
-import { limitNoticeText, parseLimitNotice } from '../lib/limit-screen.mjs'
+import { limitNoticeText, parseLimitNotice, safeRowOf } from '../lib/limit-screen.mjs'
+import { tmuxEnterArgs } from '../lib/limit-keys.mjs'
 import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { createStatusReader, peekAccount, statusInput } from '../lib/claude-account-id.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { tmuxKey } from './helpers/tmux-key.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -218,17 +220,18 @@ function fakeTmux(socket: string, screen: (state: { entered: number; captures: n
       state.captures += 1
       return { code: 0, stdout: `${screen(state)}\n`, stderr: '', error: null, timedOut: false }
     }
-    if (args[2] === 'send-keys') {
+    const key = tmuxKey(args, screen(state))
+    if (!key) return { code: 1, stdout: '', stderr: 'unexpected', error: null, timedOut: false }
+    if (key.pressed) {
       onEnter()
       state.entered += 1
-      return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
     }
-    return { code: 1, stdout: '', stderr: 'unexpected', error: null, timedOut: false }
+    return { code: 0, stdout: key.stdout, stderr: '', error: null, timedOut: false }
   }
   return { exec, calls, state }
 }
 
-/** The only two tmux argv shapes the pass may ever run: a read of the pane, and ONE Enter key by name. */
+/** The only two tmux argv shapes the pass may ever run: a read of the pane, and ONE Enter key by name, sent by tmux only where the approved row is on the pane. */
 function assertOnlySafeTmux(calls: ExecCall[]) {
   for (const { file, args } of calls) {
     assert.match(file, /tmux$/, `only tmux runs: ${file}`)
@@ -236,11 +239,11 @@ function assertOnlySafeTmux(calls: ExecCall[]) {
     assert.equal(l, '-L')
     assert.match(socket!, /^hoai-912(-home-[0-9a-f]{8})?$/)
     if (verb === 'capture-pane') assert.deepEqual(rest, ['-p', '-t', `=${socket}:`])
-    else if (verb === 'send-keys') assert.deepEqual(rest, ['-t', `=${socket}:`, 'Enter'], 'a key NAME, never -l, never text')
+    else if (verb === 'if-shell') assert.ok(tmuxKey(args, ''), 'a key NAME, never -l, never text')
     else assert.fail(`tmux ${verb} is not a verb the limit pass may run`)
   }
 }
-const enters = (calls: ExecCall[]) => calls.filter((c) => c.args.includes('send-keys') || c.args.includes('press'))
+const enters = (calls: ExecCall[]) => calls.filter((c) => c.args.includes('if-shell') || c.args.includes('press'))
 
 function ctxFor(r: Rig, fs: MemoryFs, clock: ReturnType<typeof fakeClock>, exec: any, over: Record<string, unknown> = {}) {
   const logs: string[] = []
@@ -1721,4 +1724,16 @@ test('R5-S1 a read begun inside the five minute window is still collected by a l
   clock.set(LIMIT_AT + 6 * MIN + 5_000) // the next look, 75 s on
   await runLimitPass(ctx)
   assert.equal(limitWatch(fs, r)?.limitAccount?.token, tokenOf('A'))
+})
+
+test('round 17: the key on tmux is one command that looks for the approved row itself, and whatever would mean more there stands as any one character', () => {
+  const socket = 'hoai-912-home-0a1b2c3d'
+  const command = (row: string) => ['-L', socket, 'if-shell', '-F', '-t', `=${socket}:`, `#{C:${row}}`, `send-keys -t =${socket}: Enter ; display-message -p sent`, 'display-message -p kept']
+  for (const [screen, row] of [
+    ['  Pick one\n  ❯ 1. Stop and wait for limit to reset  \n    2. Upgrade', '❯ 1. Stop and wait for limit to reset'],
+    ['> 12. Stop and wait for limit to reset', '> 12. Stop and wait for limit to reset'],
+    ['❯ 1. [*] #{x}: a, b; \\ ? Stop and wait for limit to reset', '❯ 1. ??? ??x?? a? b? ? ? Stop and wait for limit to reset'],
+  ] as const) assert.deepEqual(tmuxEnterArgs(socket, safeRowOf(screen)!), command(row), screen)
+  // No such row, one without the pointer, or two of them: nothing to look for, so no key.
+  for (const screen of ['', '  1. Stop and wait for limit to reset', '❯ 2. Upgrade your plan', '❯ 1. Stop and wait for limit to reset\n❯ 1. Stop and wait for limit to reset']) assert.equal(safeRowOf(screen), null, screen)
 })
