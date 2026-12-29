@@ -214,6 +214,49 @@ test('round 18: a refusal that came with no reset has the one Claude gave with a
   assert.deepEqual(resetsSince([], { kept: [], seen: before, login: null }), new Map())
 })
 
+test('round 19: a refusal that came with no reset, and its login answered since: that limit is over, so the reset Claude gives with a later refusal is not its own', () => {
+  const words = 'your weekly limit'
+  const first = [request(AT - 1000, 'ann'), refused(AT, null, words)]
+  const later = [request(AT + 3 * HOUR - 1000, 'ann'), refused(AT + 3 * HOUR, RESET)]
+  const given = (lines: string[], kept: ReturnType<typeof refusalsOf> = []) => resetsSince([AT], { kept, seen: seenIn(...lines), login: null }).get(AT)
+  assert.deepEqual(given([...first, ...later]), { givenMs: RESET, throughMs: RESET }, 'it never answered')
+  assert.equal(given([...first, request(AT + HOUR, 'ann'), answer(AT + HOUR + 1000), ...later]), undefined, 'it did')
+  assert.deepEqual(given([...first, request(AT + HOUR, 'bob'), answer(AT + HOUR + 1000), ...later]), { givenMs: RESET, throughMs: RESET }, 'another person did')
+  assert.equal(given(later, [{ ...seenIn(...first).refusals[0]!, answered: true }]), undefined, 'it did, by the record: the transcript does not show that any more')
+  const { refusals } = seenIn(...first, ...later)
+  const until = (answered: boolean) => merge({ kept: [{ ...refusals[0]!, answered }], seen: { refusals, answers: [] }, now: AT + 3 * HOUR + MIN, current: AT + 3 * HOUR, stops: [AT] }).map((one) => one.untilMs)
+  assert.deepEqual([until(false), until(true)], [[RESET, RESET], [AT + 168 * HOUR, RESET]])
+})
+
+test('round 19: another organization of that person was signed in since: from then on only a refusal that is proven to be of the same login gives its reset to one that came with none', () => {
+  const [one, later] = seenIn(request(AT - 1000, 'ann'), refused(AT, null, 'your weekly limit'), request(AT + 3 * HOUR - 1000, 'ann'), refused(AT + 3 * HOUR, RESET)).refusals
+  const given = (leftAtMs: number | null, login: string | null) => resetsSince([AT], { kept: [{ ...one!, login: 'on:1', leftAtMs }, { ...later!, login }], seen: none, login: null }).has(AT)
+  assert.deepEqual([given(null, null), given(null, 'on:1'), given(null, 'on:2')], [true, true, false])
+  assert.deepEqual([given(AT + HOUR, null), given(AT + HOUR, 'on:1'), given(AT + HOUR, 'on:2')], [false, true, false])
+  assert.deepEqual([given(AT + 4 * HOUR, null), given(AT + 4 * HOUR, 'on:2')], [true, false], 'signed in only after that refusal')
+  assert.equal(given(AT + 3 * HOUR, null), false, 'signed in at that very moment')
+  const [first] = merge({ kept: [{ ...one!, login: 'on:1', leftAtMs: AT + HOUR }, later!], seen: none, now: AT + 3 * HOUR + MIN, current: AT + 3 * HOUR, stops: [AT] })
+  assert.deepEqual([first!.untilMs, endOf(first!, [first!, later!])], [RESET, { untilMs: RESET, guessOf: null }], 'it may be that login\'s all the same, so it waits no longer than until then')
+})
+
+test('round 19: that person was answered since, and nobody can say on which login: a later refusal gives its reset only where it is proven to be of the same one, also once the answer is out of the transcript', () => {
+  const lines = [request(AT + HOUR, 'ann'), answer(AT + HOUR + 1000), request(AT + 3 * HOUR - 1000, 'ann'), refused(AT + 3 * HOUR, RESET)]
+  const [first] = seenIn(request(AT - 1000, 'ann'), refused(AT, null, 'your weekly limit')).refusals
+  const mine = refusedLoginName('login-1')
+  const kept = [{ ...first!, login: mine }]
+  const given = (list: ReturnType<typeof refusalsOf>, seen: ReturnType<typeof seenIn> = none) => resetsSince([AT], { kept: list, seen, login: null }).has(AT)
+  assert.equal(given(kept, seenIn(...lines.slice(2))), true, 'nobody was answered')
+  assert.equal(given(kept, seenIn(...lines)), false)
+  assert.equal(given(kept, seenIn(...lines, request(AT + 4 * HOUR, 'ann'), answer(AT + 4 * HOUR + 1000))), false, 'and answered again after that refusal')
+  const at = { now: AT + 3 * HOUR + MIN, current: AT + 3 * HOUR, stops: [AT] }
+  const next = refusalsOf({ refusals: refusalsForRecord(merge({ kept, seen: seenIn(...lines), ...at })) })
+  assert.deepEqual(next.map((one) => [one.answered, one.untilMs]), [[false, RESET], [false, RESET]], 'refused still, and no longer than until that reset')
+  assert.deepEqual([given(next), given(next.map((one) => ({ ...one, login: mine })))], [false, true])
+  assert.deepEqual(refusalsForRecord(next).map((one) => ('answered' in one ? one.answered : undefined)), [iso(AT + HOUR + 1000), undefined])
+  assert.equal(given(next, seenIn(request(AT + 4 * HOUR, 'ann'), answer(AT + 4 * HOUR + 1000))), false, 'the first answer counts, and not the last one')
+  assert.equal(given(kept, seenIn(...lines.slice(2), request(AT + 4 * HOUR, 'ann'), answer(AT + 4 * HOUR + 1000))), true, 'answered only after that refusal')
+})
+
 test('round 18: whose guess the end of a login\'s refusals is: of the last of them to end, where that came with no reset and Claude gave none since', () => {
   const of = (...lines: string[]) => {
     const { refusals } = seenIn(request(AT - 1000, 'ann'), ...lines)

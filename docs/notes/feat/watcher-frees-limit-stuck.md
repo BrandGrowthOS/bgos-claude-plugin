@@ -698,6 +698,50 @@ rules take the place of the patches for each such moment.
   not restart the agent, and to tap Restart. The agent's daemon may be older than the Helper, so the message goes out under an
   outcome such a daemon knows, whose words ask for the same tap, with a mark that a newer one reads (`notRestarted`).
 
+### A reset only for the limit it is of (checker round 19, 29 Dec 2026)
+
+- **A login that answered since is over its limit** (`resetGiven`). A refusal with no reset takes the reset that Claude names with a later
+  refusal of that login, while its guess runs. That was not asked whether the login had answered in between. So the reset of a NEW limit
+  was put on the old one, and the tries, or the one restart that worked, were charged to the new limit: with a free login signed in
+  the agent got one Enter, which its old session refused, and then stood still until that reset, for days.
+- **Tries go by a reset only where it is known to be of that login** (`resetGiven`). A refusal that names only the person gave its reset
+  to the first organization of theirs too, so the tries for that one were charged to the limit of the second. Once another one was
+  signed in (`leftAtMs`), only a refusal that the account file proved for that very login does. The first look at a refusal has no
+  proof yet, the next one has. The same once that person was answered and nobody can say on which login (`workedAtMs`): the Helper was
+  off, or the login file could not be read at that look. The record keeps the time of that answer where `answered` is `true` else, and
+  an older Helper reads that as not answered. The reader gives the last answer before each refusal for it, and not only the last of all
+  (`refusalReader`): a second answer hid the one that came before the new limit.
+- **The wait for a login ends by any later reset of that person** (`laterReset`). There a guess can be days too long: the first
+  organization's own reset often comes with a refusal that nothing proves, that of the old session after an Enter. If it was the
+  other one's after all, that login is refused once more, and says so.
+- **A login change is not written off for longer than by the guess** (`withResets`). A reset that Claude names later may be days after it,
+  and a free login would wait for that one. A sooner one still ends it sooner.
+- **A restart that went out takes no reset that is named later** (`withResets`). The session it started ended that stop. With the reset
+  it counted as the one restart for it, also where the login never answered, only the free one did. Tries that did not go out do take
+  it: where the refused login never answered it is the same limit still, and they stay used.
+- **A connector that only came back inside the old session is no new session** (`connectorBooted`). The agent's daemon names the Claude
+  process it belongs to (`claudePid`), and a try of a restart writes that down. The same process afterwards: the old session goes on,
+  so its next refusal says nothing of the login that try was made for, which keeps its other tries. Where nobody can say which process
+  it is (an older daemon, or its file is old), the boot counts, as before.
+- **Fix, where the Helper sees nobody signed in, offers a Restart as well.** It goes by the account file, and a login may leave no name
+  there, an API key for one. The Helper still presses nothing by itself then: the last login it knew is at its limit, and nothing says
+  that it is not that one.
+
+Left as it was, and no different before round 18:
+
+- A limit with no reset on a screen that can be pressed, and its owner signs in to a free login: one Enter, which the old session
+  refuses. Two refusals are known to be of one limit by their reset only (`sameResetAs`), so no restart follows, with another person's
+  login or the other organization of the same one, and the agent waits for the guess, or for its owner to tap Restart. On a screen
+  that cannot be pressed the restart is made.
+- The connector starts again inside the old session, and the agent's daemon cannot say at that very look which Claude it belongs to:
+  the refusal is taken for a new session's then, and that stays.
+- A login is refused with no reset, three tries fail, another organization of that person is signed in, and the old session is refused
+  with the reset: nothing says which of the two that is. So once the guess is over there are three tries more, and never a fourth
+  time.
+- A restart that went out and never came back is no failed try. Where its owner keeps switching logins and writing in between, such
+  restarts go on, never more than three in five hours.
+- An agent whose tmux window was left scrolled up (copy mode) does not get the Enter: tmux keeps it, and that hour is spent.
+
 ### The key by the whole dialog, and an end that is known stands (checker round 18, 29 Dec 2026)
 
 - **The key goes out only while the approved dialog is right where it was** (`approvedMarks`, `tmuxEnterArgs`). tmux looked for the
@@ -716,8 +760,8 @@ rules take the place of the patches for each such moment.
 - **The reset that Claude gives takes the place of a guess wherever the guess was written down** (`resetsSince`, `withResets`). An end
   that was worked out says so, with the tries and with a login proof that is written off: `guess` is the time of the refusal it was
   worked out for, which can be an earlier one than the try was made for. Once Claude names the reset with a later refusal of that
-  login, both go by it, sooner or later than the guess, before the list is cut by any end. `resetGiven` is the one rule for it: the
-  list of refusals goes by the same. A reset it names after the guess was over is that of the next limit.
+  login, both go by it, sooner or later than the guess (a login change only sooner, since round 19), before the list is cut by any
+  end. `resetGiven` is the one rule for it. A reset it names after the guess was over is that of the next limit.
 - **What was known of a login stands while its file cannot be read** (`signedInRefusedUntil`). After ten minutes of failed reads only
   what is known counts, but that the login signed in is refused until Thursday was not among it. So the key went to that login. It is
   written down at every look that can tell: before the reset too, while the agent works on another login, and whichever refusal the
@@ -728,8 +772,8 @@ rules take the place of the patches for each such moment.
   signed out of one login to sign in to the next one got an Enter in between, and that hour, and a restart, were gone for the free
   login. A file that names nobody says so only where it did name somebody: a login known to be refused, or the one it proved for a
   refusal. On some computers it never names anybody, and there the login change counts as before. At the reset of the stop itself
-  signed out holds nothing back, unless the login signed in last was known to be refused for longer. Then Fix says that nobody is
-  signed in.
+  signed out holds nothing back, unless the login signed in last was known to be refused for longer. Then Fix says that the
+  Helper sees nobody signed in (its words are from round 19).
 - **A connector that started between the try and the refusal is a new session, with a person in the refusal too** (`onTheNewSession`,
   `oldSessionStill`). Two organizations of one person have that person in common, so a refusal on the second one looked like the old
   session's, and one more restart went to it. The boot counts there only while the login that restart was made on is signed in and
