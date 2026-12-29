@@ -94,7 +94,7 @@ limit), about 3 h 9 min earlier than the manual Enter.
 | Platform | Agent runs in | Read | One Enter |
 |---|---|---|---|
 | Windows | hidden console of `hoai-core --keep-alive` (task "HOAI Agent <id> home-<hid>"); its pid is in `~/.bgos-agent/<id>/supervisor.json` | `bin/win32-limit-screen.ps1 -Mode read`: AttachConsole, ReadConsoleOutputCharacterW (the viewer's way) | the same helper `-Mode press -ExpectHash <sha256>`: re-reads, presses VK_RETURN ONCE only if the screen hash is unchanged (WriteConsoleInputW, the dev channels helper's way) |
-| macOS, Linux with tmux | `tmux -L hoai-<id>-home-<hid>` session of the same name (bin/bgos-agent) | `tmux -L <s> capture-pane -p -t =<s>:` | re-capture, must equal the approved text, then `tmux -L <s> if-shell -F` that sends `send-keys -t =<s>: Enter` only while the approved row is there (a key name, never `-l`, never text) |
+| macOS, Linux with tmux | `tmux -L hoai-<id>-home-<hid>` session of the same name (bin/bgos-agent) | `tmux -L <s> capture-pane -p -t =<s>:` | re-capture, must equal the approved text, then `tmux -L <s> if-shell -F` that sends `send-keys -t =<s>: Enter` only while the approved dialog is still right where it was, with the pointer on that row (a key name, never `-l`, never text) |
 | macOS, Linux without tmux | expect holds the PTY (`expect eof`, stdin /dev/null) | cannot | cannot: nothing outside expect can type into its PTY (TIOCSTI is off on current kernels). The owner is told the one tap fix instead: Restart now, or Enter in the window |
 | a person's own terminal (no supervisor) | not ours | not read | not pressed |
 
@@ -698,6 +698,53 @@ rules take the place of the patches for each such moment.
   not restart the agent, and to tap Restart. The agent's daemon may be older than the Helper, so the message goes out under an
   outcome such a daemon knows, whose words ask for the same tap, with a mark that a newer one reads (`notRestarted`).
 
+### The key by the whole dialog, and an end that is known stands (checker round 18, 29 Dec 2026)
+
+- **The key goes out only while the approved dialog is right where it was** (`approvedMarks`, `tmuxEnterArgs`). tmux looked for the
+  approved row anywhere on the pane. A quote of that row in the chat was enough, while the pointer stood on a choice that costs
+  money. Now one comparison in that same step names, for every row of the dialog, the row of the pane it is found on first, and for
+  every other choice that the pointer is not on it. A choice this dialog does not have, with another number or another first letter,
+  counts as well. Rows of the chat that look like that already are known from the approved screen, so they keep no key back.
+  `#{C:}` only gives the first row that fits, so a dialog of any other kind under the old one is seen by the cursor: Claude Code
+  leaves it under what it drew last. Where it is, is asked right before the last look at the screen (`tmuxCursorArgs`), and compared
+  in the same step as the rest. Tried on a real tmux 3.4: of 14 screens the old command pressed wrongly on 10, the new one on none.
+- **The tries of every stop are kept until that stop's own end** (`triesOfOtherStops`). Only the newest four were. With more logins
+  that are refused in turn the first ones fell off, and had three more tries each time. There is no number any more, for there are
+  no more entries than logins that are refused at that time: with eight logins the list has seven. Once the agent worked they are
+  over like those of the last stop (`keepStop`): used at the same reset still, also where Claude gave it only later, and no longer at
+  another one.
+- **The reset that Claude gives takes the place of a guess wherever the guess was written down** (`resetsSince`, `withResets`). An end
+  that was worked out says so, with the tries and with a login proof that is written off: `guess` is the time of the refusal it was
+  worked out for, which can be an earlier one than the try was made for. Once Claude names the reset with a later refusal of that
+  login, both go by it, sooner or later than the guess, before the list is cut by any end. `resetGiven` is the one rule for it: the
+  list of refusals goes by the same. A reset it names after the guess was over is that of the next limit.
+- **What was known of a login stands while its file cannot be read** (`signedInRefusedUntil`). After ten minutes of failed reads only
+  what is known counts, but that the login signed in is refused until Thursday was not among it. So the key went to that login. It is
+  written down at every look that can tell: before the reset too, while the agent works on another login, and whichever refusal the
+  agent stands on (it was first kept with one refusal, and the next one wiped it). A look that can read the file again goes by the
+  file, so a free login gets its key at once. Where nobody can say who is signed in and the agent was answered in the last ten minutes
+  it ends: the agent may work on another login by then, and its next stop is not to wait for days.
+- **Signed out is no other login** (`signedOut`). The last read of the login can be a minute older than the account file. An owner who
+  signed out of one login to sign in to the next one got an Enter in between, and that hour, and a restart, were gone for the free
+  login. A file that names nobody says so only where it did name somebody: a login known to be refused, or the one it proved for a
+  refusal. On some computers it never names anybody, and there the login change counts as before. At the reset of the stop itself
+  signed out holds nothing back, unless the login signed in last was known to be refused for longer. Then Fix says that nobody is
+  signed in.
+- **A connector that started between the try and the refusal is a new session, with a person in the refusal too** (`onTheNewSession`,
+  `oldSessionStill`). Two organizations of one person have that person in common, so a refusal on the second one looked like the old
+  session's, and one more restart went to it. The boot counts there only while the login that restart was made on is signed in and
+  is that person's. The same after a restart that failed, where its owner started the agent by hand on that login.
+
+Left as it was:
+
+- The login file is read right before the key, and a login that changes in the few milliseconds between that read and the key is not
+  seen. A file and a key in tmux cannot be asked in one step. The key is the safe one there too.
+- A restart failed, its owner starts the agent by hand on that login, and that is refused at the same reset. Where the file is dated
+  after that refusal (Claude Code fetched the profile again just then), or the refusal names nobody (an older Claude Code), nothing
+  tells it from an owner who had gone back to the first login. So the two tries that are left are made. To take it for refused could
+  leave the agent down on a login that is free.
+- Refusals that name nobody are never taken for the same login. So the reset Claude gives with a later one does not end a guess there.
+
 ### Every slow question first, and one stop told from the next (checker round 17, 29 Dec 2026)
 
 - **The key goes out only on the approved row, and tmux itself looks** (`tmuxEnterArgs`, `safeRowOf`). The last question read the
@@ -705,6 +752,7 @@ rules take the place of the patches for each such moment.
   landed there. Now every long read comes first, then the screen is compared, then the account file alone is read once more
   (`movedSince`). The key is one tmux command that looks for the pointed safe row and sends Enter in the same step of its server
   (`if-shell -F '#{C:...}'`), or sends nothing. A screen that shows that row twice, a quote of it in the chat, is not pressed.
+  Since round 18 it looks for the whole dialog, each row where it was.
   Tried on tmux 3.4. `#{C:}` is in tmux since 2.6 (2017); an older one sends nothing. On Windows the helper compares the screen
   itself right before the key, as before.
 - **The login is asked for once more after the wake was written down** (`beforeAct` in `lib/agent-relaunch.mjs`), at both starts.
@@ -715,7 +763,7 @@ rules take the place of the patches for each such moment.
   person of the first stop.
 - **A stop that is proven to be a new one has tries of its own** (`anotherStop` in `triesFor`). Tries were matched by the reset
   first, and two logins may well have the same one. Another person, or another login in a session that somebody started since, is
-  told apart before that. The tries of the stops before are kept with the new ones (`earlier`), so two logins that are refused in
+  told apart before that. The tries of the other stops are kept with the new ones (`otherStops`), so logins that are refused in
   turn have three each, and not three at every turn, also where each is refused for its week and for some hours by turns
   (`mergeRefusals` gets the end of every try that is kept). Which login to compare with is not asked of this rule: where only the
   daemon knows the login of the stop, the one of the first stop is still all there is.
@@ -798,9 +846,8 @@ Named by the checkers and left as they were:
 - Three failed restarts stay used at the same reset also after the agent worked in between (the owner started it by hand). So a
   second stop at that reset is not restarted, and its owner is asked to tap Restart. Three is a safety, so it was not loosened.
   The same where the second refusal carries no reset, if the Helper was off while the agent worked: nobody saw that it did.
-- The tries count until an end that was worked out (seven days for a week with no reset), also where Claude names an earlier one
-  afterwards. The next limit has none of its own then, unless the agent worked in between. The same date holds for both
-  organizations of one person where the refusals only name the person.
+- Where the refusals only name the person, one end holds for both organizations of that person. (The end that was worked out goes by
+  the reset that Claude names afterwards since round 18.)
 - A login is refused for some hours, all three tries are made, and only then is its week used up: once the hours are over that is
   another limit, with three tries of its own. The same once for a record written by an older version, which has no such date.
 - One person with two organizations: a refusal that names only the person holds an Enter on the other organization at a reset too,

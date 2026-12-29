@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
-import { mergeRefusals, ranOn, refusalsForRecord, refusalsIn, refusalsOf, refusedLoginName, refusedThrough, samePerson, stands } from '../lib/limit-refusals.mjs'
+import { endOf, lastEnd, mergeRefusals, ranOn, refusalsForRecord, refusalsIn, refusalsOf, refusedLoginName, refusedThrough, resetsSince, samePerson, stands } from '../lib/limit-refusals.mjs'
 
 const [MIN, HOUR] = [60_000, 3_600_000]
 const AT = Date.parse('2026-12-23T12:00:00.000Z')
@@ -197,4 +197,33 @@ test('round 16: until when a login is refused, by all of its refusals that count
   assert.equal(refusedThrough(short!, [{ ...week!, answered: true }, short!]), AT + 2 * HOUR, 'answered')
   assert.equal(refusedThrough({ ...short!, login: 'on:1' }, [{ ...week!, login: 'on:2' }]), AT + 2 * HOUR, 'two organizations, both proven')
   assert.equal(refusedThrough({ ...short!, login: 'on:1' }, [week!]), RESET, 'nothing says which one')
+})
+
+test('round 18: a refusal that came with no reset has the one Claude gave with a later refusal of that login, while the guess for it stood: also where that is later than the guess', () => {
+  const words = 'your session limit'
+  const since = (...later: string[]) => resetsSince([AT], { kept: [], seen: seenIn(request(AT - 1000, 'ann'), refused(AT, null, words), ...later), login: null }).get(AT)
+  const next = (ms: number, resetsAtMs: number | null, id = 'ann') => [request(ms - 1000, id), refused(ms, resetsAtMs, words)]
+  assert.deepEqual(since(...next(AT + HOUR, AT + 2 * HOUR)), { givenMs: AT + 2 * HOUR, throughMs: AT + 2 * HOUR })
+  assert.deepEqual(since(...next(AT + HOUR, RESET)), { givenMs: RESET, throughMs: RESET }, 'later than the five hours of the guess')
+  assert.deepEqual(since(...next(AT + HOUR, AT + 2 * HOUR), ...next(AT + 90 * MIN, RESET)), { givenMs: AT + 2 * HOUR, throughMs: AT + 2 * HOUR }, 'the first one')
+  assert.equal(since(...next(AT + HOUR, AT + 2 * HOUR, 'bob')), undefined, 'another person')
+  assert.equal(since(...next(AT + HOUR, null)), undefined, 'no reset either')
+  assert.equal(since(...next(AT + 6 * HOUR, RESET)), undefined, 'after the guess was over')
+  const before = seenIn(request(AT - HOUR - 1000, 'ann'), refused(AT - HOUR, RESET), request(AT - 1000, 'ann'), refused(AT, null, words), ...next(AT + HOUR, AT + 2 * HOUR))
+  assert.deepEqual(resetsSince([AT, AT - HOUR], { kept: [], seen: before, login: null }), new Map([[AT, { givenMs: AT + 2 * HOUR, throughMs: RESET }]]), 'its week was used up before that, and that refusal has a reset of its own')
+  assert.deepEqual(resetsSince([], { kept: [], seen: before, login: null }), new Map())
+})
+
+test('round 18: whose guess the end of a login\'s refusals is: of the last of them to end, where that came with no reset and Claude gave none since', () => {
+  const of = (...lines: string[]) => {
+    const { refusals } = seenIn(request(AT - 1000, 'ann'), ...lines)
+    return endOf(refusals[0]!, refusals)
+  }
+  assert.deepEqual(of(refused(AT, RESET)), { untilMs: RESET, guessOf: null })
+  assert.deepEqual(of(refused(AT, null, 'your session limit')), { untilMs: AT + 5 * HOUR, guessOf: AT })
+  assert.deepEqual(of(refused(AT, null, 'your session limit'), request(AT + 1000, 'ann'), refused(AT + 2000, RESET)), { untilMs: RESET, guessOf: null })
+  assert.deepEqual(of(refused(AT, AT + HOUR), request(AT + 1000, 'ann'), refused(AT + 2000, null, 'your weekly limit')), { untilMs: AT + 2000 + 168 * HOUR, guessOf: AT + 2000 })
+  assert.deepEqual(of(refused(AT, null, 'your weekly limit'), request(AT + 1000, 'ann'), refused(AT + 2000, null, 'your session limit')), { untilMs: AT + 168 * HOUR, guessOf: AT }, 'the first one, for that is the longer')
+  assert.deepEqual(of(refused(AT, null, 'your session limit'), request(AT + 1000, 'ann'), refused(AT + 2000, AT + 5 * HOUR)), { untilMs: AT + 5 * HOUR, guessOf: null }, 'both at one time')
+  assert.deepEqual(lastEnd([{ untilMs: RESET, guessOf: AT }, { untilMs: RESET, guessOf: null }]), { untilMs: RESET, guessOf: null }, 'the one Claude gave, of two at one time')
 })
