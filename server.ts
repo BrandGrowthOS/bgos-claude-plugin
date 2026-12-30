@@ -23134,7 +23134,7 @@ async function main(): Promise<void> {
     // computer changed, the start up gate answered "This session belongs to another account" with Copy
     // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
     // account rule), and the launch's line lists both among the answered screens. Read here as tokens
-    // only, and said once per launch, in fixed words, in the owner's own chat (the limit notice's way).
+    // only, and said once per login change, in fixed words and the agents' names, in the owner's own chat (the limit notice's way).
     // The same for the watcher's answer to an agent that was running (lib/watcher-account.mjs).
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
@@ -23164,6 +23164,15 @@ async function main(): Promise<void> {
           return true
         },
         savedAccount: () => savedClaudeAccount({ env: process.env, home: homedir() }),
+        // One note per login change, by one of the daemons on this computer (lib/login-notice-claim.mjs).
+        computer: {
+          home: homedir(),
+          server: API_BASE,
+          userId: USER_ID,
+          accountFile: claudeAccountFile({ env: process.env, home: homedir(), configDir: CLAUDE_CONFIG_DIR }),
+          assistantId: String(ASSISTANT_ID),
+          agentName: () => identityToldName,
+        },
         now: () => Date.now(),
         log,
       })

@@ -19,11 +19,14 @@ import assert from 'node:assert/strict'
 
 import { agentServiceNamesFor, buildLaunchRecipe, listAgents } from '../lib/agent-inventory.mjs'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
-import { limitNoticeText, parseLimitNotice } from '../lib/limit-screen.mjs'
+import { approvedMarks, limitNoticeText, parseLimitNotice, safeRowOf } from '../lib/limit-screen.mjs'
+import { pressEnterOnce, tmuxEnterArgs } from '../lib/limit-keys.mjs'
 import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { createStatusReader, peekAccount, statusInput } from '../lib/claude-account-id.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
+import { limitScreen } from './helpers/limit-screens.ts'
+import { tmuxKey } from './helpers/tmux-key.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -218,17 +221,18 @@ function fakeTmux(socket: string, screen: (state: { entered: number; captures: n
       state.captures += 1
       return { code: 0, stdout: `${screen(state)}\n`, stderr: '', error: null, timedOut: false }
     }
-    if (args[2] === 'send-keys') {
+    const key = tmuxKey(args, screen(state))
+    if (!key) return { code: 1, stdout: '', stderr: 'unexpected', error: null, timedOut: false }
+    if (key.pressed) {
       onEnter()
       state.entered += 1
-      return { code: 0, stdout: '', stderr: '', error: null, timedOut: false }
     }
-    return { code: 1, stdout: '', stderr: 'unexpected', error: null, timedOut: false }
+    return { code: 0, stdout: key.stdout, stderr: '', error: null, timedOut: false }
   }
   return { exec, calls, state }
 }
 
-/** The only two tmux argv shapes the pass may ever run: a read of the pane, and ONE Enter key by name. */
+/** The only three tmux argv shapes the pass may ever run: a read of the pane, where its cursor is, and ONE Enter key by name, sent by tmux only where the approved row is on the pane. */
 function assertOnlySafeTmux(calls: ExecCall[]) {
   for (const { file, args } of calls) {
     assert.match(file, /tmux$/, `only tmux runs: ${file}`)
@@ -236,11 +240,11 @@ function assertOnlySafeTmux(calls: ExecCall[]) {
     assert.equal(l, '-L')
     assert.match(socket!, /^hoai-912(-home-[0-9a-f]{8})?$/)
     if (verb === 'capture-pane') assert.deepEqual(rest, ['-p', '-t', `=${socket}:`])
-    else if (verb === 'send-keys') assert.deepEqual(rest, ['-t', `=${socket}:`, 'Enter'], 'a key NAME, never -l, never text')
+    else if (verb === 'if-shell' || verb === 'display-message') assert.ok(tmuxKey(args, ''), 'where the cursor is, or a key NAME, never -l, never text')
     else assert.fail(`tmux ${verb} is not a verb the limit pass may run`)
   }
 }
-const enters = (calls: ExecCall[]) => calls.filter((c) => c.args.includes('send-keys') || c.args.includes('press'))
+const enters = (calls: ExecCall[]) => calls.filter((c) => c.args.includes('if-shell') || c.args.includes('press'))
 
 function ctxFor(r: Rig, fs: MemoryFs, clock: ReturnType<typeof fakeClock>, exec: any, over: Record<string, unknown> = {}) {
   const logs: string[] = []
@@ -905,8 +909,9 @@ test('a refusal with no reset time of its own: the owner is never promised a pre
   assert.equal(told.resetsAt, null, 'Claude gave no reset time with this refusal')
   assert.match(limitNoticeText(told), /gave no reset time/)
   assert.doesNotMatch(limitNoticeText(told), /2026-11-06 16:00 UTC/)
-  // The login proof stays spent until the earlier reset, as before: only the words changed.
-  assert.equal(limitWatch(fs, r).loginProofOff.until, new Date(RESETS_AT).toISOString())
+  // The login proof stays spent for as long as such a refusal lasts, a weekly one here: no reset is borrowed for that either.
+  const refusedAt = Date.parse(JSON.parse(fs.readFile(r.transcript)!.trim().split('\n').at(-1)!).timestamp)
+  assert.equal(limitWatch(fs, r).loginProofOff.until, new Date(refusedAt + 7 * 24 * HOUR).toISOString())
 })
 
 test('option A ends with the episode: after a real turn (the owner fixed it), the next limit may use a login change again', async () => {
@@ -1180,7 +1185,9 @@ test('a status read that fails at the limit records nothing, so no later account
   const ok = ctx.readAccount
   ctx.readAccount = (() => ({ ok: false, why: 'timed_out' })) as any
   assert.equal((await runLimitPass(ctx)).agents[0].outcome, 'limited')
-  assert.equal(limitWatch(fs, r), null, 'nothing recorded on a failed read')
+  const { refusals, ...known } = limitWatch(fs, r)
+  assert.deepEqual(known, {}, 'nothing recorded on a failed read')
+  assert.deepEqual(refusals.map((one: any) => [one.at, one.who, one.person, one.login]), [[new Date(LIMIT_AT).toISOString(), undefined, undefined, undefined]], 'but that Claude refused somebody, and until when')
   assert.match(logs.join('\n'), /could not be read \(timed_out\); only the reset time counts/)
   // The owner switches while reads fail; the next read that lands sees B, not the A from before the
   // limit: the account at the limit is unknown, so no later account is proof of anything.
@@ -1477,13 +1484,13 @@ test('structure: the only key the watcher modules can send is one Enter; no path
 
 test('the watcher bundle carries the limit pass, its pure rules, the key module and the Windows helper', async () => {
   const { WATCHER_BUNDLE_FILES } = await import('../lib/watcher-bundle.mjs')
-  for (const rel of ['lib/watcher-limit.mjs', 'lib/limit-screen.mjs', 'lib/claude-account-id.mjs', 'lib/limit-keys.mjs', 'bin/win32-limit-screen.ps1']) {
+  for (const rel of ['lib/watcher-limit.mjs', 'lib/limit-refusals.mjs', 'lib/limit-screen.mjs', 'lib/claude-account-id.mjs', 'lib/limit-keys.mjs', 'bin/win32-limit-screen.ps1']) {
     assert.ok(WATCHER_BUNDLE_FILES.includes(rel), rel)
   }
 })
 
 test('house style: no em or en dashes in the new modules, the helper or this test', () => {
-  for (const path of ['../lib/watcher-limit.mjs', '../lib/limit-keys.mjs', '../lib/claude-account-id.mjs', '../bin/win32-limit-screen.ps1', './watcher-limit.test.ts', './claude-account-id.test.ts']) {
+  for (const path of ['../lib/watcher-limit.mjs', '../lib/limit-refusals.mjs', '../lib/limit-keys.mjs', '../lib/claude-account-id.mjs', '../bin/win32-limit-screen.ps1', './watcher-limit.test.ts', './claude-account-id.test.ts']) {
     const source = readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
     assert.doesNotMatch(source, new RegExp('[\\u2013\\u2014]'), path)
   }
@@ -1718,4 +1725,40 @@ test('R5-S1 a read begun inside the five minute window is still collected by a l
   clock.set(LIMIT_AT + 6 * MIN + 5_000) // the next look, 75 s on
   await runLimitPass(ctx)
   assert.equal(limitWatch(fs, r)?.limitAccount?.token, tokenOf('A'))
+})
+
+test('round 18: the key on tmux is one command that looks for the whole approved dialog, each row where it was, with the cursor where it was, and whatever would mean more there stands as any one character', () => {
+  const socket = 'hoai-912-home-0a1b2c3d'
+  const screen = (...rows: string[]) => ["  ⎿  You've hit your weekly limit", '────', 'What do you want to do?', '', ...rows, '', 'Enter to confirm · Esc to cancel'].join('\n')
+  const command = (patterns: string[], rows: string) => ['-L', socket, 'if-shell', '-F', '-t', `=${socket}:`, `#{==:#{cursor_x} #{cursor_y} ${patterns.map((one) => `#{C:${one}}`).join(' ')},0 12 ${rows}}`, `send-keys -t =${socket}: Enter ; display-message -p sent`, 'display-message -p kept']
+  const [limit, title, footer] = ["  ⎿  You've hit your weekly limit", 'What do you want to do?', 'Enter to confirm · Esc to cancel']
+  for (const [shown, patterns, rows] of [
+    [screen('  ❯ 1. Stop and wait for limit to reset  ', '    2. Upgrade'), [limit, title, '  ❯ 1. Stop and wait for limit to reset', '    2. Upgrade', footer, '❯ 2. Upgrade', '❯ [!1]. ', '❯ 1. [!S]'], '1 3 5 6 8 0 0 0'],
+    // Another order, the other pointer, and a pointer of the chat above that is there now.
+    [`> 1. buy milk\n${screen('  1. Add funds: #{x}, [*]; \\ ?', '> 2. Stop and wait for limit to reset')}`, [limit, title, '  1. Add funds? ??x?? ???? ? ?', '> 2. Stop and wait for limit to reset', footer, '> 1. Add funds? ??x?? ???? ? ?', '> [!2]. ', '> 2. [!S]'], '2 4 6 7 9 0 1 0'],
+  ] as const) assert.deepEqual(tmuxEnterArgs(socket, approvedMarks(shown)!, '0 12'), command([...patterns], rows), shown)
+  // Not the screen to press, or its approved row is there twice: nothing to look for, so no key.
+  assert.deepEqual([safeRowOf('a\n  > 2. Stop and wait for limit to reset  '), safeRowOf('> 2. Stop and wait for limit to reset\n> 2. Stop and wait for limit to reset')], ['> 2. Stop and wait for limit to reset', null])
+  const stop = '  ❯ 1. Stop and wait for limit to reset'
+  for (const shown of ['', stop, screen('  1. Stop and wait for limit to reset', '❯ 2. Upgrade your plan'), screen('  1. Stop and wait for limit to reset'), `${stop}\n${screen(stop, '    2. Upgrade')}`, `Quoted: ${stop}\n${screen(stop, '    2. Upgrade')}`]) assert.equal(approvedMarks(shown), null, shown)
+})
+
+test('round 18: right before the key, by itself: a screen that shows the approved row twice gets none, nor does a tmux that cannot say where the cursor is, and one that ends with an error is never taken for a key that went out', async () => {
+  const screen = limitScreen('week-picker-far')
+  const row = screen.split('\n').find((line) => line.includes('Stop and wait'))!
+  const keyPath = { ok: true, kind: 'tmux', tmux: '/usr/bin/tmux', sockets: ['hoai-912'] }
+  const press = async (shown: string, answer: { code: number; stdout: string }, cursor = { code: 0, stdout: '0 14\n' }) => {
+    const verbs: string[] = []
+    const exec = async (_file: string, args: string[]) => {
+      verbs.push(args[2]!)
+      return args[2] === 'capture-pane' ? { code: 0, stdout: shown } : args[2] === 'display-message' ? cursor : answer
+    }
+    return { ...(await pressEnterOnce(keyPath, { text: shown, hash: '', socket: 'hoai-912' }, { exec })), verbs }
+  }
+  const sent = { code: 0, stdout: 'sent\n' }
+  assert.deepEqual(await press(screen, sent), { sent: true, why: 'sent', verbs: ['display-message', 'capture-pane', 'if-shell'] })
+  assert.deepEqual(await press(`${row}\n${screen}`, sent), { sent: false, why: 'screen_changed', verbs: [] }, 'shown twice')
+  for (const answer of [{ code: 1, stdout: 'sent\n' }, { code: 0, stdout: '' }, { code: 1, stdout: '' }]) assert.deepEqual(await press(screen, answer), { sent: false, why: 'inject_failed', verbs: ['display-message', 'capture-pane', 'if-shell'] }, JSON.stringify(answer))
+  assert.deepEqual((await press(screen, { code: 0, stdout: 'kept\n' })).why, 'screen_changed')
+  for (const cursor of [{ code: 1, stdout: '0 14\n' }, { code: 0, stdout: '' }, { code: 0, stdout: '#{cursor_x} #{cursor_y}\n' }]) assert.deepEqual(await press(screen, sent, cursor), { sent: false, why: 'screen_unreadable', verbs: ['display-message'] }, JSON.stringify(cursor))
 })

@@ -554,6 +554,26 @@ test('round 2 L12: a start of the OLD name that the sweep\'s rename retired in b
   assert.ok(host.instances.has(OWNER_TASK))
 })
 
+test('round 16: a start that finds its task renamed at that very moment asks once more before it starts the new name: a no there starts nothing', async () => {
+  for (const second of ['yes', 'no'] as const) {
+    const { fs, host } = world()
+    seedOldTask(host, fs, OWNER, false)
+    const reg = agentTaskRegistration({ assistantId: ID, home: OWNER })
+    let asked = 0
+    let renamedAway = false
+    const racing = async (file: string, args: readonly string[]) => {
+      if (file === 'schtasks.exe' && args[2] === OLD_TASK && !renamedAway) {
+        renamedAway = true
+        assert.equal((await installAgentTask(spec(), { exec: host.exec, fs, start: false })).ok, true)
+      }
+      return host.exec(file, args)
+    }
+    const started: any = await runAgentTask(reg, { exec: racing as any, fs, mayRun: () => (++asked === 2 && second === 'no' ? { message: 'not now', moved: 'the_same_login' } : null) } as any)
+    assert.equal(asked, 2, second)
+    assert.deepEqual([started.ok, started.moved, host.calls.includes(`schtasks.exe /Run /TN ${OWNER_TASK}`)], second === 'yes' ? [true, undefined, true] : [false, 'the_same_login', false])
+  }
+})
+
 test('round 2 L3: the status read-back is bounded: agentTaskStatus limits both probes it runs, and hoai-watcher status gives it 60 s', async () => {
   const { fs, host } = world()
   seedOldTask(host, fs, OWNER, false)

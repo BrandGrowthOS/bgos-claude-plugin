@@ -187,6 +187,7 @@ test('parsePairingLock: the daemon pairing lock record (mirror of lib/pairing-lo
   const bodies = [
     JSON.stringify({ pid: 4912, heartbeatAt: NOW, bootedAt: NOW - 1000 }),
     JSON.stringify({ pid: 4912, heartbeatAt: NOW }),
+    JSON.stringify({ pid: 4912, heartbeatAt: NOW, bootedAt: 'x' }),
     JSON.stringify({ pid: 0, heartbeatAt: NOW }),
     JSON.stringify({ pid: 4912 }),
     JSON.stringify({ pid: 'x', heartbeatAt: NOW }),
@@ -196,7 +197,7 @@ test('parsePairingLock: the daemon pairing lock record (mirror of lib/pairing-lo
   ]
   for (const body of bodies) {
     const theirs = daemon.parseLockRecord(body)
-    assert.deepEqual(parsePairingLock(body), theirs ? { pid: theirs.pid, heartbeatAt: theirs.heartbeatAt } : null, body)
+    assert.deepEqual(parsePairingLock(body), theirs, body)
   }
   assert.equal(parsePairingLock(null), null)
   assert.equal(PAIRING_LOCK_FRESH_MS, 60_000)

@@ -367,6 +367,56 @@ test('a restarted daemon keeps the stop\'s login and the wake it already spent',
   assert.deepEqual(reopen().look({ held: { atMs: LIMIT_AT + 5_000_000 }, loginNow: A }), QUIET)
 })
 
+// restartlimit1: the wake card goes into the session's queue, and behind a limit screen it waits there. When the
+// watcher then restarts the agent, the queue dies with the old session while the record says the wake is spent,
+// so the new session sat at its prompt with nobody's message answered.
+test('a session the watcher restarted during its stop is owed the wake again, once: the first one died with the old session', async () => {
+  const { A, B, C } = await logins()
+  const { file, wake, reopen } = await open('limit-wake-relaunched')
+  const held = { atMs: LIMIT_AT }
+  wake.look({ held: null, loginNow: A })
+  wake.look({ held, loginNow: A })
+  assert.equal(wake.look({ held, loginNow: B }).wake, true, 'the first wake, spent behind the limit screen')
+  const { oweWakeAfterRelaunch } = await import('../lib/limit-wake-record.mjs')
+  assert.equal(oweWakeAfterRelaunch({ stateDir: dirname(dirname(file)) }, { readFile: (p: string) => readFileSync(p, 'utf8'), writeFile: writeFileSync }), true)
+  const next = reopen()
+  assert.equal(next.look({ held, loginNow: B }).wake, true, 'the new session gets its own')
+  assert.deepEqual(next.look({ held, loginNow: B }), QUIET, 'once')
+  assert.equal(reopen().look({ held, loginNow: B }).wake, false, 'and it is spent on disk')
+  assert.equal(next.look({ held, loginNow: C }).wake, true, 'another login is another proof, as before')
+})
+
+test('the owed wake goes out even when the watcher\'s own check was the new session\'s first turn and ended the stop', async () => {
+  const { A, B } = await logins()
+  const { file, reopen } = await open('limit-wake-relaunched-answered')
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify({ login: A, woke: B, relaunched: true }))
+  const wake = reopen()
+  assert.equal(wake.look({ held: null, loginNow: null }).wake, false, 'an unread login is no proof yet')
+  assert.equal(wake.look({ held: null, loginNow: B }).wake, true)
+  assert.deepEqual(wake.look({ held: null, loginNow: B }), QUIET)
+  assert.equal(reopen().look({ held: null, loginNow: B }).wake, false)
+})
+
+test('nothing is owed on the login the stop began on, and a running prompt is waited for', async () => {
+  const { A, B } = await logins()
+  const same = await open('limit-wake-relaunched-same')
+  mkdirSync(dirname(same.file), { recursive: true })
+  writeFileSync(same.file, JSON.stringify({ login: A, woke: null, relaunched: true }))
+  const first = same.reopen()
+  assert.equal(first.look({ held: { atMs: LIMIT_AT }, loginNow: A }).wake, false)
+  assert.equal(first.look({ held: null, loginNow: A }).wake, false)
+  assert.equal(first.look({ held: null, loginNow: B }).wake, false, 'that stop is over: a login changed after it wakes nobody')
+
+  const busy = await open('limit-wake-relaunched-busy')
+  mkdirSync(dirname(busy.file), { recursive: true })
+  writeFileSync(busy.file, JSON.stringify({ login: A, woke: B, relaunched: true }))
+  const wake = busy.reopen()
+  wake.notePrompt(LIMIT_AT + 60_000)
+  assert.equal(wake.look({ held: { atMs: LIMIT_AT }, loginNow: B, nowMs: LIMIT_AT + 61_000 }).wake, false, 'the check is running')
+  assert.equal(busy.reopen().look({ held: null, loginNow: B }).wake, true, 'still owed after it')
+})
+
 test('a prompt the limit refused is a turn that ended: said once for each limit record, never for a prompt that began after it', async () => {
   const { A } = await logins()
   const { wake } = await open('limit-wake-turn-end')
@@ -825,8 +875,12 @@ test('the record has a folder of its own in the agent\'s state folder, never the
 test('lib/limit-wake.ts never reaches the held stop\'s store or its file: the stop is handed to it', () => {
   const source = readFileSync(new URL('../lib/limit-wake.ts', import.meta.url), 'utf8')
   const imports = [...source.matchAll(/^import\s[^\n]*from\s+'([^']+)'/gm)].map((match) => match[1])
-  assert.deepEqual(imports.sort(), ['./hook-events.ts', './update-readiness.ts', 'node:crypto', 'node:fs', 'node:path'])
+  assert.deepEqual(imports.sort(), ['./hook-events.ts', './limit-wake-record.mjs', './update-readiness.ts', 'node:fs', 'node:path'])
   assert.doesNotMatch(source, /held-limit/)
+  // The record's own module, which the watcher reads too (restartlimit1), is held to the same rule.
+  const record = readFileSync(new URL('../lib/limit-wake-record.mjs', import.meta.url), 'utf8')
+  assert.deepEqual([...record.matchAll(/^import\s[^\n]*from\s+'([^']+)'/gm)].map((match) => match[1]).sort(), ['./agent-inventory.mjs', 'node:crypto'])
+  assert.doesNotMatch(record, /held-limit/)
 })
 
 test('the wake card is the daemon\'s own fixed words: it names nobody, carries no login and asks for the owed answer', async () => {

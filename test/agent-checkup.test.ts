@@ -482,6 +482,32 @@ test('C9 with usage back but no way to press here: reported with the one tap fix
   }
 })
 
+test('C9 after every restart for the login change failed: the owner is told that the Helper could not restart the agent, not to wait for the reset', () => {
+  const free = { usageBack: false, how: null, keyPath: { ok: true, reason: 'none' }, lastEnterAtMs: null }
+  const pass = checkupPass(obs(back({ ...free, cannotRestart: true })))
+  assert.deepEqual([pass.findings[0].fixable, steps(pass.actions), pass.actions[0].ownerAction?.kind], [false, ['report:planned'], 'press_enter'])
+  assert.equal(pass.actions[0].ownerAction?.text, 'The Helper tried three times to restart the agent on another Claude login, and that did not work. Tap Restart now.')
+  const waits = checkupPass(obs(back(free)))
+  assert.equal(waits.actions[0].ownerAction?.kind, 'wait')
+})
+
+test('round 16: C9 where the reset has passed and the login signed in now is refused for longer: the owner is told that, and never a reset time that is over', () => {
+  const free = { usageBack: false, how: null, keyPath: { ok: true, reason: 'tmux' }, lastEnterAtMs: null }
+  for (const [refusedHere, words] of [
+    ['its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now is at a usage limit of its own. Sign in to another Claude login, or wait for that limit to reset.'],
+    ['maybe_its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now may be at a usage limit of its own. Sign in to another Claude login, or tap Restart to try this one.'],
+    ['account_file_unreadable', 'The usage limit that stopped this agent has reset. The Helper could not read which Claude login is signed in just now. Try again in a few minutes.'],
+    ['history_unreadable', "The usage limit that stopped this agent has reset. The Helper could not read this agent's history just now. Try again in a few minutes."],
+    ['no_login_in_account_file', 'The usage limit that stopped this agent has reset, but the Helper sees nobody signed in to Claude here. Sign in. If you already did, or the agent stays stopped after that, tap Restart.'],
+  ]) {
+    const pass = checkupPass(obs(back({ ...free, refusedHere })))
+    assert.deepEqual([pass.findings[0].fixable, steps(pass.actions), pass.actions[0].ownerAction?.kind], [false, ['report:planned'], ['maybe_its_own_limit', 'no_login_in_account_file'].includes(refusedHere!) ? 'press_enter' : 'wait'], refusedHere)
+    assert.equal(pass.actions[0].ownerAction?.text, words)
+    assert.ok(words!.length <= 240)
+    assert.doesNotMatch(JSON.stringify(pass), /Nov 6, 8pm/, refusedHere)
+  }
+})
+
 test('C9 with usage back still blocks every restart and start but the C3 connector restart', () => {
   for (const over of [
     { claudeAlive: false, daemonAlive: false },
@@ -872,10 +898,10 @@ test('planRepairs takes findings and gates alone (the planner is separable from 
   assert.deepEqual(steps(held), ['restart:skipped'])
 })
 
-test('purity: the module imports nothing but the pure keepalive plan, and uses no I/O', () => {
+test('purity: the module imports nothing but two pure modules, the keepalive plan and the limit screen, and uses no I/O', () => {
   const source = readFileSync(fileURLToPath(new URL('../lib/agent-checkup.mjs', import.meta.url)), 'utf8')
   const imports = [...source.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1])
-  assert.deepEqual(imports, ['./keepalive-plan.mjs'])
+  assert.deepEqual(imports, ['./keepalive-plan.mjs', './limit-screen.mjs'])
   assert.doesNotMatch(source, /child_process|node:fs|node:net|node:http|fetch\(|process\.env|Date\.now\(|setTimeout/)
 })
 
