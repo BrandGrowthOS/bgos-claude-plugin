@@ -251,10 +251,35 @@ test('round 19: that person was answered since, and nobody can say on which logi
   const at = { now: AT + 3 * HOUR + MIN, current: AT + 3 * HOUR, stops: [AT] }
   const next = refusalsOf({ refusals: refusalsForRecord(merge({ kept, seen: seenIn(...lines), ...at })) })
   assert.deepEqual(next.map((one) => [one.answered, one.untilMs]), [[false, RESET], [false, RESET]], 'refused still, and no longer than until that reset')
-  assert.deepEqual([given(next), given(next.map((one) => ({ ...one, login: mine })))], [false, true])
+  const sure = (leftAtMs: number | null) => given(next.map((one) => ({ ...one, login: mine, leftAtMs })))
+  assert.deepEqual([given(next), sure(AT + HOUR), sure(null)], [false, true, false], 'also not where no other organization of theirs was signed in: then it was this login that was answered')
   assert.deepEqual(refusalsForRecord(next).map((one) => ('answered' in one ? one.answered : undefined)), [iso(AT + HOUR + 1000), undefined])
   assert.equal(given(next, seenIn(request(AT + 4 * HOUR, 'ann'), answer(AT + 4 * HOUR + 1000))), false, 'the first answer counts, and not the last one')
   assert.equal(given(kept, seenIn(...lines.slice(2), request(AT + 4 * HOUR, 'ann'), answer(AT + 4 * HOUR + 1000))), true, 'answered only after that refusal')
+})
+
+test('round 20: that person was answered since, and no other organization of theirs had been signed in by then: the answer was that login\'s, so its limit is over, and the reset of its next refusal is another limit\'s, however sure that one is', () => {
+  const [one, later] = seenIn(request(AT - 1000, 'ann'), refused(AT, null, 'your weekly limit'), request(AT + 3 * HOUR - 1000, 'ann'), refused(AT + 3 * HOUR, RESET)).refusals
+  const given = (leftAtMs: number | null, workedAtMs: number | undefined, login: string | null) =>
+    resetsSince([AT], { kept: [{ ...one!, login: 'on:1', leftAtMs, ...(workedAtMs !== undefined ? { workedAtMs } : {}) }, { ...later!, login }], seen: none, login: null }).has(AT)
+  const answeredAt = AT + 2 * HOUR
+  assert.deepEqual([given(null, answeredAt, 'on:1'), given(null, answeredAt, null)], [false, false])
+  assert.equal(given(answeredAt + 1, answeredAt, 'on:1'), false, 'the other one was signed in only after that answer')
+  assert.deepEqual([given(answeredAt, answeredAt, 'on:1'), given(AT + HOUR, answeredAt, 'on:1')], [true, true], 'it may have been the other one that was answered: then the first one is at the same limit still')
+  assert.equal(given(null, AT + 4 * HOUR, 'on:1'), true, 'answered only after that refusal')
+  assert.equal(given(null, AT + 3 * HOUR, 'on:1'), false, 'answered at that very moment')
+})
+
+test('round 20: that person was answered twice while nobody could tell which login was signed in, and then it is seen to be the refused one, and to have been there all along: its next answer ends the limit', () => {
+  const mine = { id: 'ann', name: refusedLoginName('login-1')! }
+  const kept = merge({ seen: seenIn(request(AT - 1000, 'ann'), refused(AT)), login: mine, current: AT }).map((one) => ({ ...one, login: mine.name }))
+  const unseen = [request(AT + HOUR, 'ann'), answer(AT + HOUR + 1000), request(AT + 2 * HOUR, 'ann'), answer(AT + 2 * HOUR + 1000)]
+  const at = { now: AT + 5 * HOUR, stops: [AT] }
+  const look = (list: any[], lines: string[], login: any = null) => refusalsOf({ refusals: refusalsForRecord(merge({ kept: list, seen: { ...seenIn(...lines), refusals: [] }, login, ...at })) })
+  const after = look(look(kept, unseen.slice(0, 2)), unseen)
+  assert.deepEqual([after[0]!.answered, after[0]!.workedAtMs, after[0]!.leftAtMs], [false, AT + HOUR + 1000, AT + HOUR + 1000], 'from the first of them on nothing is certain')
+  const next = (sinceMs: number) => look(after, [...unseen, request(AT + 4 * HOUR, 'ann'), answer(AT + 4 * HOUR + 1000)], { ...mine, sinceMs })[0]!.answered
+  assert.deepEqual([next(AT - HOUR), next(AT + 3 * HOUR), next(AT + 4 * HOUR + 1)], [true, true, false])
 })
 
 test('round 18: whose guess the end of a login\'s refusals is: of the last of them to end, where that came with no reset and Claude gave none since', () => {
