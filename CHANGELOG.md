@@ -4,9 +4,15 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.90
 
-An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Most agents that already stand still for this come back by themselves after this update.
+An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.
 
 If three restarts failed, that limit ended, and the same login then met a new limit, the agent now gets three new tries for the new limit. It used to get none.
+
+If those three restarts failed and the old session still answered a message now and then, you got the same message again after each of them. You now hear once that no restart worked, and again only if the agent worked for ten minutes or more in between, or if somebody started it anew.
+
+Where Claude gives no reset time, the Helper made three more restarts each time its own guess of five hours ran out. It now stops at three for as long as Claude goes on refusing.
+
+If a restart did not go out and you then start the agent yourself, the Helper leaves that session alone. It used to restart it once or twice more before you wrote to it.
 
 ## 0.92.89
 
