@@ -134,13 +134,16 @@ test('authenticated watcher frame returns only after the selected child resumes 
   let childEnv: Record<string, string> = {}
   let bootAt = at
   let pid = agentState.pid
+  // Who the session each move brings up is told restarted it (lib/restart-notice.mjs).
+  const told: any[] = []
   const watcher = () => createAccountWatcher(ctx, {
     uuid: () => nextAccount,
     list: () => [row],
     probe: async () => { probes++; return true },
     eligible: async () => true,
-    requestRestart: async (_row: any, { accountRestart }: any) => {
+    requestRestart: async (_row: any, { accountRestart, notice }: any) => {
       if (accountRestart.publish() === false) return { ok: false }
+      told.push(notice)
       childEnv = {}
       bootAt = ctx.now() + 1
       applyHelperAccount({ home, cwd, env: childEnv, assistantId: '11', sessionId: pin, sessionTranscriptPath,
@@ -200,6 +203,7 @@ test('authenticated watcher frame returns only after the selected child resumes 
   write(sessionTranscriptPath(home, cwd, pin), { uuid: pin, message: 'previous fixture turn' })
   const firstJob = await frame(command, targets)
   assert.deepEqual(steps, ['relaunched', 'new-boot-hello'])
+  assert.deepEqual(told, [{ by: 'helper', why: 'login', atMs: clock }], 'an account move tells the session')
   const snapshot = await ctx.accounts.snapshot()
   assert.equal(snapshot.status, 'back_online')
   assert.equal(snapshot.agents[0].accountId, id)

@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.92
+
+An agent now knows that it was restarted. After you tapped Restart, or the Helper restarted an agent, the session went on where it was, and when you asked the agent it said that nobody had restarted it. The first message it receives after the restart now carries one line in front, for example: You were restarted by the owner at 14:02 UTC; your conversation continued. The line names who did it: you, the Helper, the watcher (the part of the Helper that keeps agents running and up to date), or HOAI itself for an update. It adds the reason where there is one: an update, the way back from an update, another Claude login, or a session that had stopped. Only the agent reads the line, and only once. Nothing is posted in your chat.
+
+This covers your Restart, the Helper's check up, the restart on a new Claude login after a usage limit, moving an agent to another Claude account, and every update. An agent that crashed and came back, one that only reconnected, and one that starts for the first time are told nothing. A new brain starts a fresh chat, so there is nothing to tell there either. If a restart was asked for and never happened, the agent does not hear of it later. Restarting an agent from a terminal does not add the line.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.

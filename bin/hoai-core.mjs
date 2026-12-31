@@ -160,6 +160,7 @@ import {
   writePrivateText,
 } from '../lib/agent-identity.mjs'
 import { PROBE_TIMEOUT_MS, classifyFlagProbe } from '../lib/claude-binary.mjs'
+import { RESTART_NOTICE_FILE_NAME, restampedRestartNotice } from '../lib/restart-notice.mjs'
 
 /** Mirror of bgos-pair.mjs FOLDER_PIN_FILE_NAME / agent-credentials.ts
  *  FOLDER_PIN_FILE: the launch-folder pin whose number IS the assistant id. */
@@ -3166,6 +3167,14 @@ export async function superviseClaude(args, opts = {}) {
     if (Number(holder) === process.pid) removeFile(supervisorPath)
   }
   const markerPath = joinDir(stateDir, RESTART_MARKER_FILE_NAME)
+  // What whoever wrote that marker left for the session the restart brings up (lib/restart-notice.mjs). The restart is
+  // made now, however long the marker waited; a saved brain starts a fresh chat, which has nothing to be told.
+  const noticePath = joinDir(stateDir, RESTART_NOTICE_FILE_NAME)
+  const noticeRestartMade = (brainSaved) => {
+    if (brainSaved) return void removeFile(noticePath)
+    const notice = restampedRestartNotice(readFile(noticePath), now())
+    if (notice) writeFile(noticePath, notice)
+  }
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
   // at a terminal reads the same words on screen.
@@ -4261,6 +4270,9 @@ export async function superviseClaude(args, opts = {}) {
           relaunchesAt = decision.recent
           if (!decision.allow) {
             exhausted = true
+            // That restart is not made, so a later start may not speak its notice. On Windows the daemon takes the
+            // restart over (lib/marker-takeover.mjs), and its notice with it.
+            if (platform !== 'win32') removeFile(noticePath)
             print(
               `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
                 'last hour. Not relaunching again within the hour; exit and run hoai to pick up the update sooner.',
@@ -4271,6 +4283,7 @@ export async function superviseClaude(args, opts = {}) {
         }
         restartRequested = true
         markerRestart = true
+        noticeRestartMade(brainSaved)
         print(
           brainSaved
             ? '[hoai] restart requested by the daemon; restarting claude on the brain that was just saved...'
@@ -4318,6 +4331,7 @@ export async function superviseClaude(args, opts = {}) {
         if (!markerRestart && exists(markerPath) && !isBrainRestartMarker(readFile(markerPath))) {
           removeFile(markerPath)
           markerRestart = true
+          noticeRestartMade(false)
         }
         // A restart someone asked for (the app, a plugin update) gives back
         // an identity this launcher dropped, and asks again a CLI that did

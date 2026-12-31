@@ -316,6 +316,21 @@ test('a restart marker on Windows ends claudes whole process tree, not only the 
   await h.end()
 })
 
+test('a restart the launcher does not make on Windows keeps its notice: the daemon takes that restart over (lib/marker-takeover.mjs)', async () => {
+  const notice = `${STATE_DIR}\\restart-notice.json`
+  const h = harness()
+  for (let n = 1; n <= MAX_RELAUNCHES_PER_WINDOW; n += 1) {
+    await launched(h, n)
+    h.files.set(MARKER_PATH, '{}')
+  }
+  await launched(h, MAX_RELAUNCHES_PER_WINDOW + 1)
+  h.files.set(notice, JSON.stringify({ by: 'owner', at: new Date(T0).toISOString() }))
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.prints.some((line) => line.includes('restart marker ignored')), 'the cap')
+  assert.equal(h.files.has(notice), true)
+  await h.end()
+})
+
 test('an unproven gate (exit 6) on Windows ends the whole tree before the relaunch', async () => {
   const h = harness()
   await launched(h, 1)

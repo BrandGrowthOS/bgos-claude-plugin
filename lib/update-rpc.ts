@@ -250,6 +250,9 @@ export interface UpdateRpcDeps {
   restartAuthority: () => RestartAuthority
   spawnDetached: (file: string, args: string[]) => void
   writeMarker: (path: string) => boolean
+  /** The restart line (lib/restart-notice.mjs): leave the notice the session this restart brings up is told by, and
+   *  get back how to undo it when the restart does not come. null: a restart nobody is told of (the hook's). */
+  leaveRestartNotice?: (why: 'update' | 'rollback' | null) => () => void
   /** Send a signal to a pid on this host; false when it could not be
    *  delivered (gone already, or another user's). The keepalive authority's
    *  whole restart: SIGTERM the session, the script relaunches it. */
@@ -560,12 +563,14 @@ export class UpdateRpcHandler {
           `keepalive pid ${authority.keepalivePid}` +
           `${authority.tmuxSession ? `, tmux ${authority.tmuxSession}` : ''})`,
       )
+      const unnotice = this.leaveNotice(rpcId)
       if (this.deps.signalProcess(authority.sessionPid, 'SIGTERM')) {
         // Drain stays on: no new work between now and the relaunch. The
         // watchdog lifts it if the keepalive never brings the session back.
-        this.armRestartWatchdog(rpcId)
+        this.armRestartWatchdog(rpcId, unnotice)
         return true
       }
+      unnotice()
       this.deps.log(
         `update_rpc: could not signal the session (pid ${authority.sessionPid}); staging instead`,
       )
@@ -577,10 +582,11 @@ export class UpdateRpcHandler {
       this.deps.log(
         `update_rpc: triggering detached service restart (${authority.command.file} ${authority.command.args.join(' ')})`,
       )
+      const unnotice = this.leaveNotice(rpcId)
       this.deps.spawnDetached(authority.command.file, authority.command.args)
       // Drain stays on: no new work between now and the restart. The
       // watchdog lifts it if the restart never comes.
-      this.armRestartWatchdog(rpcId)
+      this.armRestartWatchdog(rpcId, unnotice)
       return true
     }
     if (authority.kind === 'service' && ownLauncher) {
@@ -591,14 +597,16 @@ export class UpdateRpcHandler {
       // polls ends claude and relaunches it with --resume <pin>. Still never a
       // kickstart: the job is left alone.
       await this.progress(rpcId, { stage: 'restarting', ...versionField })
+      const unnotice = this.leaveNotice(rpcId)
       if (this.deps.writeMarker(ownLauncher.markerPath)) {
         this.deps.log(
           `update_rpc: the ${authority.service.kind} job does not own this process; restart marker written for ` +
             `this session's own hoai launcher (pid ${ownLauncher.launcherPid}): ${ownLauncher.markerPath}`,
         )
-        this.armRestartWatchdog(rpcId)
+        this.armRestartWatchdog(rpcId, unnotice)
         return true
       }
+      unnotice()
       this.deps.log('update_rpc: could not write the restart marker for the own hoai launcher; staging instead')
     } else if (authority.kind === 'service') {
       // Re-resolved after the drain and the install: a job that does not hold
@@ -608,13 +616,15 @@ export class UpdateRpcHandler {
     }
     if (authority.kind === 'launcher') {
       await this.progress(rpcId, { stage: 'restarting', ...versionField })
+      const unnotice = this.leaveNotice(rpcId)
       if (this.deps.writeMarker(authority.markerPath)) {
         this.deps.log(
           `update_rpc: restart marker written for the hoai launcher (${authority.markerPath})`,
         )
-        this.armRestartWatchdog(rpcId)
+        this.armRestartWatchdog(rpcId, unnotice)
         return true
       }
+      unnotice()
       this.deps.log('update_rpc: could not write the restart marker; staging instead')
     }
     // No restart authority: NEVER exit. Keep serving the old code; 'staged'
@@ -692,13 +702,20 @@ export class UpdateRpcHandler {
     return false
   }
 
+  /** Leave the notice for the session this restart brings up, before the act: the act kills this process. */
+  private leaveNotice(rpcId: string): () => void {
+    const why = rpcId === HOOK_RESTART_RPC ? null : rpcId === IDLE_ROLLBACK_RESTART_RPC ? 'rollback' : 'update'
+    return this.deps.leaveRestartNotice?.(why) ?? (() => {})
+  }
+
   /** Arm the un-drain watchdog after 'restarting'. A real restart kills this
    *  process, and the timer with it; if the timer fires we are still here. */
-  private armRestartWatchdog(rpcId: string): void {
+  private armRestartWatchdog(rpcId: string, unnotice: () => void): void {
     this.cancelWatchdog?.()
     const setTimer = this.deps.setTimer ?? defaultSetTimer
     this.cancelWatchdog = setTimer(() => {
       this.cancelWatchdog = null
+      unnotice()
       void this.restartDidNotArrive(rpcId)
     }, RESTART_WATCHDOG_MS)
   }
