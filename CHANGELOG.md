@@ -10,9 +10,11 @@ The browser now returns a ready answer without waiting through a two second
 polling interval. You can still cancel a pending action or tool list.
 On Windows the browser helper can now close cleanly if the client exits
 while waiting for an answer.
+A signed turn can offer Open without waiting for a timer. Pending actions
+stay on their original browser while the next turn connects.
 
-Browser helper from BGOS commit `f67ff810c58433b479f389af44e1f9956c56b0e1`.
-SHA-256 `2a44ea4b0a897e8dc2036f29e0633eaf1e0b3e497a4e4a4e92d5a3a636fd176b`.
+Browser helper from BGOS commit `e0dc2d4d9b106c28e0e081a57029b55b4cb1f3a2`.
+SHA-256 `8b60a96020f75ca0686a5d08ef1ad9e49e5ebff5ed02b688ea90ea39fb1d6cc6`.
 
 The browser's updated privacy reader checks controls on the current page.
 Reader from BGOS commit `9ceaae5ccb8dd7b40c8ca68d16e7b9d4f88aa45f`.
