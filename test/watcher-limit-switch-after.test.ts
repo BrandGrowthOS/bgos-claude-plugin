@@ -34,7 +34,7 @@ import { refusalsIn } from '../lib/limit-refusals.mjs'
 import { accountAtLimitFrom, limitNoticeText, parseLimitNotice, approvedMarks } from '../lib/limit-screen.mjs'
 import { loginTokenOf } from '../lib/limit-wake-record.mjs'
 import { freeLimitResult } from '../lib/watcher-core.mjs'
-import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, freeLimitFor, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
+import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, freeLimitFor, limitFreeObservation, observeLimit, runLimitPass } from '../lib/watcher-limit.mjs'
 import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { limitScreen } from './helpers/limit-screens.ts'
 import { memoryFs } from './helpers/memory-fs.ts'
@@ -99,8 +99,10 @@ function withoutItsTokens(text: string) {
       if (typeof holder?.[key] === 'string') assert.match(holder[key], /^(seat|account):[0-9a-f]{32}$/)
       if (holder) delete holder[key]
     }
-    if (typeof agent.lastEnterLogin === 'string') assert.match(agent.lastEnterLogin, /^stop:[0-9a-f]{32}$/)
-    delete agent.lastEnterLogin
+    for (const [holder, key] of [[agent, 'lastEnterLogin'], [agent, 'lastEnterUnsure'], [agent.signedInCloseTo, 'login']] as const) {
+      if (typeof holder?.[key] === 'string') assert.match(holder[key], /^stop:[0-9a-f]{32}$/)
+      if (holder) delete holder[key]
+    }
     // The list of refusals names nobody but by one way names of its own, and so does the try of a restart: they stay in the text.
     for (const one of agent.refusals ?? []) {
       assert.deepEqual(Object.keys(one).filter((key) => !['at', 'until', 'resets', 'sent', 'session', 'who', 'settled', 'person', 'login', 'left', 'answered'].includes(key)), [])
@@ -5270,20 +5272,2014 @@ test('round 19: tries that did not go out for a limit with no reset, and nobody 
 
 test('round 19: a login change was no answer to a limit with no reset, and the reset that Claude gives later is after the end of that guess: the free login counts again once the guess is over, and does not wait for that reset', async () => {
   const words = 'API Error: Request rejected (429)'
-  const w = await stoppedOnAGuess(words, { screen: PICKER, restart: true, onEnter: (ms) => `${requestLine(ms + SEC, 'A')}\n${undatedLine(ms + 2 * SEC, words)}` })
+  // The Enter went to D, and D is at a limit of its own.
+  const w = await stoppedOnAGuess(words, { screen: PICKER, restart: true, onEnter: (ms) => `${requestLine(ms + SEC, 'D')}\n${undatedLine(ms + 2 * SEC, words)}` })
   w.signIn('D')
   await looksUntil(w, () => w.entered() === 1, 'the Enter that is refused')
   writtenJustNow(w)
   await looks(w, 5 * MIN)
   const guessMs = Date.parse(w.record().loginProofOff.until)
-  w.signIn('A')
-  await looks(w, 10 * MIN)
-  refusedWith(w, 'A', (ms) => limitLine(ms, Math.ceil((LIMIT_AT + 40 * HOUR) / SEC) * SEC))
+  refusedWith(w, 'D', (ms) => limitLine(ms, Math.ceil((LIMIT_AT + 40 * HOUR) / SEC) * SEC))
   w.show(pointerOn('3. Upgrade'))
   await looks(w, 10 * MIN)
-  w.signIn('D')
+  w.signIn('C')
   while (w.now() < guessMs - 2 * MIN) await w.look(w.now() + 75 * SEC)
   assert.equal(w.restarts.length, 0, 'written off until then')
   await looks(w, 10 * MIN)
   assert.equal(w.restarts.length, 1)
+})
+
+// -- round 20 (after #552): a limit with no date on a screen that can be pressed --------------------------------------
+
+/** The night's limit, with a reset or with none, on the screen that can be pressed. Its one Enter is answered by this refusal. */
+async function stoppedOnThePicker(dated: boolean, answer: (ms: number) => string, o: Parameters<typeof night>[0] = {}) {
+  const w = dated ? night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), onEnter: answer, ...o }) : await stoppedOnAGuess('Weekly limit reached', { screen: PICKER, onEnter: answer, ...o })
+  if (dated) await looks(w, 4 * MIN)
+  return w
+}
+/** A request on this login, refused with this reset (null: none), and before it one that was answered (`turn`). */
+const refusedNow = (named: Name | null, resetsAtMs: number | null, { turn = false, words = 'Weekly limit reached' } = {}) => (ms: number) =>
+  [...(turn ? [requestLine(ms + SEC, named), turnLine(ms + 2 * SEC)] : []), requestLine(ms + 3 * SEC, named), resetsAtMs === null ? undatedLine(ms + 4 * SEC, words) : limitLine(ms + 4 * SEC, resetsAtMs)].join('\n')
+
+test('round 20: a limit with no reset on a screen that can be pressed, and a free login is signed in: the old session refuses the one Enter, and the agent is restarted at once, as on a screen that cannot be pressed', async () => {
+  const other = RESETS_AT + 26 * HOUR
+  for (const platform of ['linux', 'win32', 'darwin'] as const) for (const [first, then, who, named, restarts] of [
+    // No reset at the stop, none with the refusal of the Enter, or on one side only.
+    ['none', null, 'D', 'A', 1], ['none', null, 'D', null, 1], ['none', null, 'A2', 'A', 1],
+    ['none', other, 'D', 'A', 1], ['none', other, 'D', null, 1], ['none', other, 'A2', 'A', 1],
+    ['dated', null, 'D', 'A', 1], ['dated', null, 'D', null, 1], ['dated', null, 'A2', 'A', 1],
+    // Another reset: the request says who was refused, and that is not the login signed in. Where it cannot say so it is another limit.
+    ['dated', other, 'D', 'A', 1], ['dated', other, 'D', null, 0], ['dated', other, 'A2', 'A', 0],
+    // The login signed in was refused: a limit of its own.
+    ['none', null, 'D', 'D', 0], ['none', other, 'D', 'D', 0], ['dated', null, 'D', 'D', 0], ['dated', other, 'D', 'D', 0],
+  ] as const) {
+    const name = `${platform}: ${first}, then ${then === null ? 'none' : 'another'}, ${who} signed in, the refused request names ${named ?? 'nobody'}`
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { platform, restart: true })
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    assert.equal(w.restarts.length, restarts, `${name}: at the look of that Enter`)
+    await looks(w, 5 * HOUR + 10 * MIN)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, restarts], `${name}: and nothing more`)
+  }
+})
+
+test('round 20: tries that did not go out for a limit with no reset, then the old session is answered on its login while the free one is signed in, and that login is refused with a reset at its very next request: a new limit, with three tries of its own', async () => {
+  for (const platform of ['linux', 'win32'] as const) for (const tried of [1, 3]) for (const answered of [true, false]) {
+    const w = await stoppedOnAGuess('Weekly limit reached', { platform, restart: 'fails' })
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === tried, `${tried} for the first one`)
+    if (answered) await worksOn(w, 'A', 30 * MIN)
+    w.signIn('A')
+    await looks(w, 4 * MIN)
+    refusedWith(w, 'A', (ms) => limitLine(ms, Math.ceil((ms + 40 * HOUR) / SEC) * SEC))
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 5 * MIN)
+    w.signIn('D')
+    await looks(w, 100 * MIN)
+    assert.deepEqual([w.restarts.length - tried, halfAnHourApart(w.restarts)], [answered ? 3 : 3 - tried, true], `${platform}, ${tried} tries before, ${answered ? 'answered in between' : 'never answered: the same limit still'}`)
+  }
+})
+
+/** Each kind of a stop with no reset on one side at least, and who is signed in and named: nobody can say more, or the request does. */
+const NO_RESET_STOPS = [
+  ['none', null, 'D', 'A'], ['none', null, 'D', null], ['none', null, 'A2', 'A'], ['none', RESETS_AT + 26 * HOUR, 'D', 'A'], ['dated', null, 'A2', 'A'],
+] as const
+const stopName = ([first, then, who, named]: (typeof NO_RESET_STOPS)[number]) => `${first}, then ${then === null ? 'none' : 'another'}, ${who} signed in, ${named ?? 'nobody'} named`
+
+test('round 20: after that Enter the restart has to wait, for Claude Code, for a login file cut off, or for its owner, who goes back to the limited login: nothing is written off, and it is made once it can be, with no other Enter', async () => {
+  for (const [i, stop] of NO_RESET_STOPS.entries()) for (const why of ['Claude Code leaves HOAI out', 'the login file is cut off', 'back on the limited login'] as const) {
+    if (why === 'Claude Code leaves HOAI out' && i > 0) continue // The next kind waits for that too.
+    const [first, then, who, named] = stop
+    const name = `${stopName(stop)}: ${why}`
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: true })
+    w.signIn(who)
+    if (why !== 'the login file is cut off') leftOut(w, w.now())
+    const { readFile } = w.fs
+    let cutOff = why === 'the login file is cut off'
+    w.fs.readFile = (path: string) => (cutOff && w.entered() === 1 && path === w.accountPath ? '{"oauthAccount":' : readFile(path))
+    const at: any = await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    assert.deepEqual([at.outcome, w.restarts.length, w.record().loginProofOff], ['restart_due', 0, undefined], `${name}: at that look`)
+    if (why === 'back on the limited login') {
+      w.signIn('A')
+      await looks(w, 40 * MIN)
+      assert.equal(w.restarts.length, 0, `${name}: not on that one`)
+      w.signIn(who)
+    }
+    cutOff = false
+    await looksUntil(w, () => w.restarts.length === 1, `${name}: the restart`)
+    await looks(w, 10 * MIN)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], name)
+  }
+})
+
+test('round 20: the restarts after that Enter do not go out: three tries in all, half an hour apart, also with a message refused in between, one Enter, and its owner is told once', async () => {
+  for (const stop of NO_RESET_STOPS) for (const messages of [false, true]) {
+    const [first, then, who, named] = stop
+    const name = `${stopName(stop)}${messages ? ', a message every quarter of an hour' : ''}`
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: 'fails' })
+    w.signIn(who)
+    const { rename } = w.fs
+    const told: any[] = []
+    w.fs.rename = (from: string, to: string) => {
+      rename(from, to)
+      if (to === w.noticePath) told.push(parseLimitNotice(w.fs.readFile(to)!))
+    }
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    for (let i = 0; i < 20; i++) {
+      if (messages) refusedWith(w, named, (ms) => (then === null ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, then)))
+      w.show(PICKER)
+      await looks(w, 15 * MIN)
+    }
+    assert.deepEqual([w.entered(), w.restarts.length, halfAnHourApart(w.restarts)], [1, 3, true], name)
+    assert.deepEqual(told.map((one) => [one.outcome, one.notRestarted, one.pressedAt !== null]), [['not_taken', true, true]], `${name}: an older agent is not to say that no Enter could be pressed`)
+  }
+})
+
+test('round 20: the login that was signed in is used up too: one restart after that Enter, its new session is refused, and nothing more goes out', async () => {
+  for (const stop of NO_RESET_STOPS) {
+    const [first, then, who, named] = stop
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: true })
+    w.ctx.restart = async () => {
+      w.restarts.push(w.now())
+      refusedWith(w, who, (ms) => undatedLine(ms, 'Weekly limit reached'))
+      w.show(PICKER)
+      return { how: 'marker', message: 'ok', restartedAtMs: w.now(), ok: true, back: false, refused: { resetsAtMs: null } }
+    }
+    w.signIn(who)
+    await looksUntil(w, () => w.restarts.length === 1, stopName(stop))
+    for (let i = 0; i < 8; i++) {
+      await looks(w, HOUR)
+      refusedWith(w, who, (ms) => undatedLine(ms, 'Weekly limit reached'))
+      w.show(PICKER)
+    }
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], stopName(stop))
+  }
+})
+
+test('round 20: a restart went out and did not come back, then the screen can be pressed and the old session refuses the Enter: that one restart counts for this stop, so no other one follows it within minutes', async () => {
+  for (const stop of [...NO_RESET_STOPS, ['dated', RESETS_AT, 'D', 'A'] as const]) {
+    const [first, then, who, named] = stop
+    const name = stopName(stop as (typeof NO_RESET_STOPS)[number])
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: true, screen: pointerOn('3. Upgrade') })
+    w.ctx.restart = async () => {
+      w.restarts.push(w.now())
+      return { how: 'marker', message: 'not back yet', restartedAtMs: w.now(), ok: true, back: false }
+    }
+    w.signIn(who)
+    await looksUntil(w, () => w.restarts.length === 1, `${name}: the first`)
+    await looks(w, 6 * MIN)
+    w.show(PICKER)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), halfAnHourApart(w.restarts)], [1, true], `${name}: ${w.restarts.map((ms) => iso(ms)).join(', ')}`)
+    if (first === 'dated' || who === 'A2') continue // That restart was on A2, so the refusal after it counts as A2's.
+    const before = w.restarts.length
+    w.signIn('A')
+    await worksOn(w, 'A', 30 * MIN)
+    refusedWith(w, 'A', (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 5 * MIN)
+    w.signIn(who)
+    await looks(w, 20 * MIN)
+    assert.equal(w.restarts.length, before + 1, `${name}: the next limit is a new one`)
+  }
+})
+
+test('round 20: that Enter was answered, and only then a refusal with no reset came: where nobody can say whose it is it is a limit of the login in use. Where the request names the limited one it is the old session\'s', async () => {
+  for (const [who, named, restarts] of [['D', 'A', 1], ['D', null, 0], ['A2', 'A', 0]] as const) {
+    const w = await stoppedOnThePicker(false, refusedNow(named, null, { turn: true }), { restart: true })
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, restarts], `${who} signed in, ${named ?? 'nobody'} named`)
+  }
+})
+
+test('round 20: that Enter closed the screen with nothing waiting, and the next message is refused with no reset: the old session\'s still, so the agent is restarted. Hours later only where the request says so', async () => {
+  for (const [who, named, after, restarts] of [['D', 'A', 90 * MIN, 1], ['D', null, 90 * MIN, 1], ['A2', 'A', 90 * MIN, 1], ['D', 'A', 6 * HOUR, 1], ['D', null, 6 * HOUR, 0]] as const) {
+    const w = await stoppedOnThePicker(false, () => '', { restart: true })
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, after)
+    assert.equal(w.restarts.length, 0, 'at its prompt')
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(PICKER)
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, restarts], `${who} signed in, ${named ?? 'nobody'} named, ${after / HOUR} hours later`)
+  }
+})
+
+test('round 20: that Enter was answered, and then refused with the name of the limited login: a restart that has to wait is made for whoever is signed in by then, also where the next refusal can no longer say whose it is', async () => {
+  for (const second of ['D', 'A2'] as const) {
+    const w = await stoppedOnThePicker(false, refusedNow('A', null, { turn: true }), { restart: true })
+    w.signIn('D')
+    leftOut(w, w.now())
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 3 * MIN)
+    w.signIn(second)
+    refusedWith(w, 'A', (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(PICKER)
+    await looksUntil(w, () => w.restarts.length === 1, `${second}: the restart`)
+    await looks(w, 2 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], `${second} signed in by then`)
+  }
+})
+
+test('round 20: another reset after that Enter, and the request names a person who has two organizations: a limit of the one signed in, which is left out until then, also at a later stop of another login', async () => {
+  const later = RESETS_AT + 26 * HOUR
+  const w = await stoppedOnThePicker(true, refusedNow('A', later), { restart: true })
+  w.signIn('A2')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 30 * MIN)
+  assert.equal(w.restarts.length, 0, 'no restart on it')
+  assert.equal(typeof w.record().refusals.at(-1).login, 'string', 'it is on the list as that login\'s own')
+  w.signIn('D')
+  await looks(w, 5 * MIN)
+  assert.equal(w.restarts.length, 0, 'option A: that one is used up, and then a third is signed in')
+  await worksOn(w, 'D', 2 * HOUR)
+  refusedWith(w, 'D', (ms) => limitLine(ms, w.now() + 40 * HOUR))
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 5 * MIN)
+  w.signIn('A2')
+  await looks(w, 2 * HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 0], 'still out')
+  w.signIn('E')
+  await looks(w, HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 1], 'one that nobody refused')
+})
+
+test('round 20: that Enter closed the screen, and the next message is refused with another reset than the stop\'s, by a request that names nobody: a limit of the login signed in, so no restart', async () => {
+  const w = await stoppedOnThePicker(true, () => '', { restart: true })
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 20 * MIN)
+  refusedWith(w, null, (ms) => limitLine(ms, RESETS_AT + 26 * HOUR))
+  w.show(PICKER)
+  await looks(w, HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 0])
+})
+
+test('round 20: tries that did not go out before and after that Enter are of that one limit: once the agent worked, the next limit with no reset has three of its own', async () => {
+  const w = await stoppedOnThePicker(false, refusedNow('A', null), { restart: 'fails', screen: pointerOn('3. Upgrade') })
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+  w.show(PICKER)
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 100 * MIN)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 3], 'three in all')
+  w.signIn('A')
+  await worksOn(w, 'A', 30 * MIN)
+  refusedWith(w, 'A', (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 5 * MIN)
+  w.signIn('D')
+  await looks(w, 100 * MIN)
+  assert.deepEqual([w.entered(), w.restarts.length, halfAnHourApart(w.restarts)], [1, 6, true])
+})
+
+test('round 20: that Enter was answered and then refused, the restart has to wait, and its owner starts the agent by hand on the new login, which is refused too: a new stop, so another free login frees it', async () => {
+  const w = await stoppedOnThePicker(false, refusedNow('A', null, { turn: true }), { restart: true })
+  w.signIn('D')
+  leftOut(w, w.now())
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 2 * MIN)
+  assert.equal(w.restarts.length, 0, 'held')
+  refusedWith(w, 'D', (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 20 * MIN)
+  assert.equal(w.restarts.length, 0, 'not on the login that was refused')
+  w.signIn('E')
+  await looks(w, HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 1])
+})
+
+/** The connector of the agent starts (again): its owner tapped Restart, or it came back inside the old session. */
+const connectorStarts = (w: ReturnType<typeof night>) => w.fs.writeFile(`${rowOf(w).credentialsPath}.lock`, JSON.stringify({ pid: 4242, heartbeatAt: w.now(), bootedAt: w.now() }))
+
+test('round 20: that Enter closed the screen, and then somebody started a session, by hand or with Restart: its refusal is of the login signed in, also with no reset, so nothing goes out on that one', async () => {
+  for (const how of ['by hand', 'with Restart'] as const) for (const [who, named] of [['D', null], ['A2', 'A2'], ['A2', null]] as const) for (const reset of ['none', 'its own'] as const) {
+    const name = `${how}, ${who} signed in, ${named ?? 'nobody'} named, ${reset === 'none' ? 'no reset' : 'with a reset'}`
+    const w = await stoppedOnThePicker(false, () => '', { restart: 'fails' })
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, 30 * MIN)
+    const line = (ms: number) => (reset === 'none' ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, RESETS_AT + 30 * HOUR))
+    if (how === 'by hand') {
+      startedByHand(w)
+      const path = w.transcriptPath.replace(SID, SID2)
+      w.fs.writeFile(path, `${requestLine(w.now() + SEC, named, { sessionId: SID2, ...(named ? { account: stampOf(named, SID2) } : {}) })}\n${line(w.now() + 2 * SEC)}\n`)
+      w.fs.touch(path, w.now())
+    } else {
+      connectorStarts(w)
+      await looks(w, 10 * MIN)
+      refusedWith(w, named, line)
+    }
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 0], name)
+  }
+})
+
+test('round 20: the connector only came back inside the old session after that Enter, by the Claude process the agent names: no new session, so its next refusal with no reset gets the restart', async () => {
+  for (const [who, named] of [['D', null], ['A2', 'A'], ['D', 'A']] as const) {
+    const w = await stoppedOnThePicker(false, () => '', { restart: true })
+    belongsTo(w, 77)
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 30 * MIN)
+    connectorStarts(w)
+    await looks(w, 10 * MIN)
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(PICKER)
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], `${who} signed in, ${named ?? 'nobody'} named`)
+  }
+})
+
+test('round 20: three tries did not go out, and that person was answered on their other organization while the Helper did not see it signed in: nobody knows that the first one is over its limit, so it gets no three tries more', async () => {
+  for (const unseen of ['the Helper was off', 'between two looks', 'the login file could not be read'] as const) {
+    const reset = Math.ceil((LIMIT_AT + 5 * 24 * HOUR) / SEC) * SEC
+    const w = await stoppedOnAGuess('Weekly limit reached', { restart: 'fails' })
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 3, 'three tries')
+    const { readFile } = w.fs
+    const from = w.now()
+    const cutOff = unseen === 'the login file could not be read'
+    const gap = unseen === 'between two looks' ? 20 * SEC : 5 * MIN
+    if (cutOff) w.fs.readFile = (path: string) => (path === w.accountPath ? '{"oauthAccount":' : readFile(path))
+    w.signInAt('A2', from + gap / 4)
+    w.append(`${requestLine(from + gap / 2, 'A2')}\n${turnLine(from + gap / 2 + SEC)}`)
+    w.show(IDLE)
+    w.fs.touch(w.transcriptPath, from + gap / 2 + SEC)
+    if (cutOff) await w.look(from + gap - SEC)
+    w.signInAt('D', from + gap)
+    w.fs.readFile = readFile
+    await w.look(from + gap + 30 * SEC)
+    await looks(w, 30 * MIN)
+    w.signIn('A')
+    await looks(w, 4 * MIN)
+    refusedWith(w, 'A', (ms) => limitLine(ms, reset))
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 5 * MIN)
+    w.signIn('D')
+    await looks(w, 100 * MIN)
+    assert.equal(w.restarts.length, 3, unseen)
+  }
+})
+
+test('round 20: the last of three restarts after that Enter failed, and its owner could not be told at that look: the next one tells them, and an older agent does not say that nothing was pressed', async () => {
+  for (const [first, then, named] of [['none', null, 'A'], ['none', null, null], ['dated', null, 'A'], ['dated', RESETS_AT + 26 * HOUR, 'A'], ['dated', RESETS_AT, 'A']] as const) {
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: 'fails' })
+    const { rename } = w.fs
+    const told: any[] = []
+    let held = false
+    w.fs.rename = (from: string, to: string) => {
+      if (to === w.noticePath && held) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      rename(from, to)
+      if (to === w.noticePath) told.push(parseLimitNotice(w.fs.readFile(to)!))
+    }
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 2, 'two tries')
+    held = true
+    await looksUntil(w, () => w.restarts.length === 3, 'the last one')
+    held = false
+    await looks(w, 30 * MIN)
+    assert.deepEqual(told.map((one) => [one.outcome, one.notRestarted, one.pressedAt !== null]), [['not_taken', true, true]], `${first}, then ${then}, ${named} named`)
+  }
+})
+
+test('round 20: one message is refused between the tries after that Enter, and later another free login is signed in: its owner is told once, with the time the agent stopped', async () => {
+  for (const [first, then] of [['none', null], ['dated', RESETS_AT], ['dated', null]] as const) for (const [who, free] of [['A2', 'D'], ['A2', 'A2'], ['D', 'D']] as const) for (const later of [null, RESETS_AT]) {
+    const name = `${first}, then ${then}, ${who} signed in, ${free} later, ${later}`
+    const line = (resetsAtMs: number | null) => (ms: number) => (resetsAtMs === null ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, resetsAtMs))
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow('A', then), { restart: 'fails' })
+    const { rename } = w.fs
+    const told: any[] = []
+    w.fs.rename = (from: string, to: string) => {
+      rename(from, to)
+      if (to === w.noticePath) told.push(parseLimitNotice(w.fs.readFile(to)!))
+    }
+    w.signIn(who)
+    await looksUntil(w, () => w.restarts.length === 1, `${name}: the first try`)
+    await looks(w, 10 * MIN)
+    refusedWith(w, 'A', line(then))
+    w.show(PICKER)
+    await looks(w, 90 * MIN)
+    w.signIn('A')
+    await looks(w, 6 * MIN)
+    refusedWith(w, 'A', line(later))
+    w.show(PICKER)
+    await looks(w, 10 * MIN)
+    w.signIn(free)
+    await looks(w, 2 * HOUR)
+    assert.deepEqual(told.map((one) => [one.notRestarted, iso(Date.parse(one.limitAt))]), [[true, iso(LIMIT_AT)]], name)
+  }
+})
+
+test('round 20: the login change was written off at the look of that Enter, by an older Helper or one that could not restart: the restart is made once it can be. Not where the login signed in was refused, or after an answer that nobody can place', async () => {
+  for (const [first, who, named, then, turn, restarts] of [
+    ['none', 'D', 'A', null, false, 1], ['none', 'D', null, null, false, 1], ['none', 'D', 'A', RESETS_AT, false, 1], ['dated', 'D', 'A', RESETS_AT + 26 * HOUR, false, 1],
+    ['none', 'D', 'D', null, false, 0], ['dated', 'D', null, RESETS_AT + 26 * HOUR, false, 0], ['none', 'D', null, null, true, 0],
+  ] as const) {
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then, { turn }), { restart: true })
+    const { restart } = w.ctx
+    delete (w.ctx as any).restart
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 20 * MIN)
+    assert.equal(typeof w.record().loginProofOff?.until, 'string', 'written off')
+    w.ctx.restart = restart
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, restarts], `${first}, then ${then}, ${who} signed in, ${named ?? 'nobody'} named${turn ? ', answered in between' : ''}`)
+  }
+})
+
+/** Every notice the Helper writes for the agent. */
+function noticesOf(w: ReturnType<typeof night>) {
+  const { rename } = w.fs
+  const told: any[] = []
+  w.fs.rename = (from: string, to: string) => {
+    rename(from, to)
+    if (to === w.noticePath) told.push(parseLimitNotice(w.fs.readFile(to)!))
+  }
+  return told
+}
+
+test('round 20: the login change was written off at the look of that Enter and stays so, where no restart can be made or that refusal is a limit of the login signed in: its owner is told once, whatever is refused after that', async () => {
+  for (const [name, first, who, named, then, restart, before] of [
+    ['this Helper cannot restart', 'none', 'D', 'A', null, null, 0],
+    ['three tries went before that Enter', 'none', 'D', 'A', null, 'fails', 3],
+    ['another reset, and nobody named', 'dated', 'D', null, RESETS_AT + 26 * HOUR, true, 0],
+  ] as const) {
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: restart ?? true, screen: before > 0 ? pointerOn('3. Upgrade') : PICKER })
+    if (restart === null) delete (w.ctx as any).restart
+    w.signIn(who)
+    if (before > 0) await looksUntil(w, () => w.restarts.length === before, `${name}: the tries`)
+    await looks(w, 35 * MIN)
+    w.show(PICKER)
+    const told = noticesOf(w)
+    if (w.entered() === 0) await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    const lines = w.logs.length
+    for (let i = 0; i < 4; i++) {
+      await looks(w, 10 * MIN)
+      refusedWith(w, named, (ms) => (then === null ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, then)))
+      w.show(PICKER)
+    }
+    await looks(w, 10 * MIN)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, before], name)
+    assert.ok(told.length <= 1, `${name}: ${JSON.stringify(told.map((one) => [one.outcome, one.limitAt]))}`)
+    assert.ok(w.logs.slice(lines).filter((line: string) => line.includes('only the reset time counts now')).length <= 1, `${name}: written off once`)
+  }
+})
+
+test('round 20: after that Enter somebody starts the agent by hand on the login signed in, and that one is refused too: that is a limit of its own, so nothing goes out when a third is signed in (option A), and it is left out at a later stop of another login', async () => {
+  for (const reset of [null, RESETS_AT + 50 * HOUR]) {
+    const w = await stoppedOnThePicker(false, () => '', { restart: true })
+    w.signIn('A2')
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 30 * MIN)
+    startedByHand(w)
+    const path = w.transcriptPath.replace(SID, SID2)
+    const says = (name: Name, line: (ms: number) => string) => {
+      w.fs.writeFile(path, `${w.fs.readFile(path) ?? ''}${requestLine(w.now() + SEC, name, { sessionId: SID2, account: stampOf(name, SID2) })}\n${line(w.now() + 2 * SEC)}\n`)
+      w.fs.touch(path, w.now())
+    }
+    says('A2', (ms) => (reset === null ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, reset)))
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 30 * MIN)
+    w.signIn('D')
+    await looks(w, 2 * MIN)
+    says('D', turnLine)
+    w.show(IDLE)
+    await looks(w, HOUR)
+    says('D', (ms) => limitLine(ms, w.now() + 40 * HOUR))
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 5 * MIN)
+    w.signIn('A2')
+    await looks(w, 2 * HOUR)
+    assert.equal(w.restarts.length, 0, `${reset === null ? 'no reset' : 'with a reset'}: known to be used up`)
+  }
+})
+
+test('round 20: the refusal of that Enter has no request before it and no session in it: that does not make it another session\'s, so the restart follows', async () => {
+  const bare = (ms: number) => {
+    const { sessionId: _session, ...line } = JSON.parse(undatedLine(ms + 4 * SEC, 'Weekly limit reached'))
+    return JSON.stringify(line)
+  }
+  const w = await stoppedOnThePicker(false, bare, { restart: true })
+  w.signIn('D')
+  await looks(w, 30 * MIN)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 1])
+})
+
+test('round 20: the login change was written off at the look of that Enter, that limit is over, and the old session met a new one while the Helper was off: that Enter is of the one before, so nothing goes out on it', async () => {
+  const w = await stoppedOnThePicker(true, (ms) => refusedNow('A', ms < RESETS_AT ? RESETS_AT : null)(ms), { restart: true })
+  const { restart } = w.ctx
+  delete (w.ctx as any).restart
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 5 * MIN)
+  assert.equal(typeof w.record().loginProofOff?.until, 'string', 'written off')
+  w.ctx.restart = restart
+  w.append(`${requestLine(RESETS_AT + 5 * MIN, 'A')}\n${undatedLine(RESETS_AT + 5 * MIN + SEC, 'Weekly limit reached')}`)
+  w.fs.touch(w.transcriptPath, RESETS_AT + 5 * MIN + SEC)
+  w.show(PICKER)
+  await w.look(RESETS_AT + 10 * MIN)
+  await looks(w, 30 * MIN)
+  assert.deepEqual([w.entered(), w.restarts.length, w.record().loginProofOff], [1, 0, undefined])
+})
+
+test('round 20: that Enter freed the agent, and later it meets another limit, whose three tries do not go out: tries before that Enter do not count for it, and its owner is told once, with the time of that one and no Enter', async () => {
+  const [last, next] = [Math.ceil((LIMIT_AT + 6 * HOUR) / SEC) * SEC, Math.ceil((LIMIT_AT + 20 * 24 * HOUR) / SEC) * SEC]
+  for (const [first, then, before, later] of [['none', next, 0, 8 * HOUR], ['none', next, 3, 8 * HOUR], ['none', next, 3, 2 * HOUR], ['none', null, 0, 9 * 24 * HOUR], ['dated', null, 0, 2 * HOUR], ['dated', last, 0, 2 * HOUR]] as const) {
+    const name = `${first}, then ${then === null ? 'none' : iso(then)}, ${before} tries before, ${later / HOUR} hours later`
+    const w = await stoppedOnThePicker(first === 'dated', (ms) => `${requestLine(ms + SEC, 'A')}\n${turnLine(ms + 2 * SEC)}`, { restart: 'fails', screen: before > 0 ? pointerOn('3. Upgrade') : PICKER })
+    w.signIn('D')
+    if (before > 0) await looksUntil(w, () => w.restarts.length === before, `${name}: the tries before`)
+    w.show(PICKER)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    w.show(IDLE)
+    await looks(w, 5 * MIN)
+    w.signIn('A')
+    await w.look(w.now() + later)
+    await looks(w, 5 * MIN)
+    const told = noticesOf(w)
+    refusedWith(w, 'A', (ms) => (then === null ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, then)))
+    const stoppedAt = w.now() + 2 * SEC
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 5 * MIN)
+    w.signIn('D')
+    await looks(w, 2 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, before + 3], name)
+    assert.deepEqual(told.map((one) => `${iso(Date.parse(one.limitAt))} ${one.pressedAt}`), [`${iso(stoppedAt)} null`], name)
+  }
+})
+
+test('round 20: the restart after that Enter went out and is not known to be back: that login change is spent, so its owner gets no second notice and no second restart, whoever is signed in after that', async () => {
+  for (const stop of NO_RESET_STOPS) {
+    const [first, then, who, named] = stop
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: true })
+    let out = 0
+    ;(w.ctx as any).restart = async () => { out++; return { ok: true, back: false } }
+    const told = noticesOf(w)
+    w.signIn(who)
+    await looksUntil(w, () => out === 1, 'the restart')
+    w.show(PICKER)
+    await looks(w, 10 * MIN)
+    w.signIn('A')
+    await looks(w, 15 * MIN)
+    w.signIn(who)
+    await looks(w, 2 * HOUR)
+    assert.deepEqual([w.entered(), out, told.map((one) => one.outcome)], [1, 1, ['restart_failed']], stopName(stop))
+  }
+})
+
+test('round 20: a restart failed on a screen that cannot be pressed, and that person, who has two organizations, is refused with no reset: with no Enter in between it counts as a limit of the login signed in, as before', async () => {
+  const w = await stoppedOnAGuess('Weekly limit reached', { restart: 'fails' })
+  w.signIn('A2')
+  await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+  await looks(w, 5 * MIN)
+  refusedWith(w, 'A', (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 2 * HOUR)
+  assert.deepEqual([w.restarts.length, typeof w.record().refusals.at(-1).login], [1, 'string'])
+})
+
+test('round 20: two tries after that Enter did not go out, the agent worked again after the reset, and the next limit gets three that do not go out either: its owner is told the time of that one, once', async () => {
+  const [first, second] = [Math.ceil((LIMIT_AT + 80 * MIN) / SEC) * SEC, Math.ceil((LIMIT_AT + 30 * HOUR) / SEC) * SEC]
+  // A guess of five hours: that stop is off the list by then, and says no more that it was answered.
+  const w = await stoppedOnAGuess('API Error: Request rejected (429)', { screen: PICKER, onEnter: refusedNow('A', first), restart: 'fails' })
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 2, 'two tries')
+  w.signIn('A')
+  await w.look(first + 5 * MIN)
+  await worksOn(w, 'A', 10 * MIN)
+  await w.look(w.now() + 6 * HOUR)
+  await looks(w, 5 * MIN)
+  const told = noticesOf(w)
+  refusedWith(w, 'A', (ms) => limitLine(ms, second))
+  const stoppedAt = w.now() + 2 * SEC
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 5 * MIN)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 4, 'two more')
+  await looks(w, 10 * MIN)
+  refusedWith(w, 'A', (ms) => limitLine(ms, second))
+  w.show(pointerOn('3. Upgrade'))
+  await looksUntil(w, () => w.restarts.length === 5, 'the last one')
+  w.show(IDLE)
+  assert.equal((await w.look(w.now() + 75 * SEC)).outcome, 'cannot_restart')
+  assert.equal(w.entered(), 1)
+  assert.deepEqual([...new Set(told.map((one) => `${iso(Date.parse(one.limitAt))} ${one.pressedAt}`))], [`${iso(stoppedAt)} null`])
+  assert.equal(told.length, 1)
+})
+
+test('round 20: two tries did not go out and its owner was told, then a message is refused, and only then the screen can be pressed: the last try after that Enter fails too, and its owner is not asked for the same tap again', async () => {
+  for (const [named, after, dated] of [['A', 'A', false], [null, 'A', false], [null, null, false], ['A', 'A', true], [null, 'A', true]] as const) {
+    const line = (ms: number) => (dated ? limitLine(ms, RESETS_AT) : undatedLine(ms, 'Weekly limit reached'))
+    const w = await stoppedOnThePicker(dated, refusedNow(after, dated ? RESETS_AT : null), { restart: 'fails', screen: pointerOn('3. Upgrade') })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 2, 'two tries')
+    await looks(w, 5 * MIN)
+    refusedWith(w, named, line)
+    w.daemonSays('A')
+    w.fs.touch(w.wakePath, w.now() + 3 * SEC)
+    w.show(PICKER)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 40 * MIN)
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length, told.map((one) => [one.outcome, iso(Date.parse(one.limitAt))])], [1, 3, [['cannot_press', iso(LIMIT_AT)]]], `${named ?? 'nobody'}, then ${after ?? 'nobody'} named, ${dated ? 'with a reset' : 'no reset'}`)
+  }
+})
+
+test('round 20: the login change was written off at the look of that Enter, by an older Helper or one that could not restart, and the restart it gets later does not go out: three tries, half an hour apart, and then its owner is told', async () => {
+  for (const stop of NO_RESET_STOPS) {
+    const [first, then, who, named] = stop
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: 'fails' })
+    const { restart } = w.ctx
+    delete (w.ctx as any).restart
+    const told = noticesOf(w)
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 20 * MIN)
+    w.ctx.restart = restart
+    await looks(w, 4 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length, halfAnHourApart(w.restarts)], [1, 3, true], stopName(stop))
+    assert.deepEqual(told.map((one) => [one.outcome, one.notRestarted ?? false, one.pressedAt !== null]), [['still_limited', false, true], ['not_taken', true, true]], stopName(stop))
+  }
+})
+
+test('round 20: that Enter closed the screen, its owner tapped Restart, the new session is refused on the login signed in, and later the connector starts once more: what was known of that refusal stays so, and nothing goes out on that login', async () => {
+  for (const [who, named] of [['D', null], ['D', 'D'], ['A2', null], ['A2', 'A2']] as const) for (const [before, pids] of [[10 * MIN, null], [2 * HOUR, null], [0, [77, 78, 78]], [0, [77, 78, 79]]] as const) {
+    const w = await stoppedOnThePicker(false, () => '', { restart: 'fails' })
+    const { readFile } = w.fs
+    const pid = (i: number) => { w.fs.readFile = readFile; if (pids) belongsTo(w, pids[i]!) }
+    pid(0)
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 30 * MIN)
+    pid(1)
+    connectorStarts(w)
+    await looks(w, 10 * MIN)
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(PICKER)
+    if (before > 0) await looks(w, before)
+    else await w.ctx.sleep(MIN)
+    pid(2)
+    connectorStarts(w)
+    w.show(PICKER)
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 0], `${who} signed in, ${named ?? 'nobody'} named, ${before / MIN} minutes of looks before, ${pids ?? 'no process known'}`)
+  }
+})
+
+test('round 20: that person was answered on their other organization in a visit that nobody saw, and then in one that was seen: the limit of the first one is not over, also where its login file is put back with its old date', async () => {
+  for (const unseen of [true, false]) for (const screen of [PICKER, pointerOn('3. Upgrade')]) {
+    const w = await stoppedOnAGuess('Weekly limit reached', { restart: 'fails' })
+    const old = w.fs.readFile(w.accountPath)!
+    const answered = (ms: number) => {
+      w.append(`${requestLine(ms - SEC, 'A2')}\n${turnLine(ms)}`)
+      w.show(IDLE)
+      w.fs.touch(w.transcriptPath, ms)
+    }
+    w.signIn('D')
+    await looks(w, 2 * MIN)
+    if (unseen) {
+      const from = w.now()
+      w.signInAt('A2', from + 5 * SEC)
+      answered(from + 12 * SEC)
+      w.signInAt('D', from + 20 * SEC)
+      await w.look(from + 50 * SEC)
+    }
+    await looks(w, 10 * MIN)
+    w.signIn('A2')
+    await looks(w, 5 * MIN)
+    answered(w.now() + 2 * SEC)
+    await looks(w, 30 * MIN)
+    refusedWith(w, 'A2', (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(screen)
+    await looks(w, 20 * MIN)
+    const before = [w.entered(), w.restarts.length]
+    w.fs.writeFile(w.accountPath, old)
+    await looks(w, 10 * MIN)
+    w.signIn('A')
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], before, `${unseen ? 'one unseen visit first' : 'no such visit'}, ${screen === PICKER ? 'a safe screen' : 'an unsafe one'}`)
+  }
+})
+
+test('round 20: which Claude process the agent belongs to is known only at that Enter, or only at the next refusal: that says nothing of a new session, so the refusal with no reset gets the restart', async () => {
+  for (const [atEnter, later, restarts] of [[null, 77, 1], [77, null, 1], [77, 77, 1], [77, 78, 0]] as const) {
+    const w = await stoppedOnThePicker(false, () => '', { restart: true })
+    const { readFile } = w.fs
+    if (atEnter !== null) belongsTo(w, atEnter)
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 30 * MIN)
+    w.fs.readFile = readFile
+    if (later !== null) belongsTo(w, later)
+    refusedWith(w, null, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(PICKER)
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, restarts], `${atEnter ?? 'nobody knows'} at the Enter, ${later ?? 'nobody knows'} later`)
+  }
+})
+
+test('round 20: another reset right after that Enter is a limit of the login signed in; its next refusal has none, and by itself nobody could say whose it is: what was known stays so, and nothing goes out on that login', async () => {
+  const w = await stoppedOnThePicker(true, refusedNow(null, RESETS_AT + 26 * HOUR), { restart: true })
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 20 * MIN)
+  refusedWith(w, null, (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(PICKER)
+  await looks(w, 2 * HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 0])
+})
+
+test('round 20: after that Enter somebody starts the agent by hand on the second organization of that person, which is refused for days: that is not a limit of the first one, which counts again once its own is over', async () => {
+  const w = await stoppedOnAGuess('API Error: Request rejected (429)', { screen: PICKER, onEnter: () => '', restart: true })
+  w.signIn('A2')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 30 * MIN)
+  const hand = startedByHand(w)
+  hand.refused('A2', (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 30 * MIN)
+  assert.equal(w.restarts.length, 0, 'the second one is used up')
+  w.signIn('D')
+  await looks(w, 5 * MIN)
+  hand.answered('D')
+  w.show(IDLE)
+  await looks(w, 30 * MIN)
+  await w.look(LIMIT_AT + 6 * HOUR)
+  hand.refused('D', (ms) => limitLine(ms, Math.ceil((ms + 40 * HOUR) / SEC) * SEC))
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 5 * MIN)
+  assert.equal(w.restarts.length, 0, 'the third one too')
+  w.signIn('A')
+  await looks(w, 30 * MIN)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 1])
+})
+
+/** The login change as an older Helper writes it off: with no word of what it knew of that refusal (`known`). */
+function writtenOffByAnOlderHelper(w: ReturnType<typeof night>) {
+  const watch = JSON.parse(w.fs.readFile(w.watchPath)!)
+  assert.equal(watch.agents['912'].loginProofOff?.known, true, 'written off, and known')
+  delete watch.agents['912'].loginProofOff.known
+  w.fs.writeFile(w.watchPath, JSON.stringify(watch))
+}
+
+test('round 20: an older Helper wrote the login change off for a refusal that is proven to be of the login signed in then: nothing goes out when a third is signed in (option A)', async () => {
+  for (const [first, who, named, then] of [['dated', 'A2', 'A', RESETS_AT + 26 * HOUR], ['none', 'D', 'D', null], ['dated', 'D', 'D', RESETS_AT + 26 * HOUR]] as const) {
+    const w = await stoppedOnThePicker(first === 'dated', refusedNow(named, then), { restart: true })
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 20 * MIN)
+    writtenOffByAnOlderHelper(w)
+    w.signIn('E')
+    await looks(w, 2 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 0], `${first}, then ${then}, ${who} signed in, ${named} named`)
+  }
+})
+
+test('round 20: an older Helper wrote the login change off for a limit of the login signed in, and told its owner: they are not told again, whatever is refused after that', async () => {
+  const later = RESETS_AT + 26 * HOUR
+  const w = await stoppedOnThePicker(true, refusedNow(null, later), { restart: true })
+  const told = noticesOf(w)
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 5 * MIN)
+  writtenOffByAnOlderHelper(w)
+  const lines = w.logs.length
+  for (let i = 0; i < 4; i++) {
+    await looks(w, 10 * MIN)
+    refusedWith(w, null, (ms) => limitLine(ms, later))
+    w.show(PICKER)
+  }
+  await looks(w, 10 * MIN)
+  assert.deepEqual([w.entered(), w.restarts.length, told.length], [1, 0, 1], JSON.stringify(told.map((one) => [one.outcome, one.limitAt])))
+  assert.equal(w.logs.slice(lines).filter((line: string) => line.includes('only the reset time counts now')).length, 0, 'not written off again')
+})
+
+test('round 20: another reset after that Enter, and the login file is cut off at the look that first sees it: nobody can say yet whose that refusal is, so it is asked again once the file can be read, and the old session gets its restart. Nothing goes out before', async () => {
+  const later = RESETS_AT + 26 * HOUR
+  for (const atEnter of [true, false]) for (const minutes of [1, 5]) {
+    let cut = false
+    const w = await stoppedOnThePicker(true, (ms) => {
+      if (!atEnter) return ''
+      cut = true
+      return refusedNow('A', later)(ms)
+    }, { restart: true })
+    const { readFile } = w.fs
+    w.fs.readFile = (path: string) => (cut && path === w.accountPath ? readFile(path)!.slice(0, 40) : readFile(path))
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    if (!atEnter) {
+      await looks(w, 20 * MIN)
+      cut = true
+      refusedWith(w, 'A', (ms) => limitLine(ms, later))
+      w.show(PICKER)
+    }
+    await looks(w, minutes * MIN)
+    const name = `seen ${atEnter ? 'at the Enter' : 'later'}, cut off for ${minutes} minutes`
+    assert.equal(w.restarts.length, 0, `${name}: nothing while it cannot be read`)
+    cut = false
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], name)
+  }
+})
+
+test('round 20: the restart after that Enter has to wait, for its owner is back on the first login, and the agent gets a new Claude process meanwhile: that refusal is still the old one\'s, and the restart goes out once a free login is signed in', async () => {
+  for (const [who, named] of [['D', null], ['D', 'A'], ['A2', 'A'], ['A2', null]] as const) for (const boots of [true, false]) {
+    let back = () => {}
+    const w = await stoppedOnThePicker(false, (ms) => {
+      back()
+      return refusedNow(named, null)(ms)
+    }, { restart: true })
+    back = () => w.signIn('A')
+    const { readFile } = w.fs
+    belongsTo(w, 77)
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 20 * MIN)
+    assert.equal(w.restarts.length, 0, 'not while the first one is signed in')
+    w.fs.readFile = readFile
+    belongsTo(w, 78)
+    if (boots) connectorStarts(w)
+    await looks(w, 10 * MIN)
+    w.signIn(who)
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], `${who} signed in, ${named ?? 'nobody'} named, its connector ${boots ? 'started' : 'did not start'}`)
+  }
+})
+
+test('round 20: after that Enter a new Claude process is refused too, and its connector never started again: that is a limit of its own, also right after a refusal of the old one', async () => {
+  for (const named of [null, 'D'] as const) {
+    let back = () => {}
+    const w = await stoppedOnThePicker(false, (ms) => {
+      back()
+      return refusedNow(null, null)(ms)
+    }, { restart: true })
+    back = () => w.signIn('A')
+    const { readFile } = w.fs
+    belongsTo(w, 77)
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 20 * MIN)
+    w.fs.readFile = readFile
+    belongsTo(w, 78)
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(PICKER)
+    w.signIn('D')
+    await looks(w, 2 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 0], `${named ?? 'nobody'} named`)
+  }
+})
+
+test('round 20: that Enter closed the screen, the old session is refused later while the first login is signed in again, and then the agent gets a new Claude process: the restart goes out once a free login is signed in', async () => {
+  const w = await stoppedOnThePicker(false, () => '', { restart: true })
+  const { readFile } = w.fs
+  belongsTo(w, 77)
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 20 * MIN)
+  assert.equal('refusedClaude' in w.record(), false, 'nothing refused since')
+  w.signIn('A')
+  refusedWith(w, null, (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(PICKER)
+  await looks(w, 10 * MIN)
+  assert.equal(w.record().refusedClaude?.claudePid, 77)
+  w.fs.readFile = readFile
+  belongsTo(w, 78)
+  await looks(w, 10 * MIN)
+  w.signIn('D')
+  await looks(w, HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 1])
+  await worksOn(w, 'D', HOUR)
+  assert.equal('refusedClaude' in w.record(), false, 'forgotten with the Enter')
+})
+
+test('round 20: the first try after that Enter did not go out, its owner starts the agent by hand, and that Claude process is refused while the Helper is away: it is a limit of its own from the first look on, and no other try goes out', async () => {
+  const w = await stoppedOnThePicker(false, refusedNow(null, null), { restart: 'fails' })
+  const { readFile } = w.fs
+  belongsTo(w, 77)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+  await looks(w, 20 * MIN)
+  w.fs.readFile = readFile
+  belongsTo(w, 78)
+  refusedWith(w, null, (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(PICKER)
+  await w.ctx.sleep(25 * MIN)
+  await looks(w, 2 * HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 1])
+})
+
+test('round 20: another reset after that Enter, in a history so long that it has to be read whole, and that read fails for a while: nobody can say yet whose that refusal is, and the old session gets its restart once it can be read', async () => {
+  const later = RESETS_AT + 26 * HOUR
+  const w = await stoppedOnThePicker(true, () => '', { restart: true })
+  let held = false
+  const { readTail, readLinesFrom } = w.fs as any
+  ;(w.fs as any).readTail = (path: string, bytes: number) => (held && bytes > 1024 * 1024 ? null : readTail(path, bytes))
+  if (typeof readLinesFrom === 'function') (w.fs as any).readLinesFrom = (...args: any[]) => (held ? null : readLinesFrom(...args))
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 20 * MIN)
+  held = true
+  w.append(`${JSON.stringify({ type: 'attachment', text: 'x'.repeat(300 * 1024) })}`)
+  refusedWith(w, 'A', (ms) => limitLine(ms, later))
+  w.show(PICKER)
+  await looks(w, 10 * MIN)
+  assert.equal(w.restarts.length, 0, 'nothing while it cannot be read')
+  held = false
+  await looks(w, HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 1])
+})
+
+/** The record as a Helper from before 0.92.89 leaves it after an Enter that was refused at once: of the logins only the one in use then, and
+ *  nothing of the one that was at its limit. The Helper that is started next has read no login yet. */
+function leftBy88(w: ReturnType<typeof night>, signedIn: Name) {
+  const file = JSON.parse(w.fs.readFile(w.watchPath)!)
+  const { limitAccount, lastEnterAt, lastEnterHow, lastEnterResetsAt, limitAt, loginProofOff, notified } = file.agents['912']
+  assert.deepEqual(limitAccount, { limitAt: loginProofOff.since, token: tokenOf(signedIn) }, 'the login in use at that refusal')
+  file.agents['912'] = { limitAccount, lastEnterAt, lastEnterHow, lastEnterResetsAt, limitAt, loginProofOff: { since: loginProofOff.since, until: lastEnterResetsAt }, ...(notified ? { notified } : {}) }
+  w.fs.writeFile(w.watchPath, JSON.stringify(file))
+}
+/** An agent stopped on A, an older Helper that pressed its one Enter on D and wrote the login change off, and then this one. `on`: who is signed
+ *  in at each restart from here on ('-': nobody). */
+async function stuckSince88(dated: boolean, first: Name | null, then: Name | null, o: { who?: Name; request?: string; restart?: 'fails'; before?: (w: ReturnType<typeof night>) => void } = {}) {
+  const who = o.who ?? 'D'
+  const w = await stoppedOnThePicker(dated, refusedNow(then, dated ? RESETS_AT : null), { restart: o.restart ?? true, request: o.request ?? requestLine(REQUEST_AT, first) })
+  const { restart } = w.ctx
+  delete (w.ctx as any).restart
+  w.signIn(who)
+  o.before?.(w)
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 10 * MIN)
+  leftBy88(w, who)
+  const on: string[] = []
+  let signedIn: string = who
+  w.ctx.restart = async () => (on.push(signedIn), restart())
+  const signIn = (name: Name) => {
+    signedIn = name
+    w.signIn(name)
+    helperStartsAgain(w, name)
+  }
+  helperStartsAgain(w, who)
+  return { w, on, signIn, signOut: () => ((signedIn = '-'), w.fs.writeFile(w.accountPath, '{"numStartups":7}')) }
+}
+
+test('round 21: an older Helper pressed the Enter and did not write down which login was at its limit: the agent is never restarted on that one, or with nobody signed in, whatever Claude names', async () => {
+  for (const dated of [true, false]) for (const [first, then] of [['A', 'A'], ['A', null], [null, 'A'], [null, null]] as const) for (const daemon of [true, false]) for (const goes of ['back', 'back, and refused once more', 'out'] as const) {
+    const name = `${dated ? 'dated' : 'no reset'}, names ${first ?? 'nobody'} and then ${then ?? 'nobody'}, the daemon ${daemon ? 'names it' : 'says nothing'}, ${goes}`
+    const { w, on, signIn, signOut } = await stuckSince88(dated, first, then, daemon ? { before: (w) => w.daemonSays('A') } : {})
+    if (goes === 'out') signOut()
+    else signIn('A')
+    if (goes === 'back, and refused once more') {
+      await w.ctx.sleep(5 * MIN)
+      refusedWith(w, then, (ms) => (dated ? limitLine(ms, RESETS_AT) : undatedLine(ms, 'Weekly limit reached')))
+      await w.ctx.sleep(6 * MIN)
+    }
+    await looks(w, 40 * MIN)
+    assert.deepEqual([w.entered(), on], [1, []], name)
+    // A free one after that has the restart, where Claude named whom it refused at that stop: only that says that it is another one.
+    signIn('E')
+    await looks(w, 15 * MIN)
+    assert.deepEqual([w.entered(), on], [1, first === 'A' ? ['E'] : []], `${name}: and then on E`)
+  }
+})
+
+test('round 21: the same old record, and Claude did not name whom it refused at that stop: neither the record of the daemon nor the login in use after that Enter says that another one is signed in now, for either may be wrong', async () => {
+  const [between, later] = [LIMIT_AT + 2 * MIN, RESETS_AT + 26 * HOUR]
+  /** Which login that record says was in use right after the Enter. */
+  const used = (w: ReturnType<typeof night>, name: Name) => {
+    const file = JSON.parse(w.fs.readFile(w.watchPath)!)
+    file.agents['912'].limitAccount.token = tokenOf(name)
+    w.fs.writeFile(w.watchPath, JSON.stringify(file))
+  }
+  for (const [name, dated, daemon, prepare] of [
+    // The daemon holds no stop that came with no reset: its record is of the refusal after the Enter, or it was started only when D was signed in.
+    ['the daemon names D, the login in use at a later refusal', false, 'D', (w: any) => (refusedWith(w, null, (ms) => limitLine(ms, later)), w.signIn('A'))],
+    ['the same, at a stop with a reset', true, 'D', (w: any) => w.signIn('A')],
+    ['somebody started a session since, and the daemon names the login of that one', true, null, (w: any) => (connectorStarts(w), w.daemonSays('D'), w.signIn('A'))],
+    // Its owner was back on A before the Enter, which went out on a read of D that was a minute old.
+    ['A was in use right after that Enter, signed in between the stop and it', false, null, (w: any) => (w.signInAt('A', between), used(w, 'A'))],
+    ['the daemon names the other organization of a person nobody named', false, 'A2', (w: any) => w.signIn('A')],
+  ] as const) {
+    const { w, on } = await stuckSince88(dated, null, null, daemon ? { before: (w) => w.daemonSays(daemon) } : {})
+    prepare(w)
+    await looks(w, 40 * MIN)
+    assert.deepEqual([w.entered(), on], [1, []], name)
+  }
+})
+
+test('round 21: the same old record, and that stop names the person whose other organization is signed in: not restarted, whatever the daemon says', async () => {
+  for (const daemon of ['A2', null] as const) {
+    const { w, on, signIn } = await stuckSince88(false, 'A', 'A', daemon ? { before: (w) => w.daemonSays(daemon) } : {})
+    signIn('A')
+    await looks(w, 40 * MIN)
+    assert.deepEqual([w.entered(), on], [1, []], `the daemon ${daemon ?? 'says nothing'}`)
+  }
+})
+
+test('round 21: the same old record, and a third login is signed in that Claude refused earlier, for longer: not restarted on that one, and on a free one it is', async () => {
+  const early = LIMIT_AT - 2 * HOUR
+  const request = [requestLine(early - SEC, 'E'), limitLine(early, RESETS_AT + 24 * HOUR), requestLine(early + 30 * MIN, 'A'), turnLine(early + 30 * MIN + SEC), requestLine(REQUEST_AT, 'A')].join('\n')
+  const { w, on, signIn } = await stuckSince88(true, 'A', 'A', { request })
+  signIn('E')
+  await looks(w, 40 * MIN)
+  assert.deepEqual([w.entered(), on], [1, []])
+  signIn('F')
+  await looks(w, 15 * MIN)
+  assert.deepEqual([w.entered(), on], [1, ['F']])
+})
+
+test('round 21: the same old record: its owner reads why nothing is restarted, also when they go back to that login at the last moment, and while the login file is cut off', async () => {
+  const why = (w: ReturnType<typeof night>) => w.record().lastEnterNoRestart?.why
+  // The last try did not go out, and then they go back: that is what is said, not that the next try comes by itself.
+  const failed = await stuckSince88(true, 'A', 'A', { restart: 'fails' })
+  await looksUntil(failed.w, () => failed.on.length === 1, 'the first try')
+  failed.signIn('A')
+  const said = await failed.w.look(failed.w.now() + 5 * MIN)
+  assert.deepEqual([said.outcome, said.noLogin, why(failed.w)], ['limited', 'stop_login_not_kept', 'stop_login_not_kept'])
+  // At any moment between that look and the start: `at` counts what the Helper reads of the agent's state meanwhile.
+  const seen: any[] = []
+  for (let at = 1; at <= 12; at++) {
+    const during = await stuckSince88(true, 'A', 'A')
+    const { readFile } = during.w.fs
+    let reads = 0
+    during.w.fs.readFile = (path: string) => {
+      if (path.endsWith('agent-state.json') && ++reads === at) during.signIn('A')
+      return readFile(path)
+    }
+    const out = await during.w.look(during.w.now() + 75 * SEC)
+    seen.push([at, during.on.join(), out.outcome, out.noLogin, why(during.w)])
+  }
+  const held = seen.filter(([, on]) => on === '')
+  assert.ok(seen.every(([, on]) => on === '' || on === 'D'), JSON.stringify(seen))
+  assert.ok(held.length > 3 && held.every(([, , outcome, noLogin]) => outcome === 'limited' && noLogin === 'stop_login_not_kept'), JSON.stringify(seen))
+  // Asked at the look, once more before the restart is begun (both write down why), and right before it is made.
+  assert.ok(held.filter((one) => one[4] === 'stop_login_not_kept').length > 1 && held.some((one) => one[4] === undefined), JSON.stringify(seen))
+  // Nobody signed in at all.
+  const out = await stuckSince88(true, 'A', 'A')
+  out.signOut()
+  const nobody = await out.w.look(out.w.now() + 75 * SEC)
+  assert.deepEqual([out.on, nobody.outcome, nobody.noLogin, why(out.w)], [[], 'limited', 'no_login_in_account_file', 'no_login_in_account_file'])
+  // The login file, caught half written.
+  const cut = await stuckSince88(true, 'A', 'A')
+  const whole = cut.w.fs.readFile(cut.w.accountPath)!
+  cut.w.fs.writeFile(cut.w.accountPath, whole.slice(0, 40))
+  const unread = await cut.w.look(cut.w.now() + 75 * SEC)
+  assert.deepEqual([cut.on, unread.outcome, unread.noLogin, why(cut.w)], [[], 'limited', 'account_file_unreadable', 'account_file_unreadable'])
+  cut.w.fs.writeFile(cut.w.accountPath, whole)
+  await looks(cut.w, 15 * MIN)
+  assert.deepEqual(cut.on, ['D'])
+})
+
+test('round 21: after that Enter one waiting message is still answered on the limited login, the next is refused with no reset, and the restarts do not go out: three tries in all, half an hour apart, however often Claude refuses it after that, and its owner is told once', async () => {
+  for (const dated of [false, true]) for (const every of [15, 40, 360]) for (const named of ['A', null] as const) {
+    const name = `${dated ? 'dated' : 'no reset'}, a message every ${every} minutes, ${named ?? 'nobody'} named`
+    const w = await stoppedOnThePicker(dated, refusedNow('A', null, { turn: true }), { restart: 'fails' })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    for (let i = 0; i < (every === 360 ? 4 : 200 / every); i++) {
+      await looks(w, every * MIN)
+      refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+      w.show(PICKER)
+    }
+    await looks(w, 5 * MIN)
+    assert.deepEqual([w.entered(), w.restarts.length, halfAnHourApart(w.restarts)], [1, 3, true], name)
+    assert.deepEqual(told.map((one) => [one.outcome, one.notRestarted === true]), [['not_taken', true]], `${name}: told`)
+  }
+})
+
+test('round 21: the same, and the Helper is off for six hours after the first of those tries: the two that are left, and no third one', async () => {
+  for (const dated of [false, true]) {
+    const w = await stoppedOnThePicker(dated, refusedNow('A', null, { turn: true }), { restart: 'fails' })
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+    await w.ctx.sleep(6 * HOUR)
+    for (let i = 0; i < 4; i++) {
+      refusedWith(w, 'A', (ms) => undatedLine(ms, 'Weekly limit reached'))
+      w.show(PICKER)
+      await looks(w, 40 * MIN)
+    }
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 3], dated ? 'dated' : 'no reset')
+  }
+})
+
+test('round 21: the same, all three tries failed, and its owner goes back to the login at its limit: the Helper still knows that it is that one, so Fix says so, and on a free login again it says that no restart worked', async () => {
+  const w = await stoppedOnThePicker(true, refusedNow('A', null, { turn: true }), { restart: 'fails' })
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+  refusedWith(w, null, (ms) => limitLine(ms, RESETS_AT))
+  w.show(PICKER)
+  await looks(w, 10 * MIN)
+  const said: unknown[] = []
+  for (const who of ['A', 'C'] as const) {
+    w.signIn(who)
+    await looks(w, 10 * MIN)
+    const last: any = await w.look(w.now() + 75 * SEC)
+    said.push([last.outcome, last.noLogin ?? null])
+  }
+  assert.deepEqual([said, w.entered(), w.restarts.length], [[['limited', 'the_same_login'], ['cannot_restart', null]], 1, 3])
+})
+
+test('round 21: after that Enter somebody starts the agent by hand on the login signed in, it is refused too, and the connector starts once more before the Helper looks: a session was started since, so nothing goes out on that login', async () => {
+  for (const [who, named] of [['D', null], ['A2', 'A2'], ['A2', null]] as const) for (const later of [0, 1, 2]) {
+    const name = `${who} signed in, ${named ?? 'nobody'} named, ${later} more starts of the connector after the refusal`
+    const w = await stoppedOnThePicker(false, () => '', { restart: true })
+    const { restart } = w.ctx
+    // The new session is refused again, for that login is used up.
+    w.ctx.restart = async () => {
+      await restart()
+      refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+      return { how: 'marker', message: 'refused', restartedAtMs: w.now(), ok: true, back: false, refused: { resetsAtMs: null } }
+    }
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, 30 * MIN)
+    connectorStarts(w)
+    await w.ctx.sleep(20 * SEC)
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(pointerOn('3. Upgrade'))
+    for (let i = 0; i < later; i++) {
+      await w.ctx.sleep(15 * SEC)
+      connectorStarts(w)
+    }
+    for (let i = 0; i < 3; i++) {
+      await looks(w, 40 * MIN)
+      connectorStarts(w)
+      refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+      w.show(pointerOn('3. Upgrade'))
+    }
+    await looks(w, 40 * MIN)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 0], name)
+  }
+})
+
+test('round 21: the connector of the old session starts again only after the Helper has seen the refusal of that Enter: that says nothing of a new session, so the restart that had to wait is made', async () => {
+  for (const [who, named] of [['D', null], ['A2', 'A']] as const) {
+    const w = await stoppedOnThePicker(false, refusedNow(named, null), { restart: true })
+    w.signIn(who)
+    leftOut(w, w.now())
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 2 * MIN)
+    assert.equal(w.restarts.length, 0, 'it waits for Claude Code')
+    connectorStarts(w)
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], `${who} signed in, ${named ?? 'nobody'} named`)
+  }
+})
+
+test('round 21: the same start by hand on the login signed in, and the first look at its refusal comes late, or cannot read who is signed in: nothing goes out on that login either', async () => {
+  for (const [who, named] of [['D', null], ['A2', 'A2']] as const) for (const first of ['late', 'cut off'] as const) {
+    const name = `${who} signed in, ${named ?? 'nobody'} named, the first look ${first}`
+    const w = await stoppedOnThePicker(false, () => '', { restart: true })
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, 30 * MIN)
+    connectorStarts(w)
+    await w.ctx.sleep(20 * SEC)
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(pointerOn('3. Upgrade'))
+    await w.ctx.sleep(15 * SEC)
+    connectorStarts(w)
+    if (first === 'cut off') {
+      const whole = w.fs.readFile(w.accountPath)!
+      w.fs.writeFile(w.accountPath, whole.slice(0, 40))
+      await looks(w, 15 * MIN)
+      w.fs.writeFile(w.accountPath, whole)
+    } else await w.ctx.sleep(15 * MIN)
+    await looks(w, 2 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 0], name)
+  }
+})
+
+/** One more message is answered on the login the session runs on. */
+async function answersOnce(w: ReturnType<typeof night>, name: Name | null) {
+  w.append(`${requestLine(w.now() + SEC, name)}\n${turnLine(w.now() + 2 * SEC)}`)
+  await w.ctx.sleep(20 * SEC)
+}
+test('round 21: the first restart after that Enter does not go out, and then one more message is answered on the limited login and the next refused: the tries go on, three in all for that Enter however often that happens, and its owner is told once', async () => {
+  for (const dated of [false, true]) for (const then of ['none', 'the same', 'another'] as const) for (const [after, again] of [[6, false], [50, false], [6, true], [50, true]] as const) {
+    const name = `${dated ? 'dated' : 'no reset'}, then ${then}, answered ${after} minutes later${again ? ', and again before each refusal' : ''}`
+    const line = (ms: number) => (then === 'none' ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, then === 'another' ? RESETS_AT + 26 * HOUR : RESETS_AT))
+    const w = await stoppedOnThePicker(dated, (ms) => `${requestLine(ms + SEC, 'A')}\n${line(ms + 2 * SEC)}`, { restart: 'fails' })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, after * MIN)
+    for (let i = 0; i < 6; i++) {
+      if (i === 0 || again) await answersOnce(w, 'A')
+      refusedWith(w, 'A', line)
+      w.show(PICKER)
+      await looks(w, 35 * MIN)
+    }
+    assert.deepEqual([w.entered(), w.restarts.length, halfAnHourApart(w.restarts)], [1, 3, true], name)
+    assert.deepEqual(told.map((one) => [one.outcome, one.notRestarted === true]), [['not_taken', true]], `${name}: told`)
+  }
+})
+
+test('round 21: the same, and nobody can say whose that next refusal is: no more restarts, for it may be of the login signed in, but its owner is told once that Claude still refuses, and a third login frees it', async () => {
+  for (const [who, named] of [['D', null], ['A2', 'A']] as const) for (const then of ['none', 'another'] as const) for (const after of [6, 50]) {
+    const name = `${who} signed in, ${named ?? 'nobody'} named, then ${then}, answered ${after} minutes later`
+    const line = (ms: number) => (then === 'none' ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, RESETS_AT + 26 * HOUR))
+    const w = await stoppedOnThePicker(false, (ms) => `${requestLine(ms + SEC, named)}\n${line(ms + 2 * SEC)}`, { restart: 'fails' })
+    const told = noticesOf(w)
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, after * MIN)
+    const tries = w.restarts.length
+    for (let i = 0; i < 4; i++) {
+      if (i === 0) await answersOnce(w, named)
+      refusedWith(w, named, line)
+      w.show(PICKER)
+      await looks(w, 35 * MIN)
+    }
+    assert.deepEqual([w.entered(), w.restarts.length], [1, tries], name)
+    assert.deepEqual(told.map((one) => [one.outcome, one.notRestarted === true]), [['still_limited', false]], `${name}: told`)
+    w.signIn('E')
+    await looks(w, 90 * MIN)
+    assert.ok(w.entered() + w.restarts.length > 1 + tries, `${name}: E frees it`)
+  }
+})
+
+test('round 21: the first restart after that Enter does not go out, somebody starts the agent by hand on the login signed in, and that one is refused after an answer, at the same reset: a limit of its own, so nothing goes out', async () => {
+  for (const named of ['D', null] as const) {
+    const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails' })
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 6 * MIN)
+    const tries = w.restarts.length
+    connectorStarts(w)
+    await answersOnce(w, named)
+    refusedWith(w, named, (ms) => limitLine(ms, RESETS_AT))
+    w.show(PICKER)
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, tries], `${named ?? 'nobody'} named`)
+  }
+})
+
+test('round 21: three restarts did not go out and its owner was told: however often one message is answered and the next refused after that, at the same reset, they are not told again. A session that somebody started since is told of once more', async () => {
+  for (const press of [true, false]) for (const dated of [true, false]) for (const calm of [0, 4]) {
+    const name = `${press ? 'pressed' : 'no key'}, ${dated ? 'dated' : 'no reset at first'}, ${calm} refusals before the first answer`
+    const screen = press ? PICKER : pointerOn('3. Upgrade')
+    const line = (ms: number) => limitLine(ms, RESETS_AT)
+    const w = await stoppedOnThePicker(dated, (ms) => `${requestLine(ms + SEC, 'A')}\n${line(ms + 2 * SEC)}`, { restart: 'fails', screen })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() + w.restarts.length > 0, `${name}: the first`)
+    for (let i = 0; i < 9; i++) {
+      await looks(w, 35 * MIN)
+      if (i >= calm) await answersOnce(w, 'A')
+      refusedWith(w, 'A', line)
+      w.show(screen)
+    }
+    await looks(w, 10 * MIN)
+    assert.equal(told.length, 1, `${name}: ${JSON.stringify(told.map((one) => [one.outcome, one.notRestarted === true]))}`)
+  }
+  for (const press of [true, false]) {
+    const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails', screen: press ? PICKER : pointerOn('3. Upgrade') })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+    await looks(w, 20 * MIN)
+    assert.equal(told.length, 1, 'told')
+    refusedWith(w, 'A', (ms) => limitLine(ms, RESETS_AT))
+    await looks(w, 10 * MIN)
+    assert.equal(told.length, 1, 'refused once more')
+    // Its owner starts it by hand, still on the limited login, and it is refused there too.
+    const { refused } = startedByHand(w)
+    for (let i = 0; i < 3; i++) {
+      refused('A', (ms) => limitLine(ms, RESETS_AT))
+      w.show(press ? PICKER : pointerOn('3. Upgrade'))
+      await looks(w, 15 * MIN)
+      assert.deepEqual([told.length, w.restarts.length], [2, 3], `the new session, ${press ? 'pressed' : 'no key'}, refusal ${i}`)
+    }
+  }
+})
+
+test('round 21: the restarts after that Enter did not go out, the agent works on the limited login again, and a later refusal of it is a limit of its own: after the reset, or a day later, nothing goes out for that Enter any more', async () => {
+  const soon = Math.ceil((LIMIT_AT + 100 * MIN) / SEC) * SEC
+  for (const [name, works, reset] of [['after the reset', RESETS_AT - LIMIT_AT + 2 * HOUR, RESETS_AT], ['after a reset an hour later', 2 * HOUR, soon], ['a day and more later', 30 * HOUR, RESETS_AT]] as const) {
+    const w = await stoppedOnThePicker(reset !== soon, refusedNow('A', reset), { restart: 'fails' })
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, 6 * MIN)
+    assert.equal(w.restarts.length, 1)
+    await worksOn(w, 'A', works)
+    refusedWith(w, 'A', (ms) => limitLine(ms, w.now() > reset ? reset + 5 * 24 * HOUR : reset))
+    w.show(pointerOn('3. Upgrade'))
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 1], name)
+  }
+})
+
+test('round 21: two logins are refused in turn, each with three restarts that did not go out, and its owner is told once for each: not again when the first one answers once and is refused again at the same reset, also where the agent worked on the second one before that was refused', async () => {
+  for (const works of [0, 15]) {
+    const w = night({ platform: 'linux', logins: [], file: accountFile('A', LIMIT_AT - 3 * HOUR), screen: pointerOn('3. Upgrade'), restart: 'fails' })
+    const told = noticesOf(w)
+    const turn = async (who: Name, first: boolean) => {
+      if (!first) {
+        w.signIn(who)
+        await looks(w, 4 * MIN)
+        if (works > 0) await answersFor(w, who, works * MIN)
+        refusedNext(w, who)
+      }
+      await looks(w, 5 * MIN)
+      w.signIn('C')
+      await looks(w, 89 * MIN)
+      refusedNext(w, who)
+      await looks(w, 10 * MIN)
+    }
+    await turn('A', true)
+    await turn('B', false)
+    assert.deepEqual([w.restarts.length, told.length], [6, 2], `${works}: three each, told once each`)
+    await answersOnce(w, 'A')
+    refusedNext(w, 'A')
+    await looks(w, HOUR)
+    assert.deepEqual([w.restarts.length, told.length], [6, 2], `${works}: and nothing more for the first one`)
+  }
+})
+
+test('round 21: a limit after that Enter has a try of its own that did not go out, and then nobody can say whose the next refusal is: its owner hears nothing of the Enter that was for the limit before', async () => {
+  const [first, second] = [Math.ceil((LIMIT_AT + 80 * MIN) / SEC) * SEC, Math.ceil((LIMIT_AT + 30 * HOUR) / SEC) * SEC]
+  const w = await stoppedOnThePicker(false, refusedNow('A', first), { restart: 'fails' })
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 2, 'two tries')
+  w.signIn('A')
+  await w.look(first + 5 * MIN)
+  await worksOn(w, 'A', 20 * MIN)
+  const told = noticesOf(w)
+  refusedWith(w, 'A', (ms) => limitLine(ms, second))
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 5 * MIN)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 3, 'one for the new limit')
+  await looks(w, 5 * MIN)
+  await answersOnce(w, null)
+  refusedWith(w, null, (ms) => undatedLine(ms, 'Weekly limit reached'))
+  await looks(w, HOUR)
+  assert.deepEqual([w.entered(), told.map((one) => one.pressedAt)], [1, told.map(() => null)])
+})
+
+test('round 21: the Enter did not close the screen and its owner was asked for the tap, then three restarts do not go out: however often one message is answered and the next refused after that, they are not asked again', async () => {
+  const w: ReturnType<typeof night> = await stoppedOnThePicker(true, () => (w.show(PICKER), ''), { restart: 'fails' })
+  const told = noticesOf(w)
+  const { restart } = w.ctx
+  delete (w.ctx as any).restart
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 5 * MIN)
+  assert.deepEqual(told.map((one) => one.outcome), ['not_taken'])
+  w.ctx.restart = restart
+  for (let i = 0; i < 9; i++) {
+    if (i > 5) await answersOnce(w, 'A')
+    refusedWith(w, 'A', (ms) => limitLine(ms, RESETS_AT))
+    w.show(PICKER)
+    await looks(w, 35 * MIN)
+  }
+  assert.equal(w.restarts.length, 3)
+  assert.deepEqual(told.map((one) => [one.outcome, one.notRestarted === true]), [['not_taken', false]])
+})
+
+test('round 21: somebody starts the agent by hand after that Enter, it is refused, and the login file is cut off at the look that first sees it: that a session was started stays known, also where the connector starts once more after that look', async () => {
+  for (const [who, named] of [['D', null], ['A2', 'A2'], ['A2', null]] as const) for (const again of [false, true]) for (const from of ['this Helper', 'one that kept no more than the refusal'] as const) {
+    const name = `${who} signed in, ${named ?? 'nobody'} named, ${again ? 'one more start' : 'no more starts'}, seen first by ${from}`
+    const w = await stoppedOnThePicker(false, () => '', { restart: true })
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    await looks(w, 30 * MIN)
+    connectorStarts(w)
+    await w.ctx.sleep(20 * SEC)
+    refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+    w.show(pointerOn('3. Upgrade'))
+    const whole = w.fs.readFile(w.accountPath)!
+    w.fs.writeFile(w.accountPath, whole.slice(0, 40))
+    await looks(w, 3 * MIN)
+    w.fs.writeFile(w.accountPath, whole)
+    if (from !== 'this Helper') {
+      const file = JSON.parse(w.fs.readFile(w.watchPath)!)
+      const { limitAt, claudePid } = file.agents['912'].refusedClaude
+      file.agents['912'].refusedClaude = { limitAt, claudePid }
+      w.fs.writeFile(w.watchPath, JSON.stringify(file))
+    }
+    if (again) connectorStarts(w)
+    for (let i = 0; i < 2; i++) {
+      await looks(w, 40 * MIN)
+      connectorStarts(w)
+      refusedWith(w, named, (ms) => undatedLine(ms, 'Weekly limit reached'))
+      w.show(pointerOn('3. Upgrade'))
+    }
+    await looks(w, 40 * MIN)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, 0], name)
+  }
+})
+
+test('round 21: a session was started by hand after one Enter, and hours later it stops at a limit of its own: what was known of that start says nothing of the next Enter, and the restart after that one is made', async () => {
+  let enters = 0
+  const w = await stoppedOnThePicker(false, (ms) => (++enters === 1 ? '' : refusedNow(null, null)(ms)), { restart: true })
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 30 * MIN)
+  connectorStarts(w)
+  await worksOn(w, 'D', 8 * HOUR)
+  refusedWith(w, null, (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(PICKER)
+  await looks(w, 5 * MIN)
+  assert.equal(w.record().refusedClaude?.started, true, 'that start is known')
+  w.signIn('E')
+  await looksUntil(w, () => w.entered() === 2, 'the second Enter')
+  await looks(w, 40 * MIN)
+  assert.deepEqual([w.entered(), w.restarts.length], [2, 1])
+})
+
+test('round 21: Claude gives no reset and refuses on and on, with nothing answered in between: three tries in all, also where the guess of five hours runs out, and its owner is told once', async () => {
+  for (const press of [true, false]) for (const every of [40, 170]) {
+    const name = `${press ? 'pressed' : 'no key'}, refused every ${every} min`
+    const words = 'API Error: Request rejected (429)'
+    const screen = press ? PICKER : pointerOn('3. Upgrade')
+    const w = await stoppedOnAGuess(words, { screen, restart: 'fails', onEnter: refusedNow('A', null, { words }) })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() + w.restarts.length > 0, `${name}: the first`)
+    const enters: number[] = []
+    for (const end = w.now() + 16 * HOUR; w.now() < end; ) {
+      await looks(w, every * MIN)
+      enters.push(w.entered())
+      refusedWith(w, 'A', (ms) => undatedLine(ms, words))
+      w.show(screen)
+    }
+    assert.deepEqual([w.restarts.length, told.length], [3, 1], name)
+    // An Enter may go out when a guess has run out, for the usage may be back: no more than that.
+    assert.ok(w.entered() <= (press ? 4 : 0), `${name}: ${w.entered()} Enters`)
+  }
+})
+
+test('round 21: the same, and one message is answered in between: then the next refusal is a limit of its own, with three tries', async () => {
+  const words = 'API Error: Request rejected (429)'
+  const w = await stoppedOnAGuess(words, { screen: pointerOn('3. Upgrade'), restart: 'fails' })
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+  w.signIn('A')
+  await looks(w, 30 * MIN)
+  await answersOnce(w, null)
+  refusedWith(w, null, (ms) => undatedLine(ms, words))
+  await looks(w, 5 * MIN)
+  assert.equal(Date.parse(w.record().limitRestart.refusedUntil) < w.now() + 4 * HOUR, true, 'the guess of those tries was not moved on')
+})
+
+test('round 21: the first restart after that Enter does not go out, one message is answered, and nobody can say whose the later refusals are: its owner is told once that Claude still refuses, whatever reset it gives each time', async () => {
+  for (const [who, named] of [['D', null], ['A2', 'A']] as const) for (const kind of ['an hour later each time', 'none and one in turn'] as const) {
+    let n = 0
+    const line = (ms: number) => (++n % 2 && kind !== 'an hour later each time' ? undatedLine(ms, 'Weekly limit reached') : limitLine(ms, RESETS_AT + (26 + n) * HOUR))
+    const w = await stoppedOnThePicker(false, (ms) => `${requestLine(ms + SEC, named)}\n${line(ms + 2 * SEC)}`, { restart: 'fails' })
+    const told = noticesOf(w)
+    w.signIn(who)
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 6 * MIN)
+    for (let i = 0; i < 8; i++) {
+      await answersOnce(w, named)
+      refusedWith(w, named, line)
+      w.show(PICKER)
+      await looks(w, 20 * MIN)
+    }
+    // It speaks of the stop that Enter was pressed for.
+    assert.deepEqual([w.entered(), told.map((one) => [one.outcome, one.limitAt])], [1, [['still_limited', iso(LIMIT_AT)]]], `${who} signed in, ${named ?? 'nobody'} named, ${kind}`)
+  }
+})
+
+test('round 21: the first restart after that Enter does not go out, one message is answered, and the next one is refused six or twelve hours later, before the reset: its owner is told once', async () => {
+  for (const dated of [true, false]) for (const named of ['A', null] as const) for (const idle of [6, 12]) {
+    const line = (ms: number) => (dated ? limitLine(ms, RESETS_AT) : undatedLine(ms, 'Weekly limit reached'))
+    const w = await stoppedOnThePicker(dated, (ms) => `${requestLine(ms + SEC, named)}\n${line(ms + 2 * SEC)}`, { restart: 'fails' })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    await looks(w, 6 * MIN)
+    await answersOnce(w, named)
+    w.show(IDLE)
+    await looks(w, idle * HOUR)
+    refusedWith(w, named, line)
+    w.show(PICKER)
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.entered(), told.length], [1, 1], `${dated ? 'dated' : 'no reset'}, ${named ?? 'nobody'} named, ${idle} hours`)
+  }
+})
+
+/** The agent goes on answering on this login for so long, in the session it is in. */
+async function answersFor(w: ReturnType<typeof night>, name: Name | null, forMs: number) {
+  w.append(`${requestLine(w.now() + SEC, name)}\n${turnLine(w.now() + 2 * SEC)}`)
+  w.show(IDLE)
+  for (const end = w.now() + forMs; w.now() < end; ) {
+    await looks(w, Math.min(4 * MIN, end - w.now()))
+    w.append(turnLine(w.now()))
+    writtenJustNow(w)
+  }
+}
+test('round 21: three restarts did not go out and its owner was told, and a message that waited is refused right after. The agent then goes on answering in that very session for a quarter of an hour or more, and stops again at the same reset: that is news, so its owner is told once more, and not again after that', async () => {
+  for (const press of [true, false]) for (const minutes of [15, 60, 30 * 60]) {
+    const name = `${press ? 'pressed' : 'no key'}, ${minutes} min`
+    const screen = press ? PICKER : pointerOn('3. Upgrade')
+    const line = (ms: number) => limitLine(ms, RESETS_AT)
+    const w = await stoppedOnThePicker(true, (ms) => `${requestLine(ms + SEC, 'A')}\n${line(ms + 2 * SEC)}`, { restart: 'fails', screen })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 3, `${name}: the tries`)
+    await looks(w, 5 * MIN)
+    refusedWith(w, 'A', line)
+    w.show(screen)
+    await looks(w, 5 * MIN)
+    const before = told.length
+    await answersFor(w, 'A', minutes * MIN)
+    refusedWith(w, 'A', line)
+    w.show(screen)
+    for (let i = 0; i < 4; i++) {
+      await looks(w, 40 * MIN)
+      await answersOnce(w, 'A')
+      refusedWith(w, 'A', line)
+      w.show(screen)
+    }
+    await looks(w, 10 * MIN)
+    assert.deepEqual([before, told.length, w.restarts.length], [1, 2, 3], name)
+  }
+})
+
+test('round 21: three restarts did not go out and its owner was told. After that each message has one short answer and the next one is refused, a few minutes or hours apart, or with a long picture in between: the agent never worked again, so they are not told again. Where no key can be pressed they were asked for the tap before the tries were over, and read once after the first answer that no restart worked', async () => {
+  for (const press of [true, false]) for (const [every, works, long] of [[61, 0, false], [120, 0, false], [61, 6, false], [30, 0, true]] as const) {
+    const name = `${press ? 'pressed' : 'no key'}, a message every ${every} min, ${works} min of answers${long ? ', long ones' : ''}`
+    const screen = press ? PICKER : pointerOn('3. Upgrade')
+    const line = (ms: number) => limitLine(ms, RESETS_AT)
+    const w = await stoppedOnThePicker(true, (ms) => `${requestLine(ms + SEC, 'A')}\n${line(ms + 2 * SEC)}`, { restart: 'fails', screen })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 3, `${name}: the tries`)
+    await looks(w, 5 * MIN)
+    for (let i = 0; i < 6; i++) {
+      if (long) w.append(JSON.stringify({ type: 'user', timestamp: iso(w.now()), sessionId: SID, message: { role: 'user', content: 'x'.repeat(300 * 1024) } }))
+      if (works > 0) await answersFor(w, 'A', works * MIN)
+      else await answersOnce(w, 'A')
+      refusedWith(w, 'A', line)
+      w.show(screen)
+      await looks(w, (every - works) * MIN)
+    }
+    assert.deepEqual([told.length, w.restarts.length], [press ? 1 : 2, 3], name)
+  }
+})
+
+test('round 21: the same, and the transcript cannot be read as a whole at the look that sees the next refusal: nobody can say whether the agent worked again, so its owner is told once more', async () => {
+  const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails' })
+  const told = noticesOf(w)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+  await looks(w, 5 * MIN)
+  for (const [readable, times] of [[true, 1], [false, 2], [true, 2]] as const) {
+    await answersOnce(w, 'A')
+    refusedWith(w, 'A', (ms) => limitLine(ms, RESETS_AT))
+    w.show(PICKER)
+    if (!readable) (w.fs as any).readLinesFrom = () => null
+    await looks(w, 20 * MIN)
+    delete (w.fs as any).readLinesFrom
+    assert.equal(told.length, times, readable ? 'read' : 'not read')
+  }
+})
+
+test('round 21: three restarts did not go out and its owner was told, and Claude Code writes no line for a request. Somebody starts a session after that, which is refused at the same reset: its owner is told once more', async () => {
+  const w = await stoppedOnThePicker(true, (ms) => limitLine(ms, RESETS_AT), { restart: 'fails', request: null })
+  const told = noticesOf(w)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+  await looks(w, 5 * MIN)
+  assert.equal(told.length, 1, 'told')
+  const path = w.transcriptPath.replace(SID, SID2)
+  w.fs.writeFile([...w.fs.files.keys()].find((file) => file.endsWith('session-id'))!, `${SID2}\n`)
+  for (let i = 0; i < 3; i++) {
+    w.fs.writeFile(path, `${w.fs.readFile(path) ?? ''}${limitLine(w.now() + 2 * SEC, RESETS_AT).replace(SID, SID2)}\n`)
+    w.fs.touch(path, w.now())
+    await looks(w, 20 * MIN)
+    assert.deepEqual([told.length, w.restarts.length], [2, 3], `refusal ${i}`)
+  }
+})
+
+test('round 21: a guess is moved on only by a refusal that may be of the same limit: which later refusals have three tries of their own, and which have none', async () => {
+  const [short, week] = ['API Error: Request rejected (429)', 'Weekly limit reached']
+  const guess = (words: string) => (ms: number) => undatedLine(ms, words)
+  const until = (resetsAtMs: number) => (ms: number) => limitLine(ms, resetsAtMs)
+  const at = (hours: number) => Math.ceil((LIMIT_AT + hours * HOUR) / SEC) * SEC
+  type Step = [atHours: number, who: Name, line: (ms: number) => string]
+  for (const [name, first, steps, own] of [
+    ['refused once more before the guess ran out, and once more before that one did', short, [[4, 'A', guess(short)], [8, 'A', guess(short)]], 0],
+    ['nothing refused until the guess ran out', short, [[6, 'A', guess(short)]], 3],
+    ['another login refused in between, and the first one again after its guess ran out', short, [[3, 'B', guess(short)], [6, 'A', guess(short)]], 6],
+    ['two logins refused in turn, each once more before its guess ran out, and the first one once more before that one did', short, [[3, 'B', guess(short)], [4, 'A', guess(short)], [7, 'B', guess(short)], [8, 'A', guess(short)], [11, 'B', guess(short)]], 3],
+    ['a guess of a week, a short one, and a refusal after that one ran out', week, [[2, 'A', guess(short)], [9, 'A', guess(short)]], 0],
+    ['a short guess, one of a week, a short one again, and a refusal after both short ones ran out', short, [[2, 'A', guess(week)], [4, 'A', guess(short)], [10, 'A', guess(short)]], 0],
+    ['Claude gave a reset at last, for longer than the guess', short, [[4, 'A', guess(short)], [6, 'A', until(at(30))], [12, 'A', until(at(30))], [20, 'A', guess(short)]], 0],
+    ['the same, then a guess for longer, and a refusal after the reset that Claude gave', short, [[4, 'A', guess(short)], [6, 'A', until(at(30))], [12, 'A', guess(week)], [32, 'A', guess(short)]], 3],
+    ['a limit with a reset, a guess for longer, and a refusal after that reset', at(3), [[2, 'A', guess(week)], [4, 'A', guess(short)]], 3],
+  ] as [string, string | number, Step[], number][]) {
+    const o = { screen: pointerOn('3. Upgrade'), restart: 'fails' } as const
+    const w = await stoppedOnAGuess(typeof first === 'string' ? first : short, o)
+    if (typeof first === 'number') {
+      w.fs.writeFile(w.transcriptPath, w.fs.readFile(w.transcriptPath)!.replace(undatedLine(LIMIT_AT, short), limitLine(LIMIT_AT, first)))
+      w.fs.rm(w.watchPath)
+      await looks(w, 4 * MIN)
+    }
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 3, `${name}: the tries`)
+    assert.equal(w.record().limitRestart.resetsAt ?? null, typeof first === 'number' ? iso(first) : null, name)
+    for (const [hours, who, line] of steps) {
+      await w.look(at(hours) - 10 * MIN)
+      w.signIn(who)
+      await looks(w, 5 * MIN)
+      refusedWith(w, who, line)
+      await looks(w, 5 * MIN)
+      w.signIn('D')
+      await looks(w, 100 * MIN)
+    }
+    assert.equal(w.restarts.length - 3, own, name)
+  }
+})
+
+test('round 21: three tries were made with no Enter, the agent was answered, and the next limit has its Enter: those tries were not made for that one, so it has three of its own, also where Claude names nobody', async () => {
+  const w = await stoppedOnThePicker(false, refusedNow(null, null), { restart: 'fails', screen: pointerOn('3. Upgrade') })
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+  w.signIn('A')
+  await looks(w, 10 * MIN)
+  await answersOnce(w, null)
+  refusedWith(w, null, (ms) => undatedLine(ms, 'Weekly limit reached'))
+  w.show(PICKER)
+  await looks(w, 10 * MIN)
+  w.signIn('D')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 3 * HOUR)
+  assert.deepEqual([w.entered(), w.restarts.length], [1, 6])
+})
+
+test('round 21: three restarts did not go out and its owner was told. Refused once more two hours later with nothing answered, and ten minutes after that one message is answered and the next refused: the agent did not work again, so they are not told again', async () => {
+  for (const press of [true, false]) {
+    const screen = press ? PICKER : pointerOn('3. Upgrade')
+    const line = (ms: number) => limitLine(ms, RESETS_AT)
+    const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails', screen })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+    await looks(w, 2 * HOUR)
+    refusedWith(w, 'A', line)
+    w.show(screen)
+    await looks(w, 10 * MIN)
+    await answersOnce(w, 'A')
+    refusedWith(w, 'A', line)
+    w.show(screen)
+    await looks(w, 30 * MIN)
+    assert.equal(told.length, 1, `${press ? 'pressed' : 'no key'}: ${JSON.stringify(told.map((one) => one.limitAt))}`)
+  }
+})
+
+test('round 21: the same, and the Helper is off while two messages are answered and refused, half an hour apart: one short answer each is no work. A quarter of an hour of answers is, also where a short one and a refusal came after it, and what Claude Code or a helper of the agent wrote meanwhile is none', async () => {
+  const other = (over: object) => (ms: number) => JSON.stringify({ ...JSON.parse(turnLine(ms)), ...over })
+  for (const [name, minutes, line, times] of [
+    ['one answer each', 0, null, 1],
+    ['a quarter of an hour of answers, then one more', 15, turnLine, 2],
+    ['an error of Claude Code a quarter of an hour later', 15, other({ isApiErrorMessage: true, error: 'server_error' }), 1],
+    ['an answer of a helper of the agent then', 15, other({ isSidechain: true }), 1],
+    ['a line that Claude Code wrote itself then', 15, other({ message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] } }), 1],
+  ] as [string, number, ((ms: number) => string) | null, number][]) {
+    const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails' })
+    const told = noticesOf(w)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 3, `${name}: the tries`)
+    await looks(w, 5 * MIN)
+    for (const after of [minutes, 0]) {
+      await answersOnce(w, 'A')
+      if (after > 0) {
+        await w.ctx.sleep(after * MIN)
+        w.append(line!(w.now()))
+      }
+      refusedWith(w, 'A', (ms) => limitLine(ms, RESETS_AT))
+      if (after > 0 || minutes === 0) await w.ctx.sleep(30 * MIN)
+    }
+    writtenJustNow(w)
+    w.show(PICKER)
+    await looks(w, 20 * MIN)
+    assert.deepEqual([told.length, w.restarts.length], [times, 3], name)
+  }
+})
+
+test('round 21: an earlier Helper told its owner that no restart went out and kept no mark of it: this one looks at that very refusal first, so the next one after a short answer is not told again', async () => {
+  const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails' })
+  const told = noticesOf(w)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 3, 'the tries')
+  const file = JSON.parse(w.fs.readFile(w.watchPath)!)
+  delete file.agents['912'].limitRestart.told
+  w.fs.writeFile(w.watchPath, JSON.stringify(file))
+  await looks(w, 5 * MIN)
+  for (let i = 0; i < 2; i++) {
+    await answersOnce(w, 'A')
+    refusedWith(w, 'A', (ms) => limitLine(ms, RESETS_AT))
+    w.show(PICKER)
+    await looks(w, 30 * MIN)
+  }
+  assert.equal(told.length, 1)
+})
+
+test('round 21: two logins of one session are refused in turn with no reset, each before its guess of five hours runs out, and no restart goes out: three tries for each, however long that goes on', async () => {
+  const words = 'API Error: Request rejected (429)'
+  const w = await stoppedOnAGuess(words, { restart: 'fails' })
+  for (let i = 0; i < 12; i++) {
+    w.signIn('D')
+    await looks(w, 110 * MIN)
+    const who = i % 2 === 0 ? 'B' : 'A'
+    w.signIn(who)
+    await looks(w, 5 * MIN)
+    refusedWith(w, who, (ms) => undatedLine(ms, words))
+    await looks(w, 5 * MIN)
+  }
+  assert.equal(w.restarts.length, 6)
+})
+
+test('round 21: the first restart did not go out, and somebody starts the agent by hand on the login signed in and writes nothing: that session is not restarted, and its owner is not asked again. One that only starts its connector again, or of which nobody knows the Claude process, is the old one still', async () => {
+  for (const press of [true, false]) for (const dated of [true, false]) for (const [name, before, after, boots, back, tries] of [
+    ['a new Claude process', 77, 78, true, false, 1],
+    ['only its connector starts again', 77, 77, true, false, 3],
+    ['a new Claude process whose connector is not there yet', 77, 78, false, false, 3],
+    ['nobody knows which one it was', null, 78, true, false, 3],
+    ['nobody knows which one it is', 77, null, true, false, 3],
+    ['a third login is signed in by then', 77, 78, true, true, 3],
+  ] as Array<[string, number | null, number | null, boolean, boolean, number]>) {
+    const screen = press ? PICKER : pointerOn('3. Upgrade')
+    const w = await stoppedOnThePicker(dated, refusedNow('A', dated ? RESETS_AT : null), { restart: 'fails', screen })
+    writtenJustNow(w)
+    const { readFile } = w.fs
+    const told = noticesOf(w)
+    if (before !== null) belongsTo(w, before)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 1, `${name}: the first try`)
+    await looks(w, 5 * MIN)
+    const asked = told.length
+    w.fs.readFile = readFile
+    if (after !== null) belongsTo(w, after)
+    if (boots) connectorStarts(w)
+    w.show(IDLE)
+    if (back) w.signIn('C')
+    const last = await looks(w, 3 * HOUR)
+    assert.equal(w.restarts.length, tries, `${press ? 'pressed' : 'no key'}, ${dated ? 'dated' : 'no reset'}, ${name}`)
+    if (tries === 1) assert.deepEqual([told.length, last.outcome, last.reason], [asked, 'none', 'restarted_since'], name)
+  }
+})
+
+test('round 21: the same, and the session that was started by hand is refused later on a login at its limit: from then on that refusal counts, and a free login frees the agent', async () => {
+  const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails', screen: pointerOn('3. Upgrade') })
+  const { readFile } = w.fs
+  belongsTo(w, 77)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+  await looks(w, 5 * MIN)
+  w.fs.readFile = readFile
+  belongsTo(w, 78)
+  connectorStarts(w)
+  w.show(IDLE)
+  await looks(w, HOUR)
+  // The login file is caught half written: nobody can say then, so nothing goes out either.
+  const whole = w.fs.readFile(w.accountPath)!
+  w.fs.writeFile(w.accountPath, whole.slice(0, 40))
+  const cut = await looks(w, 40 * MIN)
+  assert.deepEqual([cut.outcome === 'error', w.restarts.length], [false, 1], 'half written')
+  w.fs.writeFile(w.accountPath, whole)
+  refusedNext(w, 'D')
+  const refused = await looks(w, 10 * MIN)
+  assert.deepEqual([refused.outcome === 'none', w.restarts.length], [false, 1], 'D is at its limit')
+  w.signIn('C')
+  await looks(w, 20 * MIN)
+  assert.equal(w.restarts.length, 2, 'C is free')
+})
+
+/** The watch record's own name of a login that the daemon wrote down. */
+const daemonsNameOf = (name: Name) => `stop:${createHash('sha256').update(`limit-watch:${loginTokenOf(accountFile(name, 1))}`).digest('hex').slice(0, 32)}`
+/** A is refused, `second` signs in `afterMs` later, and the daemon writes `daemon` down for that stop. `dated`: the stop has a reset. */
+async function signedInRightAfter(o: { second?: Name; afterMs?: number; datedMs?: number; daemon?: Name; dated?: boolean; leftOver?: Name | null } & Parameters<typeof night>[0]) {
+  const { second = 'A2', afterMs = SEC, datedMs = afterMs, daemon = 'A2', dated = false, leftOver = null, ...rest } = o
+  const soon = afterMs <= MIN
+  const w = night({ platform: 'linux', logins: soon ? [[LIMIT_AT + afterMs, second]] : [], file: soon ? accountFile(second, LIMIT_AT + datedMs) : accountFile('A', LIMIT_AT - 3 * HOUR), restart: true, onEnter: refusedNow('A', RESETS_AT), ...rest })
+  const told = noticesOf(w)
+  await w.look(FIRST_READ_AT + SEC)
+  w.daemonSays(daemon)
+  if (!dated) w.fs.writeFile(w.transcriptPath, w.fs.readFile(w.transcriptPath)!.replace(limitLine(LIMIT_AT), undatedLine(LIMIT_AT, 'Weekly limit reached')))
+  const file = JSON.parse(w.fs.readFile(w.watchPath)!)
+  // What an earlier Enter and an earlier limit left there says nothing of this one.
+  file.agents['912'] = leftOver !== null ? { lastEnterUnsure: daemonsNameOf(leftOver), signedInCloseTo: { at: iso(LIMIT_AT - 24 * HOUR), login: daemonsNameOf(daemon) } } : {}
+  w.fs.writeFile(w.watchPath, JSON.stringify(file))
+  writtenJustNow(w)
+  if (datedMs > MIN) await w.look(LIMIT_AT + datedMs + MIN)
+  await looks(w, 10 * MIN)
+  return { w, told }
+}
+const stillLimitedOf = (told: any[]) => told.filter((one) => one.outcome === 'still_limited').length
+
+test('round 21: the other organization of the refused person signs in seconds after the limit, and the daemon writes that one down for it. Back on the first one the Enter is refused, and the request names that person: no restart on the used up login, its owner is told once, and the next free login frees the agent', async () => {
+  for (const dated of [false, true]) for (const afterMs of [1 * SEC, 30 * SEC]) for (const answer of [RESETS_AT, null]) for (const later of [false, true]) for (const next of ['D', 'A2'] as const) {
+    const name = `${dated ? 'dated' : 'no reset'}, ${afterMs / SEC} s, the Enter refused ${answer === null ? 'with no reset' : 'with one'}${later ? ' at a later look' : ''}, then ${next}`
+    const { w, told } = await signedInRightAfter({ afterMs, dated, onEnter: later ? () => '' : refusedNow('A', answer) })
+    w.signIn('A')
+    await looksUntil(w, () => w.entered() === 1, `${name}: the Enter`)
+    if (later) {
+      w.append(refusedNow('A', answer)(w.now()))
+      writtenJustNow(w)
+    }
+    await looks(w, HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length, stillLimitedOf(told)], [1, 0, 1], name)
+    w.signIn(next)
+    await looks(w, 20 * MIN)
+    assert.deepEqual([w.entered(), w.restarts.length, stillLimitedOf(told)], [1, 1, 1], `${name}: signed in`)
+  }
+})
+
+test('round 21: the daemon wrote down the login that was refused, or somebody else is signed in at the Enter, or the request does not name that person: the restart goes out as before', async () => {
+  for (const [name, o, now, named = 'A'] of [
+    ['the second one stays signed in, and the daemon wrote down the first one', { daemon: 'A' }, null],
+    ['the same, twenty seconds after the limit', { daemon: 'A', afterMs: 20 * SEC }, null],
+    ['a third login by the time of the Enter', {}, 'D'],
+    ['a third login, and the request names nobody', {}, 'D', null],
+    ['back on the first one, and the request names nobody', {}, 'A', null],
+    ['its profile was written down five minutes later', { datedMs: 5 * MIN }, 'A'],
+    ['it signs in ten minutes later', { afterMs: 10 * MIN, daemon: 'A' }, 'A2'],
+    ['the same, and an earlier Enter and an earlier limit were in doubt', { afterMs: 10 * MIN, daemon: 'A', leftOver: 'A2' }, 'A2'],
+    ['five minutes, and an earlier limit was in doubt', { datedMs: 5 * MIN, leftOver: 'A' }, 'A'],
+  ] as Array<[string, Parameters<typeof signedInRightAfter>[0], Name | null, (Name | null)?]>) for (const restart of [true, 'fails'] as const) {
+    const { w } = await signedInRightAfter({ ...o, restart, onEnter: refusedNow(named, RESETS_AT) })
+    if (now !== null) w.signIn(now)
+    if (w.entered() === 0) await looksUntil(w, () => w.entered() === 1, name)
+    else writtenJustNow(w)
+    await looks(w, 2 * HOUR)
+    assert.deepEqual([w.entered(), w.restarts.length], [1, restart === true ? 1 : 3], name)
+  }
+})
+
+test('round 21: that doubt ends with its limit, at the reset and where the Enter frees the agent', async () => {
+  for (const how of ['the reset', 'freed'] as const) {
+    const { w } = await signedInRightAfter(how === 'freed' ? { onEnter: undefined } : { restart: 'fails' })
+    w.signIn('A')
+    await looksUntil(w, () => w.entered() === 1, 'the Enter')
+    assert.equal(w.record().lastEnterUnsure, how === 'freed' ? undefined : false, how)
+    if (how === 'freed') continue
+    // Three tries on a free login fail, so that login change is written off until the reset.
+    w.signIn('D')
+    await looks(w, 3 * HOUR)
+    assert.deepEqual([w.restarts.length, typeof w.record().loginProofOff], [3, 'object'])
+    await looks(w, RESETS_AT + 10 * MIN - w.now())
+    assert.equal(w.record().lastEnterUnsure, undefined, how)
+  }
+})
+
+test('round 21: the login changed around the limit, and the account file is caught half written at any one read of a look, before the Enter or at it: the look goes on', async () => {
+  for (let nth = 1; nth <= 18; nth++) {
+    const w = night({ platform: 'linux', logins: [[LIMIT_AT + SEC, 'A2']], file: accountFile('A2', LIMIT_AT + SEC) })
+    const { readFile } = w.fs
+    let reads = 0
+    w.fs.readFile = ((path: string) => (path === w.accountPath && ++reads === nth ? readFile(path)!.slice(0, 40) : readFile(path))) as typeof readFile
+    for (let i = 0; i < 4; i++) assert.equal((await w.look(FIRST_READ_AT + (1 + i * 75) * SEC)).outcome, 'limited', `read ${nth}`)
+    assert.equal(w.entered(), 0)
+  }
+  for (let nth = 1; nth <= 40; nth++) {
+    const { w } = await signedInRightAfter({})
+    w.signIn('A')
+    const { readFile } = w.fs
+    let reads = 0
+    w.fs.readFile = ((path: string) => (path === w.accountPath && ++reads === nth ? readFile(path)!.slice(0, 40) : readFile(path))) as typeof readFile
+    for (let i = 0; i < 12; i++) assert.doesNotMatch((await w.look(w.now() + 75 * SEC)).outcome, /error|failed/, `read ${nth}`)
+    assert.equal(w.entered(), 1, `read ${nth}`)
+  }
+})
+
+test('round 21: the first try did not go out, and the agent was started by hand since: one look that cannot read what its daemon says changes nothing, while that Claude process lives. Once it has ended the old session gets its other tries, and so it does where that try did go out and nothing came of it', async () => {
+  for (const [name, tries] of [['minutes old', 1], ['half written', 1], ['it has ended', 3], ['it has ended, and its number is another program\'s by now', 3], ['another one by hand after it', 1]] as const) {
+    const w = await stoppedOnThePicker(false, refusedNow('A', null), { restart: 'fails' })
+    const { readFile } = w.fs
+    belongsTo(w, 77)
+    w.signIn('D')
+    await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+    await looks(w, 5 * MIN)
+    const starts = (pid: number) => {
+      w.fs.readFile = readFile
+      belongsTo(w, pid)
+      connectorStarts(w)
+      w.show(IDLE)
+    }
+    starts(78)
+    await looks(w, HOUR)
+    if (name === 'another one by hand after it') {
+      starts(79)
+      await looks(w, 10 * MIN)
+    }
+    w.fs.readFile = readFile
+    if (name === 'half written') w.fs.readFile = ((path: string) => (path.endsWith('agent-state.json') ? '{"schemaVersion":1,"ass' : readFile(path))) as typeof readFile
+    else belongsTo(w, name === 'another one by hand after it' ? 79 : 78, 10 * MIN)
+    // Only the last one lives by then.
+    w.ctx.pidAlive = (pid: number) => (name.includes('its number is') ? pid !== 4242 : pid !== 78 || name === 'minutes old' || name === 'half written')
+    await looks(w, 2 * HOUR)
+    assert.equal(w.restarts.length, tries, name)
+  }
+})
+
+test('round 21: a restart that did go out, and its new session never answers: it is tried again as before, for nobody started it by hand', async () => {
+  const w = await stoppedOnThePicker(false, refusedNow('A', null), { restart: 'fails', screen: pointerOn('3. Upgrade') })
+  let pid = 77
+  belongsTo(w, pid)
+  w.ctx.restart = async () => {
+    w.restarts.push(w.now())
+    belongsTo(w, ++pid)
+    connectorStarts(w)
+    return { ok: true, back: false, how: 'test', message: 'not back', restartedAtMs: w.now() }
+  }
+  w.signIn('D')
+  await looks(w, 4 * HOUR)
+  assert.equal(w.restarts.length, 3)
+})
+
+test('round 21: that doubt is settled by the refusal after the Enter and by nothing before it, and a look that cannot read the transcript in full says nothing', async () => {
+  const { w } = await signedInRightAfter({ onEnter: () => '' })
+  w.signIn('A')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  const { lastEnterLogin, lastEnterUnsure } = w.record()
+  assert.deepEqual([lastEnterLogin, lastEnterUnsure], [daemonsNameOf('A2'), daemonsNameOf('A')])
+  for (let i = 0; i < 4; i++) {
+    await w.look(w.now() + 75 * SEC)
+    assert.equal(observeLimit(rowOf(w), w.ctx).record.lastEnterUnsure, lastEnterUnsure, 'nothing was refused since')
+  }
+  w.append(refusedNow('A', RESETS_AT)(w.now()))
+  writtenJustNow(w)
+  // Its list of refusals is gone, and the transcript is too long for one read, which is all that this look gets of it.
+  const file = JSON.parse(w.fs.readFile(w.watchPath)!)
+  delete file.agents['912'].refusals
+  w.fs.writeFile(w.watchPath, JSON.stringify(file))
+  const { readLinesFrom, size } = w.fs as any
+  Object.assign(w.fs, { readLinesFrom: () => null, size: () => 9 * 1024 * 1024 })
+  for (let i = 0; i < 2; i++) {
+    const { record, refusals } = observeLimit(rowOf(w), w.ctx) as any
+    assert.deepEqual([refusals, record.lastEnterUnsure], [null, lastEnterUnsure], 'unread')
+    assert.doesNotMatch((await w.look(w.now() + 75 * SEC)).outcome, /error|failed/, 'unread')
+  }
+  Object.assign(w.fs, { readLinesFrom, size })
+  await looks(w, 5 * MIN)
+  assert.deepEqual([w.record().lastEnterLogin, w.record().lastEnterUnsure, w.restarts.length], [daemonsNameOf('A'), false, 0])
+})
+
+test('round 21: that doubt is none where the Helper read both logins itself: somebody else signed in seconds after the limit and was written down for it, and then the other organization of the refused person, which is free', async () => {
+  const w = night({ platform: 'linux', logins: [[LIMIT_AT + 10 * SEC, 'D']], file: accountFile('D', LIMIT_AT + 10 * SEC), restart: true, onEnter: refusedNow('A', RESETS_AT) })
+  // Its one Enter an hour is not due yet, so none goes out while D is signed in.
+  w.fs.writeFile(w.watchPath, JSON.stringify({ schemaVersion: 1, agents: { 912: { lastEnterAt: iso(LIMIT_AT - 20 * MIN) } } }))
+  await w.look(FIRST_READ_AT + SEC)
+  w.daemonSays('D')
+  await looks(w, 5 * MIN)
+  assert.deepEqual([w.entered(), w.record().limitAccount.token], [0, tokenOf('A')])
+  w.signIn('A2')
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  await looks(w, 20 * MIN)
+  assert.equal(w.restarts.length, 1)
+})
+
+test('round 21: that doubt is none where the Enter goes out on somebody else\'s login: the restart has to wait, its owner is on the login that the daemon wrote down for a while, and nothing goes out on that one', async () => {
+  const { w } = await signedInRightAfter({})
+  w.signIn('D')
+  leftOut(w, w.now())
+  await looksUntil(w, () => w.entered() === 1, 'the Enter')
+  assert.equal(w.restarts.length, 0)
+  w.signIn('A2')
+  await looks(w, 40 * MIN)
+  assert.equal(w.restarts.length, 0)
+  w.signIn('D')
+  await looks(w, 20 * MIN)
+  assert.equal(w.restarts.length, 1)
+})
+
+test('round 21: a limit of its own of the session that was started by hand, and a try for it failed: what was known of that session at the limit before says nothing now', async () => {
+  const w = await stoppedOnThePicker(true, refusedNow('A', RESETS_AT), { restart: 'fails', screen: pointerOn('3. Upgrade') })
+  const { readFile } = w.fs
+  belongsTo(w, 77)
+  w.signIn('D')
+  await looksUntil(w, () => w.restarts.length === 1, 'the first try')
+  await looks(w, 5 * MIN)
+  w.fs.readFile = readFile
+  belongsTo(w, 78)
+  connectorStarts(w)
+  w.show(IDLE)
+  await looks(w, HOUR)
+  assert.equal(w.record().restartedSince.claudePid, 78)
+  w.append([requestLine(w.now() + SEC, 'D'), limitLine(w.now() + 2 * SEC, RESETS_AT + 26 * HOUR)].join('\n'))
+  writtenJustNow(w)
+  w.show(pointerOn('3. Upgrade'))
+  await looks(w, 10 * MIN)
+  w.signIn('C')
+  await looksUntil(w, () => w.restarts.length === 2, 'the first try of that one')
+  // Its connector comes back in the same session, and its daemon says nothing of it for a while.
+  w.ctx.pidAlive = () => true
+  connectorStarts(w)
+  w.fs.readFile = readFile
+  await looks(w, 3 * HOUR)
+  assert.equal(w.restarts.length, 4)
 })

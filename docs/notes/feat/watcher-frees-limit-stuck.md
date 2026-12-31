@@ -698,6 +698,133 @@ rules take the place of the patches for each such moment.
   not restart the agent, and to tap Restart. The agent's daemon may be older than the Helper, so the message goes out under an
   outcome such a daemon knows, whose words ask for the same tap, with a mark that a newer one reads (`notRestarted`).
 
+### An old record, the count of the tries, and what the owner is told (round 21, 30 Dec 2026)
+
+- **A record from before 0.92.89 does not say which login its Enter was pressed for** (`limitedLogin`). It says only which login was in use
+  after that Enter. So the question "is that login signed in again?" had no answer, and no answer was taken for no: after the update an agent
+  that already stood still was restarted on the used up login, or with nobody signed in. Now such a record needs a yes, and only one thing
+  gives it: the request refused at that stop names a person, and another one is signed in. Two other proofs were tried and taken out again, for
+  each could name the wrong login. The daemon keeps no stop that came with no reset, so its record may be of a later refusal. The login in use
+  right after that Enter may be the one its owner had gone back to, for the Enter goes by a read up to a minute old. With no such name nothing
+  is restarted. Fix says that the Helper cannot tell which login hit the limit, and to tap Restart if another one is signed in.
+- **Three tries for one limit, also where a message was answered between that Enter and its refusal** (`workedSince`). The stop kept with the
+  tries is the one the Enter was pressed for, so that answer came after it and counted as work: each later refusal began a new count, with
+  a restart every quarter of an hour and no word to the owner. An answer now counts only when it came after the refusal the last try was made for.
+- **And where Claude gives no reset** (`withLaterGuess`). The end is a guess of five hours then. An agent that was refused on and on, with nothing
+  answered, got three more tries each time that guess ran out: nine in a night. A refusal before that end moves it on now. Where nothing was
+  refused until that end, or a message was answered, the next refusal is a limit of its own, as before.
+- **An answer after a try does not end the tries of that Enter** (`triedAfterEnter`, `isTryOfEnter`; each try keeps its Enter in `enterAt`).
+  The first restart did not go out, the old session answered one more message and refused the next: the Helper took that for a limit of the
+  login signed in, stopped trying and told nobody. Where the refusal is proven to be the old session's, the tries go on, three in all for that
+  Enter, while each refusal comes within five hours of the last try. Where nobody can say, or it comes later, nothing goes out, for the login
+  signed in may be the one at its limit. The owner is told once for that Enter that Claude still refuses (`stillRefused`, `lastEnterTold`),
+  whatever reset it gives each time.
+- **These tries are told once** (`told` in `limitRestart`, `toldOfTries`). After three tries that did not go out, each answered message made
+  the next refusal at the same reset a new stop, and its owner got the same message again, up to eleven times in a night. It is told once more
+  where another session is refused since, for somebody started one, or where the agent went on answering for ten minutes or more, with no refusal
+  in between (`longestAtWork`, read from the whole transcript): then it had worked again. The time between two refusals was tried for that first.
+  It took one short answer every hour for work, and half an hour of work for none. Where the transcript cannot be read, its owner is told.
+  Where no key can be pressed its owner is asked for the tap at the first try already. That no restart worked is news then, and comes once, with
+  the next refusal after an answer.
+- **A second start of the connector does not hide the first** (`seenAt` and `started` in `refusedClaude`). It keeps only its last start. Any
+  start up to the look that first saw a refusal counts as a session that somebody started, and that stays known until the next Enter, also
+  where that look could decide nothing. A connector that starts between the refusal and that look, with no new session, costs a restart in
+  the few cases where nobody can say whose the refusal is, and where the agent does not name its Claude process.
+- **A session that was started by hand after a try that did not go out is left alone** (`startedByHand`). Its owner starts the agent on the
+  login that try was for and writes nothing to it. The transcript still ends with the old refusal, so the other tries went out and
+  restarted a session that was well. Now another Claude process than at that try, whose connector booted since, with that same login still
+  signed in, counts like a restart: nothing is pressed or restarted until that session is refused itself. Its process is kept (`restartedSince`),
+  so a look right after the computer slept, when the daemon's file is still minutes old, does not forget it while that process and its connector live.
+- **The daemon may write down the login from after the stop** (`signedInCloseTo`, `lastEnterUnsure`). It reads the login every half minute. The other
+  organization of the same person signed in seconds after the limit, and was written down for it. Back on the first one the Enter was refused,
+  the request named that person, and three tries went to the used up login. Where the daemon named the very login that signed in within a
+  minute of the stop, an Enter on another one of that person is in doubt. If it is refused and the request names that person, the login it went out
+  on takes the place of the daemon's word (`withStopLogin`): no restart while it is signed in, its owner is told once that Claude still refuses, and any
+  other login frees the agent. A first version held the agent for good, also where the daemon was right and the free one was signed in.
+
+Left as it is:
+
+- A session started by hand where the agent does not name its Claude process, before any try was made, or on yet another login than that try was
+  for: it is restarted, when it is quiet.
+- The old session stands at its limit and a second Claude of that agent is open: that one has the connector, so the agent answers there, and
+  the old one gets no tries until it is closed.
+- Started by hand on the used up login, and only then the free one is signed in: the agent waits for its next message, whose refusal frees it.
+- One person with two organizations where the Helper was off at the stop, no key can be pressed, or the request names nobody: up to three tries
+  may go to the used up one. Where somebody else signed in right after the stop, the free one may be held. So it is where the used up one is
+  the one signed in, and its profile was written within a minute after the stop: its owner is told, and any other login or Restart helps.
+- Where nobody can say whose a refusal is, one restart finds it out, and it may land on a login that is used up too. Nothing on the computer
+  says so beforehand. It is refused there, and then the agent waits.
+- An old record whose refused request names nobody (an older Claude Code): the agent waits for the reset or for its owner's Restart.
+- Three tries were made on one login, with no reset given, and Claude goes on refusing. Its owner then signs in to yet another login: no more
+  tries, for it is the same limit, as it always was where Claude gives a reset. Before this round a try went out once the guess of five hours had
+  run out. Its owner was asked for the tap by then, and Restart helps at once.
+- One person with two organizations, an answer between the tries, and the same reset: the agent waits, and its owner is not told. A request
+  names the person only.
+- An answer ends a limit. Where no key can be pressed, Claude gives no reset, and one message is answered before each sign in to another free
+  login, each of those stops has three tries of its own.
+- A Helper that was off while a guess of five hours ran out makes up to three tries more for the same login.
+
+### A limit with no reset, and its Enter is refused (round 20, 30 Dec 2026)
+
+- **A refusal after the Enter is the old session's by the person it names, not only by its reset** (`oldSessionAfterEnter`). Two refusals
+  were known to be of one limit by their reset alone, and two that have none never fit. So with a limit that names no reset, a free login
+  signed in and a screen that can be pressed, the refusal after the one Enter was taken for a limit of the new login. The login change was
+  written off, and the agent stood still until the guess was over, up to seven days. Now there are three answers:
+  - the old session's, at the same reset, or where the request names another person than the one signed in now, with any reset or none:
+    a new session is what helps, so the restart follows at once, as on a screen that cannot be pressed;
+  - a limit of the login signed in now, where the request names that one, or where Claude gave two different resets and nothing names
+    another person: no restart;
+  - nobody can say, where one of the two has no reset and the request names nobody, or the person signed in now, who has another
+    organization: a new session tells, for it runs on that login for certain. One that starts and is refused too is the last. One that
+    does not start is tried up to three times, as everywhere.
+- **A session that somebody started since that Enter speaks for the login signed in** (`startedSince`): by its own name in the refused
+  request, by another Claude process that the agent belonged to when that refusal was first seen (`refusedClaude`; `lastEnterClaudePid`
+  keeps the one at the Enter), or by the agent's connector, which booted since. A process that came later was not the one refused: the
+  restart may have to wait, and the agent gets a new Claude meanwhile. Its owner started the agent by hand or with Restart, and that new session was refused too: where nobody
+  can say, that is a limit of the login signed in, and no restart follows. A connector that only came back inside the old session is told
+  apart by the same Claude process. Where the agent named none, it counts as a new session, and nothing is restarted.
+- **What a look knew of a refusal stays so** (`known` in `loginProofOff`). The connector keeps only its last start, so a second one, after
+  that refusal, made a new session's refusal look like the old one's, and the Helper restarted onto the login that had just refused. Where
+  the login file or the history cannot be read at that look, nothing is known, and the next look asks again.
+- **It is asked in the same way at a later look** (`observeLimit`), so a restart that had to wait (Claude Code leaves HOAI out, the login
+  file cut off, its owner back on the limited login for a while) is made later, with no other Enter. Where that Enter was answered first and
+  nobody can say whose the next refusal is, it is a limit of the login in use.
+- **Tries go on across that Enter** (`triesFor`). Tries made before it, for the refusal it was pressed on, count for the refusal that
+  answered it, also where neither has a reset. Else a restart that is not back yet would get another one within minutes.
+- **That refusal is not booked on the login signed in** (`oldSessionStill`), also where one of the two has no reset. Between two organizations
+  of one person the free one would be left out for days. Once it is known to be the old session's (`lastEnterRefusedAt`), an answer from
+  before it says nothing of the next one either: a restart that had to wait is made too where its owner moved on to the second
+  organization in the meantime.
+- **An answer before any other organization was signed in ends the limit, however sure the next refusal is** (`resetGiven`). Three tries for
+  a limit with no reset failed, the old session was answered on its login while the free one was signed in, and that login's very next
+  request was refused with a reset. The new reset was put on the old limit, whose tries were used up, so the new one got none. Where
+  another organization of that person had been signed in by then, that answer may have been the other one's, and it stays as it was.
+- **Nor may it be this login's where nobody saw which one was signed in** (`joined`). The Helper was off, or the login file could not be
+  read, while that person was answered on their other organization. That answer then ended the limit of the first, whose next refusal got
+  three more tries. The answer now counts as one from after a change of login, unless the login signed in now is known to have been
+  there when it was asked for. Where that organization is seen signed in later, the first login counts as left before that answer: an
+  answer of the other one does not end its limit, also where its login file is put back with its old date.
+- **The owner is told of the stop, once** (`stop` in `freeLimitFor`, `toldStopAt`). A message refused between the tries has a time of its
+  own, and each one was told as a new stop, with a wrong time. The Enter is named too where the last try failed at an earlier look.
+- **Agents that already stand still for this come back too** (`offAtEnter`). An older Helper wrote the login change off at the look of that
+  Enter. It is asked about again while a restart can be made and none was made since, and it has its three tries, if another login than at
+  that stop is known to be signed in (round 21). The older Helper told its
+  owner "still limited" then; if no try works, they are told so once more. The one exception is a refusal that the older Helper booked on
+  the login signed in, by the person's name: there the owner taps Restart.
+
+Left as it is:
+
+- That Enter was refused with a request that names nobody, an older Helper wrote the login change off, and its owner signed in to a third
+  login since: nobody can say that the second one was used up, so the restart goes out onto the third one. Where the request names the
+  second one, or this Helper pressed the Enter and its restart onto the second one worked, the agent waits (option A).
+- Nobody signed in, or a login without a name in the account file (an API key), while the last login known is still refused: the Helper
+  does nothing by itself until that limit is over. Fix says what it sees and offers a Restart (round 19). To restart by itself there would
+  start a session that is signed out, or on the refused login.
+- One person with two organizations, and a later refusal that nothing proves to be of the first: it counts as a limit of its own, with
+  three tries of its own, also where it was the same one. The same as on a screen that cannot be pressed.
+- The free login was signed in before the limit, the old session went on with the limited one, and is then refused: the name in the
+  request alone starts nothing, so the agent waits for the reset, with or without one. No different before.
+
 ### A reset only for the limit it is of (checker round 19, 29 Dec 2026)
 
 - **A login that answered since is over its limit** (`resetGiven`). A refusal with no reset takes the reset that Claude names with a later
@@ -730,9 +857,7 @@ rules take the place of the patches for each such moment.
 Left as it was, and no different before round 18:
 
 - A limit with no reset on a screen that can be pressed, and its owner signs in to a free login: one Enter, which the old session
-  refuses. Two refusals are known to be of one limit by their reset only (`sameResetAs`), so no restart follows, with another person's
-  login or the other organization of the same one, and the agent waits for the guess, or for its owner to tap Restart. On a screen
-  that cannot be pressed the restart is made.
+  refuses, and no restart. Since round 20 the restart is made.
 - The connector starts again inside the old session, and the agent's daemon cannot say at that very look which Claude it belongs to:
   the refusal is taken for a new session's then, and that stays.
 - A login is refused with no reset, three tries fail, another organization of that person is signed in, and the old session is refused
