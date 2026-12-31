@@ -2768,7 +2768,10 @@ test('round 17: what Fix says of a usage limit is plain: no name of a rule or of
   for (const reason of ['no_limit_line', 'no_footer', 'no_picker', 'empty']) assert.equal(says({ outcome: 'no_picker', reason }), 'Nothing pressed: the Helper does not see the choices of its usage limit screen. Tap Restart now if it is still stopped.')
   assert.equal(says({ outcome: 'none' }), 'Nothing pressed: the Helper sees no usage limit that stops it right now.')
   assert.equal(says({ outcome: 'waiting' }), 'Nothing pressed: the Helper already tried Enter on its usage limit screen less than an hour ago, and it does that at most once an hour.')
-  for (const why of ['history_unreadable', 'account_file_unreadable', 'the_same_login', 'login_moved', 'no_login_in_account_file', 'its_own_limit', 'maybe_its_own_limit']) for (const out of [{ outcome: 'limited', noLogin: why }, { outcome: 'restart_due', noLogin: why, pressedAtMs: at }]) assert.doesNotMatch(says(out), /did nothing|pressed nothing|[a-z]_[a-z]/, `${why}: ${says(out)}`)
+  for (const why of ['history_unreadable', 'account_file_unreadable', 'the_same_login', 'login_moved', 'no_login_in_account_file', 'its_own_limit', 'maybe_its_own_limit', 'stop_login_not_kept']) for (const out of [{ outcome: 'limited', noLogin: why }, { outcome: 'restart_due', noLogin: why, pressedAtMs: at }]) assert.doesNotMatch(says(out), /did nothing|pressed nothing|[a-z]_[a-z]/, `${why}: ${says(out)}`)
+  // Nobody can say which login was at its limit: the one signed in was read, and only its owner knows whether it is another one.
+  assert.equal(says({ outcome: 'limited', noLogin: 'stop_login_not_kept' }), 'Not fixed yet: The Helper cannot tell which Claude login hit the limit, so it did not restart it. If another one is signed in now, tap Restart.')
+  assert.equal(says({ outcome: 'limited', noLogin: 'stop_login_not_kept', ownLogin: true }), 'Not fixed yet: The Helper cannot tell which Claude login hit the limit, so it did not restart it. If another one is signed in for this agent now, tap Restart.')
   assert.equal(freeLimitResult({ outcome: 'cannot_press', reason: 'selection_elsewhere' }).detail, 'Could not press Enter here (another choice than Stop and wait for limit to reset is marked on its screen). Tap Restart now, or choose Stop and wait for limit to reset in its window.')
 })
 
