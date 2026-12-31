@@ -10,6 +10,10 @@ polling interval. You can still cancel a pending action or tool list.
 Browser helper from BGOS commit `a243c2ed0ee477e0be094b89bcbf6f011a5550c2`.
 SHA-256 `8a9d735f67e9edc81a7d509101eaec3ba90c3d40d604ff0c39b092ea5998c497`.
 
+The browser's updated privacy reader checks controls on the current page.
+Reader from BGOS commit `9ceaae5ccb8dd7b40c8ca68d16e7b9d4f88aa45f`.
+SHA-256 `fae42ea4c20cdf390c35230d3dec694f94600c06fe5fd70525638ae8d68a7179`.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.
