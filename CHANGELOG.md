@@ -4,6 +4,8 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## Unreleased
 
+## 0.92.91
+
 The browser now returns a ready answer without waiting through a two second
 polling interval. You can still cancel a pending action or tool list.
 
