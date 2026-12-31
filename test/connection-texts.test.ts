@@ -30,6 +30,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
+import ts from 'typescript'
 
 import { POSTED_BY_COMMAND_ANSWER, markCommandAnswer, markConnectionText } from '../lib/connection-texts.ts'
 import { POSTED_BY_CONNECTION, POSTED_BY_FIELD } from '../lib/session-status-contract.ts'
@@ -108,18 +109,57 @@ test('every answer to the owner own command carries the command answer mark', ()
       `${signature} is not marked as a command answer`,
     )
   }
-  // The owner's Stop confirmation ("Asked to stop.").
-  const at = server.indexOf('sendChatMessage: (chatId, text) =>')
-  assert.match(server.slice(at, at + 120), /bgosPost\('send-message', markCommandAnswer\(\{/)
+  // The owner's Stop confirmation ("Asked to stop."), and the note after the
+  // owner's pick in the model and effort picker.
+  for (const property of ['sendChatMessage: (chatId, text) =>', 'sendNote: (chatId, text) =>']) {
+    const at = server.indexOf(property)
+    assert.ok(at >= 0, `${property} moved`)
+    assert.match(server.slice(at, at + 120), /bgosPost\('send-message', markCommandAnswer\(\{/)
+  }
   // The login controller sends through sendLoginText only.
   assert.match(server, /\n  send: sendLoginText,\n/)
 })
 
+test('every chat text server.ts posts is a marked one or one of the six named here', () => {
+  // A new sender fails this until somebody decides: the agent's own words and
+  // proof that it works again stay unmarked, the plugin's words get a mark.
+  const sent: Record<string, string[]> = { markCommandAnswer: [], markConnectionText: [], none: [] }
+  const tree = ts.createSourceFile('server.ts', server, ts.ScriptTarget.Latest)
+  const visit = (node: ts.Node, sender: string): void => {
+    if (ts.isFunctionDeclaration(node) && node.name) sender = node.name.text
+    if (ts.isCaseClause(node) && ts.isStringLiteral(node.expression)) sender = `tool ${node.expression.text}`
+    if (ts.isPropertyAssignment(node) && ts.isArrowFunction(node.initializer)) sender = node.name.getText(tree)
+    if (ts.isCallExpression(node) && node.expression.getText(tree) === 'bgosPost') {
+      const [path, body] = node.arguments
+      if (path && ts.isStringLiteral(path) && path.text === 'send-message') {
+        const mark = body && ts.isCallExpression(body) ? body.expression.getText(tree) : 'none'
+        ;(sent[mark] ??= []).push(sender)
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, sender))
+  }
+  visit(tree, '')
+  assert.deepEqual(sent, {
+    markCommandAnswer: ['sendDaemonText', 'sendLoginText', 'sendNote', 'sendChatMessage'],
+    markConnectionText: ['sendConnectionNotice', 'postPlanVerifierLine'],
+    none: [
+      'sendCompactionDone', // proof: Claude wrote the summary
+      'tool reply', // the session's own reply
+      'reply', // a group session's own reply
+      'notifyPerson', 'notifyOwner', 'notify', // notices from a person's lane, not an answer to the owner
+    ],
+  })
+})
+
 test('the command answer mark goes nowhere else: never the unprompted notices, never the session reply', () => {
-  assert.equal((server.match(/markCommandAnswer\(/g) ?? []).length, 3)
+  assert.equal((server.match(/markCommandAnswer\(/g) ?? []).length, 4)
   for (const signature of ['async function sendConnectionNotice(', 'function postPlanVerifierLine(']) {
     assert.doesNotMatch(functionBody(signature), /markCommandAnswer/)
   }
+  // Proof that the agent works again: Claude wrote the summary.
+  assert.doesNotMatch(functionBody('async function sendCompactionDone('), /markCommandAnswer|markConnectionText|postedBy/)
+  assert.match(functionBody('async function confirmCompaction('), /outcome\.state === 'compacted'[\s\S]*await sendCompactionDone\(/)
+  assert.equal((server.match(/sendCompactionDone\(/g) ?? []).length, 2, 'only a confirmed compaction may use it')
   const replyAt = server.indexOf("const result = await bgosPost('send-message', body")
   assert.ok(replyAt >= 0, 'the reply tool send moved')
   assert.doesNotMatch(server.slice(replyAt - 2000, replyAt + 60), /markCommandAnswer|command_answer/)

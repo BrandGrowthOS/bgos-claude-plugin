@@ -28,12 +28,17 @@ export function markConnectionText<T extends Record<string, unknown>>(
 
 /**
  * The mark on this daemon's ANSWER to the owner's own command: /status and
- * /compact (sendDaemonText), /login (sendLoginText) and the owner's Stop
- * confirmation. The server still reads the answer as answering the owner's
- * row, so the stall sweep is unchanged. What it changes is the usage limit
- * hold: unmarked, the answer to a /login typed after a limit report read as
- * the agent answering, and the agent's row read Running while it was still on
- * its limit. Marked, the hold waits for the session's own reply.
+ * /compact (sendDaemonText), /login (sendLoginText), the owner's Stop
+ * confirmation and the note after the owner switches the model or effort. The
+ * server still reads the answer as answering the owner's row, so the stall
+ * sweep is unchanged. What it changes is the usage limit hold: unmarked, the
+ * answer to a /login typed after a limit report read as the agent answering,
+ * and the agent's row read Running while it was still on its limit. Marked,
+ * the hold waits for the session's own reply.
+ *
+ * Never on a text that proves the agent works again: "Compaction complete"
+ * (sendCompactionDone) follows a summary Claude wrote, so it stays unmarked
+ * and ends the hold, as a reply does.
  *
  * Not in lib/session-status-contract.ts on purpose: that file is copied byte
  * for byte between repositories and pinned by digest. The server keeps this

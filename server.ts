@@ -2723,10 +2723,12 @@ function fmtPct(pct: number | null): string {
 }
 
 /** Direct daemon text to a chat (no model involvement, no reply tool). An
- *  ANSWER to the owner's own command (/status, /compact): never marked as the
- *  connection, because it answers a row the owner wrote (sendConnectionNotice's
- *  note), but marked as a command answer, so the server's usage limit hold
- *  waits for the session's own reply (lib/connection-texts.ts). In a peer side
+ *  ANSWER to the owner's own command (/status, /compact), or the provider key
+ *  refusal: never marked as the connection, because it answers a row somebody
+ *  wrote (sendConnectionNotice's note), but marked as a command answer, so the
+ *  server's usage limit hold waits for the session's own reply
+ *  (lib/connection-texts.ts). A text that proves the agent works again never
+ *  goes out here (sendCompactionDone). In a peer side
  *  thread, reply to the original message so the backend can resolve the peer's
  *  wait. */
 async function sendDaemonText(chatId: string, text: string, replyToId?: number): Promise<void> {
@@ -2743,6 +2745,23 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number):
   if (replyToId !== undefined && peerDeliveryOf(result) !== 'forwarded') {
     log('provider: peer refusal forwarding was not confirmed')
   }
+}
+
+/** The one /compact text that carries NO mark. It goes out only after the
+ *  session's own transcript shows the finished compaction, and Claude had to
+ *  write that summary, which a used up limit refuses. So it proves the agent
+ *  works again: marked as a command answer, the server's usage limit hold
+ *  would keep a recovered agent reading as stuck. */
+async function sendCompactionDone(chatId: string, text: string): Promise<void> {
+  await bgosPost('send-message', {
+    chatId: Number(chatId),
+    assistantId: Number(ASSISTANT_ID),
+    text,
+    sender: 'assistant',
+    sentDate: new Date().toISOString(),
+    hasAttachment: false,
+    files: [],
+  })
 }
 
 /** A text this daemon posts UNPROMPTED, as itself (the deaf warning, the goal
@@ -3361,8 +3380,10 @@ const modelEffortPicker = new ModelEffortPickerHandler({
       modelEffortLiveReporter.noteReported(chatId, body)
       return answer
     }),
+  // "Switched to ...", after the owner's own pick: a command answer
+  // (sendDaemonText's note). The CLI switches by itself, no model answers.
   sendNote: (chatId, text) =>
-    bgosPost('send-message', {
+    bgosPost('send-message', markCommandAnswer({
       chatId: Number(chatId),
       assistantId: Number(ASSISTANT_ID),
       text,
@@ -3370,7 +3391,7 @@ const modelEffortPicker = new ModelEffortPickerHandler({
       sentDate: new Date().toISOString(),
       hasAttachment: false,
       files: [],
-    }),
+    })),
   log,
   now: Date.now,
 })
@@ -3484,7 +3505,7 @@ async function confirmCompaction(
       if (outcome.state === 'compacted') {
         // Refresh the gauge (the pill) and tell the user in-chat.
         reportContextPct()
-        await sendDaemonText(
+        await sendCompactionDone(
           chatId,
           outcome.afterPct != null
             ? `Compaction complete: context ${fmtPct(beforePct)} -> ` +

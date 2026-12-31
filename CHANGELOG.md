@@ -2,9 +2,11 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## Unreleased
+## 0.92.95
 
-The plugin's own answers to your commands (/status, /login, /compact, and the line confirming a Stop) are now marked as the plugin's, not the agent's. After an agent reports a usage limit, typing /login no longer makes it look like the agent is back: it keeps showing that it is on its limit until the agent itself replies. Your command still counts as answered. An older server stores these answers as before.
+After an agent reports a usage limit, typing /login no longer makes it look like the agent is back. It keeps showing that it is on its limit until the agent itself answers. The same goes for the other answers the plugin writes by itself: /status, /compact, the line that confirms a Stop, and the note after you switch the model or effort. Your command still counts as answered.
+
+When a /compact you asked for has finished, the agent does count as back, because Claude had to write that summary.
 
 ## 0.92.90
 

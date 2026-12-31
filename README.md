@@ -1529,10 +1529,12 @@ and its goal and plan notices now carry `postedBy: 'connection'` on
 `/send-message`, so the server no longer reads them as the agent answering (the
 warning used to reset the hourly stall sweep behind a frozen session). Its
 answers to the owner's own commands (/status, /login, /compact, "Asked to
-stop.") never carry that mark: they answer a row the owner wrote. They carry
+stop.", and "Switched to ..." after a pick in the model and effort picker)
+never carry that mark: they answer something the owner did. They carry
 `postedBy: 'command_answer'` instead, so a /login typed after a usage limit
 report no longer reads as the agent being back. The session's own replies
-carry neither.
+carry neither, and neither does "Compaction complete": Claude had to write that
+summary, so it shows the agent works again.
 
 **Release order.** The backend that reads these fields ships first. An older
 backend ignores both fields today, but only while its validation stays in its
