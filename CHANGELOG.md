@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.95
+
+After an agent reports a usage limit, typing /login no longer makes it look like the agent is back. It keeps showing that it is on its limit until the agent itself answers. The same goes for the other answers the plugin writes by itself: /status, /compact, the line that confirms a Stop, and the note after you switch the model or effort. Your command still counts as answered.
+
+When a /compact you asked for has finished, the agent does count as back, because Claude had to write that summary.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.

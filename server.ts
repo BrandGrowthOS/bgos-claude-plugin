@@ -739,7 +739,7 @@ import {
 import { errorBodyText } from './lib/error-body'
 import { OwnMessages, ownMessageRefusal, ownMessagesFilePath } from './lib/own-messages'
 import { mcpServerInfo } from './lib/mcp-server-info'
-import { markConnectionText } from './lib/connection-texts.ts'
+import { markCommandAnswer, markConnectionText } from './lib/connection-texts.ts'
 import { createVerdictSender } from './lib/verdict-sender.ts'
 import {
   buildSessionStatus,
@@ -2722,10 +2722,17 @@ function fmtPct(pct: number | null): string {
   return pct == null ? 'unknown' : `${Math.round(pct)}%`
 }
 
-/** A direct answer without model involvement. In a peer side thread, reply
- * to the original message so the backend can resolve the peer's wait. */
+/** Direct daemon text to a chat (no model involvement, no reply tool). An
+ *  ANSWER to the owner's own command (/status, /compact), or the provider key
+ *  refusal: never marked as the connection, because it answers a row somebody
+ *  wrote (sendConnectionNotice's note), but marked as a command answer, so the
+ *  server's usage limit hold waits for the session's own reply
+ *  (lib/connection-texts.ts). A text that proves the agent works again never
+ *  goes out here (sendCompactionDone). In a peer side
+ *  thread, reply to the original message so the backend can resolve the peer's
+ *  wait. */
 async function sendDaemonText(chatId: string, text: string, replyToId?: number): Promise<void> {
-  const result = await bgosPost('send-message', {
+  const result = await bgosPost('send-message', markCommandAnswer({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
     text,
@@ -2734,10 +2741,27 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number):
     hasAttachment: false,
     files: [],
     ...(replyToId === undefined ? {} : { replyToId }),
-  })
+  }))
   if (replyToId !== undefined && peerDeliveryOf(result) !== 'forwarded') {
     log('provider: peer refusal forwarding was not confirmed')
   }
+}
+
+/** The one /compact text that carries NO mark. It goes out only after the
+ *  session's own transcript shows the finished compaction, and Claude had to
+ *  write that summary, which a used up limit refuses. So it proves the agent
+ *  works again: marked as a command answer, the server's usage limit hold
+ *  would keep a recovered agent reading as stuck. */
+async function sendCompactionDone(chatId: string, text: string): Promise<void> {
+  await bgosPost('send-message', {
+    chatId: Number(chatId),
+    assistantId: Number(ASSISTANT_ID),
+    text,
+    sender: 'assistant',
+    sentDate: new Date().toISOString(),
+    hasAttachment: false,
+    files: [],
+  })
 }
 
 /** A text this daemon posts UNPROMPTED, as itself (the deaf warning, the goal
@@ -2930,7 +2954,8 @@ async function sendLoginText(
     if (loginMethodCard) settleLoginMethodCard(loginMethodCard)
     loginMethodCard = card
   }
-  const result = await bgosPost('send-message', {
+  // The answer to the owner's /login: a command answer (sendDaemonText's note).
+  const result = await bgosPost('send-message', markCommandAnswer({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
     text,
@@ -2940,7 +2965,7 @@ async function sendLoginText(
     files: [],
     options,
     ...(options.length > 0 ? { renderMode: 'inline' } : {}),
-  })
+  }))
   const msgId = (result as { message?: { id?: unknown } } | null)?.message?.id
   if (card && loginMethodCard === card && typeof msgId === 'number') {
     card.messageId = msgId
@@ -3355,8 +3380,10 @@ const modelEffortPicker = new ModelEffortPickerHandler({
       modelEffortLiveReporter.noteReported(chatId, body)
       return answer
     }),
+  // "Switched to ...", after the owner's own pick: a command answer
+  // (sendDaemonText's note). The CLI switches by itself, no model answers.
   sendNote: (chatId, text) =>
-    bgosPost('send-message', {
+    bgosPost('send-message', markCommandAnswer({
       chatId: Number(chatId),
       assistantId: Number(ASSISTANT_ID),
       text,
@@ -3364,7 +3391,7 @@ const modelEffortPicker = new ModelEffortPickerHandler({
       sentDate: new Date().toISOString(),
       hasAttachment: false,
       files: [],
-    }),
+    })),
   log,
   now: Date.now,
 })
@@ -3478,7 +3505,7 @@ async function confirmCompaction(
       if (outcome.state === 'compacted') {
         // Refresh the gauge (the pill) and tell the user in-chat.
         reportContextPct()
-        await sendDaemonText(
+        await sendCompactionDone(
           chatId,
           outcome.afterPct != null
             ? `Compaction complete: context ${fmtPct(beforePct)} -> ` +
@@ -17271,9 +17298,10 @@ const voiceRpc = new VoiceRpcHandler({
   },
   getIdentity: getVoiceIdentity,
   // stop_turn's short plain confirmation rides the normal outbound send
-  // path (POST send-message), same shape as the permission-prompt sender.
+  // path (POST send-message), same shape as the permission-prompt sender. It
+  // answers the owner's Stop, so it is a command answer (sendDaemonText's note).
   sendChatMessage: (chatId, text) =>
-    bgosPost('send-message', {
+    bgosPost('send-message', markCommandAnswer({
       chatId: Number(chatId),
       assistantId: Number(ASSISTANT_ID),
       text,
@@ -17281,7 +17309,7 @@ const voiceRpc = new VoiceRpcHandler({
       sentDate: new Date().toISOString(),
       hasAttachment: false,
       files: [],
-    }),
+    })),
   // The armed goal case (P6 stage 3): a stop that reached the model pauses
   // the mission a Keep working loop is on, so its Stop hook cannot re prompt.
   onStopDelivered: (chatId) => pauseArmedGoalOnStop(chatId),
