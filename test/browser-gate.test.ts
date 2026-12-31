@@ -218,6 +218,100 @@ test('an answered card with a choice the host cannot read is a DENIAL, not a ret
   assert.equal(ran, 0, 'an unreadable answer must never run the action')
 })
 
+function resumeCard(srv: ReturnType<typeof server>, card: Card, choices: string[]) {
+  return keeper(srv).watch({
+    key: ASK.key, assistantId: ASK.assistantId, kind: ASK.kind,
+    gateId: card.gateId, expiresAt: card.expiresAt, pollMs: POLL_MS, choices,
+  })
+}
+
+for (const restart of [false, true]) {
+  test(`a ${restart ? 'resumed' : 'new'} gate keeps the offered choices when the caller changes its menu`, async () => {
+    const srv = server()
+    const original = keeper(srv)
+    const choices = ['allow_once', 'deny']
+    const raised = original.raise({ ...ASK, choices })
+    const [card] = srv.cards
+    let answer = raised
+    let callerMenu = choices
+    if (restart) {
+      original.closeAll()
+      await raised
+      callerMenu = [...(card.choices as string[])]
+      answer = resumeCard(srv, card, callerMenu)
+    }
+    callerMenu.push('trust_site')
+    srv.answer(String(card.gateId), 'trust_site')
+    const outcome = await answer
+    assert.equal(outcome.allowed, false)
+    assert.equal(outcome.reason, 'answer_not_offered')
+    assert.equal(outcome.choice, null)
+    assert.deepEqual(card.choices, ['allow_once', 'deny'])
+  })
+}
+
+for (const choice of ['allow_session', 'always_allow', 'trust_site', 'something_new']) {
+  test(`${choice} on a card that offered only Allow once and Deny runs nothing, whichever read or wait brings it`, async () => {
+    for (const way of ['the asking call', 'after failed reads', 'a later wait'] as const) {
+      const srv = server()
+      const g = keeper(srv)
+      let ran = 0
+      const raised = g.raise({ ...ASK, choices: ['allow_once', 'deny'], attachMs: way === 'a later wait' ? 1 : 30_000, action: () => Promise.resolve(++ran) })
+      const gateId = String(srv.cards[0]!.gateId)
+      if (way === 'a later wait') assert.equal((await raised).parked, true)
+      if (way === 'after failed reads') srv.failReads(3)
+      srv.answer(gateId, choice)
+      const out = way === 'a later wait' ? await g.attach(gateId) : await raised
+      assert.equal(out.allowed, false, way)
+      assert.equal(out.reason, 'answer_not_offered', way)
+      assert.equal(out.choice, null, way)
+      assert.equal(out.ran, undefined, way)
+      // Every later wait gets the same refusal, and the answer cannot be changed after it.
+      srv.answer(gateId, 'allow_once')
+      await aPollLater()
+      assert.equal((await g.attach(gateId)).allowed, false, way)
+      assert.equal(ran, 0, way)
+    }
+  })
+}
+
+test('the agent is told plainly that the answer was not a button on the card, not that the owner said no', () => {
+  const said = deniedMessage('answer_not_offered', 60)
+  assert.match(said, /not one of the buttons on the card/)
+  assert.match(said, /did not run/)
+  assert.match(said, /nothing was remembered/)
+  assert.doesNotMatch(said, /denied/)
+})
+
+test('the keeper says whether a finished gate held an action', async () => {
+  for (const [action, nothingHeld] of [[() => 1, false], [null, true]] as const) {
+    const srv = server()
+    const g = keeper(srv)
+    const raised = g.raise({ ...ASK, action })
+    const gateId = String(srv.cards[0]!.gateId)
+    srv.answer(gateId, 'deny')
+    await raised
+    assert.equal(g.heldNothing(gateId), nothingHeld)
+    assert.equal(g.heldNothing('g_neverseen'), false)
+  }
+})
+
+test('a resumed gate accepts Allow once only with a recorded offer', async () => {
+  for (const choices of [['allow_once', 'deny'], []]) {
+    const srv = server()
+    const original = keeper(srv)
+    const raised = original.raise({ ...ASK, choices: ['allow_once', 'deny'] })
+    const [card] = srv.cards
+    original.closeAll()
+    await raised
+    const resumed = resumeCard(srv, card, choices)
+    srv.answer(String(card.gateId), 'allow_once')
+    const outcome = await resumed
+    assert.equal(outcome.allowed, choices.includes('allow_once'))
+    if (!choices.length) assert.equal(outcome.reason, 'answer_not_offered')
+  }
+})
+
 test('a card the server reports EXPIRED refuses, and the action does not run', async () => {
   const srv = server()
   const g = keeper(srv)

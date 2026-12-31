@@ -137,6 +137,79 @@ async function answerOnce(agentRoot: string, id: number, choice: string) {
   await host.stop()
 }
 
+for (const principal of [OWNER, 'user-sample']) {
+  for (const choice of ['allow_once', 'allow_session', 'trust_site']) {
+    test(`navigation accepts only offered choices on the ${principal === OWNER ? 'full' : 'restricted'} card: ${choice}`, async () => {
+      const r = root()
+      const host = startHost(r.agentRoot, choice)
+      try {
+        host.core.isOwnerPrincipal = (ctx: { principal: string }) => ctx.principal === OWNER
+        const ctx = { assistantId: 42, principal }
+        const result = await host.core.callTool(ctx, 'browser_navigate', { url: SITE + '/' })
+        const [card] = host.srv.cards
+        const full = principal === OWNER
+        assert.deepEqual(card.choices, full
+          ? ['allow_once', 'allow_session', 'always_allow', 'trust_site', 'deny']
+          : ['allow_once', 'deny'])
+        const slot = host.pool.peek(ctx)!
+        const allowed = full || choice === 'allow_once'
+        const remembered = full && choice !== 'allow_once'
+        const settings = hostSettings.readSettings(slot.paths.profileDir).settings
+        const outcome = await host.core.gates.attach(card.gateId)
+        assert.deepEqual({
+          allowed: outcome.allowed, reason: outcome.reason, refused: result.isError === true,
+          page: slot.engine.pages()[0].url(),
+          grant: slot.grants?.[SITE],
+          savedGrants: hostProfiles.sessionGrants(settings, host.core._profileKey(ctx)),
+        }, {
+          allowed, reason: allowed ? undefined : 'answer_not_offered', refused: !allowed,
+          page: allowed ? SITE + '/' : 'about:blank',
+          grant: remembered ? (choice === 'trust_site' ? { trust: 'allow' } : { access: 'allow' }) : undefined,
+          savedGrants: full && choice === 'trust_site' ? { [SITE]: { trust: 'allow' } } : {},
+        })
+        if (!allowed) {
+          // The call and a later wait on the same card both say why, in the same words.
+          const waited = await host.core.callTool(ctx, 'hoai_browser_wait_gate', { gate_id: card.gateId })
+          for (const said of [result, waited]) {
+            assert.equal(said.isError, true)
+            assert.match(said.content[0].text, /not one of the buttons on the card, so the action did not run and nothing was remembered/)
+          }
+        }
+      } finally {
+        await host.stop()
+        r.done()
+      }
+    })
+  }
+}
+
+test('an answer to an action card from before a host restart runs nothing and remembers nothing', async () => {
+  const r = root()
+  const before = startHost(r.agentRoot, 'trust_site')
+  const ctx = { assistantId: 42, principal: OWNER }
+  try {
+    // The owner has not answered yet when the host goes away.
+    before.core.gates._readGate = async () => ({ state: 'open', choice: null })
+    const asking = before.core.callTool(ctx, 'browser_navigate', { url: `${SITE}/` })
+    while (!before.srv.cards.length) await new Promise((done) => setTimeout(done, 5))
+    const [card] = before.srv.cards
+    before.core.gates.closeAll()
+    assert.equal((await asking).isError, true)
+    await before.stop()
+    const after = startHost(r.agentRoot, 'trust_site')
+    try {
+      const waited = await after.core.callTool(ctx, 'hoai_browser_wait_gate', { gate_id: card.gateId })
+      assert.equal(waited.isError, true)
+      assert.match(waited.content[0].text, /No permission request/)
+      assert.deepEqual(hostProfiles.sessionGrants(hostSettings.readSettings(profileDir(r.agentRoot, 42)).settings, after.core._profileKey(ctx)), {})
+    } finally {
+      await after.stop()
+    }
+  } finally {
+    r.done()
+  }
+})
+
 test('Always allow survives a host restart for the same agent, filed under its assistant key in its own folder', async () => {
   const r = root()
   try {

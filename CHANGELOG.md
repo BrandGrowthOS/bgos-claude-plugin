@@ -2,6 +2,16 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.96
+
+A permission card from the agent's own browser now accepts only the buttons it showed you. A card with only Allow once and Deny could also be answered with "for this session" or "trust this site", and the browser then ran the action and remembered the site. Now such an answer runs nothing and remembers nothing, and the agent is told that it was not one of the buttons on the card. The same holds when the answer arrives late, while the agent waits on the card again, or after the browser host restarted.
+
+On the card for your own file, such an answer leaves the file where it is and asks you again, as before. A file someone else's turn downloaded is kept for you, and the agent reads why. The card that tells you a file was kept is now written down with its buttons, so it still accepts only those after a restart.
+
+An agent that waits on a finished card about a file is now told that no action of its own was waiting. It used to read that you allowed something and that it should ask again.
+
+Which sites and files you are asked about has not changed.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.
