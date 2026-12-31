@@ -33,7 +33,7 @@ import {
 } from '../lib/known-good-store.mjs'
 import { scratchDir } from './helpers/scratch-dirs'
 
-const HOME = '/home/kc'
+const HOME = '/home/user'
 
 function memFs(initial: Record<string, string> = {}) {
   const files = new Map(Object.entries(initial))

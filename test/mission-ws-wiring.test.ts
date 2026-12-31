@@ -605,7 +605,7 @@ test('the stall stop hears whether the owner armed the goal, from every place a 
   // lib/goal-cap.ts runs the no progress stop on an UNCAPPED goal only when
   // keepWorking is true. If the wiring never sets it, every uncapped Keep
   // working goal loops forever with the whole pure suite green, which is the
-  // exact defect the flag exists to close (KC, 2026-09-28).
+  // exact defect the flag exists to close (the owner, 2026-09-28).
   const stop = server.slice(server.indexOf('async function stopGoalIfDue'))
   assert.match(
     stop.slice(0, stop.indexOf('if (stop === null)')),

@@ -1,8 +1,8 @@
 /**
  * lib/idle-update.mjs, the pure rules: an idle agent loads its staged plugin
- * update by itself (lane idleupd, board row 5a455021, Data's shape).
+ * update by itself (lane idleupd, board row 5a455021, the reviewer's shape).
  *
- * Alex's Mac: 15 agents had 0.74.3 staged (pendingRestartVersion, auto update
+ * One Mac: 15 agents had 0.74.3 staged (pendingRestartVersion, auto update
  * on, supervised launchd) and still ran 0.69.12 to 0.74.0, because a staged
  * build loads only when the session restarts and nothing restarts an idle one.
  * Every rule of docs/idle-update/DESIGN.md is pinned here, one test per rule,
@@ -1092,7 +1092,7 @@ function unattended(over: Record<string, unknown> = {}): any {
     launchStatus: { outcome: null, mtimeMs: null },
     supervisorMtimeMs: NOW - HOUR,
     runAgentVbs: { text: null, mtimeMs: null },
-    runAgentVbsPath: 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs',
+    runAgentVbsPath: 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs',
     launcherStartedAtMs: NOW - HOUR,
     ...over,
   })
@@ -1130,10 +1130,10 @@ test('unattended: a keepalive script, and a service that owns the daemon, are un
 const WIN_TABLE = [
   { pid: 4, ppid: 0, command: 'System' },
   { pid: 900, ppid: 4, command: 'C:\\WINDOWS\\system32\\svchost.exe -k netsvcs -p -s Schedule' },
-  { pid: 910, ppid: 900, command: '"C:\\WINDOWS\\System32\\WScript.exe" //B "C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs"' },
+  { pid: 910, ppid: 900, command: '"C:\\WINDOWS\\System32\\WScript.exe" //B "C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs"' },
   { pid: 920, ppid: 910, command: '"C:\\Program Files\\nodejs\\node.exe" C:\\plugin\\bin\\hoai-core.mjs --keep-alive' },
-  { pid: 940, ppid: 920, command: '"C:\\Users\\kc\\.local\\bin\\claude.exe" --resume pin-1' },
-  { pid: 950, ppid: 940, command: 'C:\\Users\\kc\\.bun\\bin\\bun.exe C:\\plugin\\server.ts' },
+  { pid: 940, ppid: 920, command: '"C:\\Users\\user\\.local\\bin\\claude.exe" --resume pin-1' },
+  { pid: 950, ppid: 940, command: 'C:\\Users\\user\\.bun\\bin\\bun.exe C:\\plugin\\server.ts' },
 ]
 // The body lib/agent-task-win32.mjs writes: the launcher runs hidden (style 0) and the script waits for it.
 const HIDDEN_VBS = [
@@ -1162,15 +1162,15 @@ test('unattended on Windows: --keep-alive typed in a console, a visible vbs, a v
 
 test('unattended on Windows: only THIS agent\'s run-agent.vbs proves it, never another agent\'s or one elsewhere', () => {
   const vbs = { text: HIDDEN_VBS, mtimeMs: NOW - 2 * HOUR }
-  const other = WIN_TABLE.map((p) => (p.pid === 910 ? { ...p, command: '"C:\\WINDOWS\\System32\\WScript.exe" //B "C:\\Users\\kc\\.bgos-agent\\913\\run-agent.vbs"' } : p))
+  const other = WIN_TABLE.map((p) => (p.pid === 910 ? { ...p, command: '"C:\\WINDOWS\\System32\\WScript.exe" //B "C:\\Users\\user\\.bgos-agent\\913\\run-agent.vbs"' } : p))
   assert.equal(unattended({ platform: 'win32', launcherPid: 920, processes: other, runAgentVbs: vbs }).unattended, false)
   const elsewhere = WIN_TABLE.map((p) => (p.pid === 910 ? { ...p, command: '"C:\\WINDOWS\\System32\\WScript.exe" //B C:\\Temp\\run-agent.vbs' } : p))
   assert.equal(unattended({ platform: 'win32', launcherPid: 920, processes: elsewhere, runAgentVbs: vbs }).unattended, false)
   assert.equal(unattended({ platform: 'win32', launcherPid: 920, processes: WIN_TABLE, runAgentVbs: vbs, runAgentVbsPath: null }).unattended, false)
-  const slashes = WIN_TABLE.map((p) => (p.pid === 910 ? { ...p, command: 'wscript.exe //B c:/users/kc/.bgos-agent/912/run-agent.vbs' } : p))
+  const slashes = WIN_TABLE.map((p) => (p.pid === 910 ? { ...p, command: 'wscript.exe //B c:/users/user/.bgos-agent/912/run-agent.vbs' } : p))
   assert.equal(unattended({ platform: 'win32', launcherPid: 920, processes: slashes, runAgentVbs: vbs }).unattended, true)
   // This agent's own script, but run by cscript (a console a person sees and types in), is no proof either.
-  const byCscript = WIN_TABLE.map((p) => (p.pid === 910 ? { ...p, command: '"C:\\WINDOWS\\System32\\cscript.exe" //B "C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs"' } : p))
+  const byCscript = WIN_TABLE.map((p) => (p.pid === 910 ? { ...p, command: '"C:\\WINDOWS\\System32\\cscript.exe" //B "C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs"' } : p))
   assert.equal(unattended({ platform: 'win32', launcherPid: 920, processes: byCscript, runAgentVbs: vbs }).unattended, false)
 })
 

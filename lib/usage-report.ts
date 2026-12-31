@@ -17,7 +17,7 @@
  * existed at server startup, the cursor starts at the file's startup size
  * (never re-report history a previous server instance already reported).
  *
- * Billing mode: Claude Code runs on Kc's Claude Max plan -> default
+ * Billing mode: Claude Code runs on the owner's Claude Max plan -> default
  * `subscription` (tokens only, NEVER dollars; the backend also drops
  * dollars defensively). `BGOS_USAGE_BILLING_MODE=api` marks API-key-billed
  * sessions; `BGOS_USAGE_REPORT=off` disables reporting entirely.

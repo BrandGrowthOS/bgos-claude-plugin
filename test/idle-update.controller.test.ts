@@ -1711,18 +1711,18 @@ function winTable(launcherStartedAtMs: number) {
   return [
     { pid: 4, ppid: 0, command: 'System' },
     { pid: 900, ppid: 4, command: 'C:\\WINDOWS\\system32\\svchost.exe -k netsvcs -p -s Schedule' },
-    { pid: 910, ppid: 900, command: '"C:\\WINDOWS\\System32\\WScript.exe" //B "C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs"' },
+    { pid: 910, ppid: 900, command: '"C:\\WINDOWS\\System32\\WScript.exe" //B "C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs"' },
     { pid: 920, ppid: 910, startedAtMs: launcherStartedAtMs, command: '"C:\\node.exe" C:\\plugin\\bin\\hoai-core.mjs --keep-alive' },
-    { pid: 940, ppid: 920, command: `"C:\\Users\\kc\\.local\\bin\\claude.exe" --resume ${PIN}` },
-    { pid: 91250, ppid: 940, command: 'C:\\Users\\kc\\.bun\\bin\\bun.exe C:\\plugin\\server.ts' },
+    { pid: 940, ppid: 920, command: `"C:\\Users\\user\\.local\\bin\\claude.exe" --resume ${PIN}` },
+    { pid: 91250, ppid: 940, command: 'C:\\Users\\user\\.bun\\bin\\bun.exe C:\\plugin\\server.ts' },
   ]
 }
 
 test('Windows: the launcher\'s own process start, not the claim hoai rewrites at every relaunch, dates the hidden run-agent.vbs', async () => {
-  const unattended = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: VBS, mtimeMs: T0 - 2 * HOUR }, runAgentVbsPath: 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs' }
+  const unattended = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: VBS, mtimeMs: T0 - 2 * HOUR }, runAgentVbsPath: 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs' }
   // supervisor.json says T0 - 1 h (a relaunch rewrote it); the launcher process itself started at T0 - 3 h, BEFORE the
   // vbs was rewritten hidden: that launcher may have shown a console, so it is not proven unattended.
-  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\kc\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
+  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\user\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
   const before = agent(memDisk(), { platform: 'win32', authority: 'launcher', launcher, unattended })
   before.s.claudePid = 940
   before.s.listing = { ok: true, processes: winTable(T0 - 3 * HOUR) }
@@ -1735,8 +1735,8 @@ test('Windows: the launcher\'s own process start, not the claim hoai rewrites at
 })
 
 test('Windows: a launch proof refused on an input it could not read (run-agent.vbs mid-scan) is read again an hour on, not held for the daemon\'s life', async () => {
-  const unattended: any = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: null, mtimeMs: null }, runAgentVbsPath: 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs' }
-  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\kc\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
+  const unattended: any = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: null, mtimeMs: null }, runAgentVbsPath: 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs' }
+  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\user\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
   const a = agent(memDisk(), { platform: 'win32', authority: 'launcher', launcher, unattended })
   a.s.claudePid = 940
   a.s.listing = { ok: true, processes: winTable(T0 - 90 * MIN) }
@@ -1751,8 +1751,8 @@ test('Windows: a launch proof refused on an input it could not read (run-agent.v
 })
 
 test('a person\'s own hoai (typed in a console, not the agent\'s hidden task) is refused once an hour at most, not listed every 5 min', async () => {
-  const unattended: any = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: VBS, mtimeMs: T0 - 2 * HOUR }, runAgentVbsPath: 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs' }
-  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\kc\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
+  const unattended: any = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: VBS, mtimeMs: T0 - 2 * HOUR }, runAgentVbsPath: 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs' }
+  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\user\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
   const a = agent(memDisk(), { platform: 'win32', authority: 'launcher', launcher, unattended })
   a.s.claudePid = 940
   a.s.listing = { ok: true, processes: winTable(T0 - 90 * MIN).map((p) => (p.pid === 910 ? { ...p, command: 'C:\\WINDOWS\\system32\\cmd.exe' } : p)) }
@@ -1766,8 +1766,8 @@ test('a person\'s own hoai (typed in a console, not the agent\'s hidden task) is
 })
 
 test('a launch proof refused on a row missing from the table is read again an hour on; one refused on what the table shows stays refused', async () => {
-  const unattended: any = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: VBS, mtimeMs: T0 - 2 * HOUR }, runAgentVbsPath: 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs' }
-  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\kc\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
+  const unattended: any = { ownSockets: [], runShPath: null, launchStatus: { outcome: null, mtimeMs: null }, runAgentVbs: { text: VBS, mtimeMs: T0 - 2 * HOUR }, runAgentVbsPath: 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs' }
+  const launcher = { pid: 920, startedAtMs: T0 - HOUR, markerPath: 'C:\\Users\\user\\.bgos-agent\\912\\restart-requested.json', supervisorMtimeMs: T0 - HOUR }
   const gap = agent(memDisk(), { platform: 'win32', authority: 'launcher', launcher, unattended })
   gap.s.claudePid = 940
   gap.s.listing = { ok: true, processes: winTable(T0 - 90 * MIN).filter((p) => p.pid !== 940) }
@@ -2755,7 +2755,7 @@ test('a proof that cannot be removed stays quiet past the hold: nobody follows i
   assert.equal(readJson(disk, f.record).canaryN, 2)
 })
 
-// -- A build marked bad, and an agent still on the old one (Data's ruling on Call 28) ---------------
+// -- A build marked bad, and an agent still on the old one (the reviewer's ruling on Call 28) ---------------
 
 const OLD_ROOT = '/c/plugins/cache/hoai/hoai/0.80.0'
 

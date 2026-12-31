@@ -1,6 +1,6 @@
 /**
  * The launcher's singleton guard against a holder that supervises nothing
- * (board row fabeef45, kc-server agent 867, 2026-10-22: down two days, 5,393
+ * (board row fabeef45, server-a agent 867, 2026-10-22: down two days, 5,393
  * restarts of the service, every one of them exit 3).
  *
  * The holder in supervisor.json was alive and was the hoai launcher that
@@ -53,7 +53,7 @@ const HOLDER = 4242
 const OTHER = 5151
 const STAMP = '2026-10-20T08:00:00.000Z'
 const STAMP_MS = Date.parse(STAMP)
-const HOAI_CMD = '/usr/bin/node /home/kc/bgos-claude-plugin/bin/hoai-core.mjs'
+const HOAI_CMD = '/usr/bin/node /home/user/bgos-claude-plugin/bin/hoai-core.mjs'
 const ARGS = ['--dangerously-load-development-channels', 'server:bgos']
 
 type Child = { pid: number; zombie: boolean; name: string; startedAtMs: number | null }
@@ -102,7 +102,7 @@ async function launch(sb: ReturnType<typeof sandbox>, holder: ReturnType<typeof 
     env: SUPERVISED,
     home: sb.home,
     cwd: sb.cwd,
-    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    scriptDir: '/home/user/bgos-claude-plugin/bin',
     hasExpect: true,
     listProcesses: () => [],
     bootClock: () => null,
@@ -338,7 +338,7 @@ test('a keep-alive launcher in its backoff names its relaunch deadline, so a rea
       signal: controller.signal,
       home: sb.home,
       cwd: sb.cwd,
-      scriptDir: '/home/kc/bgos-claude-plugin/bin',
+      scriptDir: '/home/user/bgos-claude-plugin/bin',
       hasExpect: true,
       listProcesses: () => [],
       bootClock: () => null,
@@ -413,7 +413,7 @@ async function runFreshRetryThenDie(sb: ReturnType<typeof sandbox>, at: number) 
     env: SUPERVISED,
     home: sb.home,
     cwd: sb.cwd,
-    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    scriptDir: '/home/user/bgos-claude-plugin/bin',
     hasExpect: true,
     listProcesses: () => [],
     bootClock: () => null,
@@ -447,7 +447,7 @@ async function nextLaunchArgs(sb: ReturnType<typeof sandbox>, at: number) {
     env: SUPERVISED,
     home: sb.home,
     cwd: sb.cwd,
-    scriptDir: '/home/kc/bgos-claude-plugin/bin',
+    scriptDir: '/home/user/bgos-claude-plugin/bin',
     hasExpect: true,
     listProcesses: () => [],
     bootClock: () => null,
@@ -774,7 +774,7 @@ test('control: a holder that ignores TERM but has a live claude again by the end
 })
 
 // -- 6: the posix shape, where the launcher's child is EXPECT and claude sits under it
-// (kc-server agent 867, 2 Nov 2026: expect alive, its claude <defunct>, 4,681 exits 3)
+// (server-a agent 867, 2 Nov 2026: expect alive, its claude <defunct>, 4,681 exits 3)
 
 const EXPECT = 4290
 const CLAUDE = 4300
@@ -845,7 +845,7 @@ test('a childless expect is not supervising either (mutant: an expect with no ch
   assert.deepEqual(v.staleExpects, [EXPECT])
 })
 
-const EXPECT_CMD = 'expect -c set hoai_statedir "/home/kc/.bgos-agent/900"'
+const EXPECT_CMD = 'expect -c set hoai_statedir "/home/user/.bgos-agent/900"'
 
 /**
  * End to end on the posix shape: the holder runs EXPECT, whose claude is a zombie.

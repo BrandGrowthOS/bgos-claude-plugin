@@ -1,5 +1,5 @@
 /**
- * Held working marks (KC 2026-11-17 1048 msg 241497).
+ * Held working marks (the owner, 2026-11-17 1048 msg 241497).
  *
  * THE GAP. set_goal_working marks goals so the mission card animates them,
  * and the daemon cleared every mark when the agent's turn ended (Stop,

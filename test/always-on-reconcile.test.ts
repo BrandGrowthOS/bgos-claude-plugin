@@ -90,8 +90,8 @@ test('a defer names the supervisor it deferred to, for the once-only log line', 
 // the reading tells a definite none from an unknown, and trusts a declaration
 // only while its job is loaded.
 
-const MAC_HOME = '/Users/kc'
-const AGENT_DIR = '/Users/kc/Voxor/Vexa'
+const MAC_HOME = '/Users/user'
+const AGENT_DIR = '/Users/user/Projects/Agent-Q'
 const STATE_DIR = `${MAC_HOME}/.bgos-agent/${ID}`
 const LA = `${MAC_HOME}/Library/LaunchAgents`
 
@@ -145,7 +145,7 @@ const sessionPlist = (label: string, workdir = AGENT_DIR) => ({
 })
 
 test('F3: a keepalive whose script is alive defers even before its marker names the new claude', () => {
-  // KC's keepalive.sh relaunches claude under the SAME script pid and rewrites
+  // An owner's keepalive.sh relaunches claude under the SAME script pid and rewrites
   // keepalive.json only 5 s later; the daemon's boot reconcile runs about 1 s
   // after startup, so the marker still names the old, dead claude. Ancestry
   // (what a SIGTERM needs) fails; the relaunch promise (what G11 needs) holds.
@@ -249,9 +249,9 @@ test('F4: two loaded jobs naming this agent are two supervisors, never none', ()
   const m = fakeMac({
     plists: {
       [`${LA}/ai.bgos.session.910.plist`]: sessionPlist('ai.bgos.session.910'),
-      [`${LA}/ai.bgos.vexa.plist`]: sessionPlist('ai.bgos.vexa'),
+      [`${LA}/ai.bgos.agent-q.plist`]: sessionPlist('ai.bgos.agent-q'),
     },
-    loaded: ['ai.bgos.session.910', 'ai.bgos.vexa'],
+    loaded: ['ai.bgos.session.910', 'ai.bgos.agent-q'],
   })
   assert.equal(resolveSupervision(macProbe(m)).service, null, 'the ladder has no single target')
   const reading = readAlwaysOnSupervision(macProbe(m))
@@ -380,10 +380,10 @@ test('server.ts installs and probes from the agent folder (LAUNCH_CWD), never th
 })
 
 test('G11 on a marketplace install: a bespoke unit found by working directory defers only when probed from the agent folder', () => {
-  const HOME = '/home/kc'
-  const AGENT = '/home/kc/agents/vexa'
-  const CACHE = '/home/kc/.claude/plugins/cache/hoai-marketplace/hoai/0.62.0'
-  const UNIT = `${HOME}/.config/systemd/user/vexa-agent.service`
+  const HOME = '/home/user'
+  const AGENT = '/home/user/agents/agent-q'
+  const CACHE = '/home/user/.claude/plugins/cache/hoai-marketplace/hoai/0.62.0'
+  const UNIT = `${HOME}/.config/systemd/user/agent-q-agent.service`
   const files: Record<string, string> = {
     [UNIT]: ['[Service]', 'ExecStart=/usr/bin/hoai', `WorkingDirectory=${AGENT}`, 'Restart=always'].join('\n'),
     // A paired marketplace folder declares this agent by its folder pin.
@@ -402,7 +402,7 @@ test('G11 on a marketplace install: a bespoke unit found by working directory de
         .map((p) => p.slice(dir.length + 1)),
     execSync: (file: string) =>
       file === 'systemctl'
-        ? { code: 0, stdout: 'vexa-agent.service loaded active running Vexa' }
+        ? { code: 0, stdout: 'agent-q-agent.service loaded active running Agent-Q' }
         : { code: 127, stdout: '' },
     pidAlive: () => false,
   })
@@ -415,7 +415,7 @@ test('G11 on a marketplace install: a bespoke unit found by working directory de
   assert.equal(decide(CACHE).action, 'install', 'from the plugin cache the bespoke unit is invisible: a second supervisor')
   assert.deepEqual(decide(AGENT), {
     action: 'defer',
-    other: { kind: 'systemd', handle: 'vexa-agent.service', via: 'working-directory' },
+    other: { kind: 'systemd', handle: 'agent-q-agent.service', via: 'working-directory' },
   })
 })
 
@@ -445,10 +445,10 @@ test('server.ts anchors the supervision probe and the published service record o
 })
 
 test('a service record published from the agent folder re-verifies for the watcher; one from the plugin cache never does', () => {
-  const HOME = '/home/kc'
-  const AGENT = '/home/kc/agents/vexa'
-  const CACHE = '/home/kc/.claude/plugins/cache/hoai-marketplace/hoai/0.62.0'
-  const UNIT = `${HOME}/.config/systemd/user/vexa-agent.service`
+  const HOME = '/home/user'
+  const AGENT = '/home/user/agents/agent-q'
+  const CACHE = '/home/user/.claude/plugins/cache/hoai-marketplace/hoai/0.62.0'
+  const UNIT = `${HOME}/.config/systemd/user/agent-q-agent.service`
   const files: Record<string, string> = {
     [UNIT]: ['[Service]', 'ExecStart=/usr/bin/hoai', `WorkingDirectory=${AGENT}`, 'Restart=always'].join('\n'),
     [`${AGENT}/.bgos-agent-id`]: ID,
@@ -465,7 +465,7 @@ test('a service record published from the agent folder re-verifies for the watch
         .map((p) => p.slice(dir.length + 1)),
     execSync: (file: string) =>
       file === 'systemctl'
-        ? { code: 0, stdout: 'vexa-agent.service loaded active running Vexa' }
+        ? { code: 0, stdout: 'agent-q-agent.service loaded active running Agent-Q' }
         : { code: 127, stdout: '' },
     pidAlive: () => false,
   }
@@ -478,5 +478,5 @@ test('a service record published from the agent folder re-verifies for the watch
   assert.ok(record)
   assert.equal(record.cwd, AGENT)
   const verified = verifyServiceRecord({ record, ...io })
-  assert.equal(verified?.handle, 'vexa-agent.service')
+  assert.equal(verified?.handle, 'agent-q-agent.service')
 })

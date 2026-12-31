@@ -5,7 +5,7 @@
  * Measured 2026-10-25, read only on production: 61 of 63 live Claude Code
  * daemons declare ui_card, so the BGOS canon tells their agent it can compose
  * a card (show_component, kind ui_card, the Cards you compose section), and
- * ZERO cards were sent in 14 days. KC asked Mark to draft an email and got a
+ * ZERO cards were sent in 14 days. An owner asked for an email draft and got a
  * code block. A line on every message is too heavy for a simple reply, so the
  * decision is to nudge only when the reply just sent is card shaped, in the
  * reply tool's RESULT (what the agent reads next), never in the message.
@@ -15,7 +15,7 @@
  *
  *   email_draft  To, Cc or Subject header lines, with a Subject and a To or
  *                Cc within a few lines of each other. In a code block too
- *                (Mark's draft was in one), but only a fence with no tag or a
+ *                (that draft was in one), but only a fence with no tag or a
  *                prose tag, and only bare unindented `To:` lines that do not
  *                read as code: a nodemailer sendMail, an EmailDraftDto or a
  *                send mail CI step SENDS email, it is not a draft. A value
@@ -123,7 +123,7 @@ const MERGE_FIELD = /\{\{[ \t]*[A-Za-z_][\w.-]*[ \t]*\}\}|\{[A-Za-z_][\w.-]*\}/g
 /** A value that is nothing but code punctuation: `{`, `};`, `[]`. */
 const ONLY_PUNCTUATION = /^[{}[\]();,]+$/
 
-/** `sarah@x.com` or `Sarah Lee <sarah@x.com>`, alone on its line, a comma or semicolon after it. */
+/** `robin@x.com` or `Robin Lee <robin@x.com>`, alone on its line, a comma or semicolon after it. */
 const ADDRESS_LINE =
   /^[ \t]*(?:>[ \t]*)?(?:[^\s<>@,;:][^<>@,;:]{0,60}<)?[^\s<>@,;:]+@[^\s<>@,;:.]+(?:\.[^\s<>@,;:.]+)+>?[ \t]*(?:[,;][ \t]*)?$/
 
@@ -468,7 +468,7 @@ function isComparison(lines: readonly string[]): boolean {
 export function classify(text: string): ReplyCardShape | null {
   if (typeof text !== 'string' || text.trim().length < MIN_CARD_SHAPED_CHARS) return null
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
-  // An email draft counts in a code block too: that is how Mark sent his.
+  // An email draft counts in a code block too: that is how the first one seen was sent.
   if (isEmailDraft(lines)) return 'email_draft'
   const prose = outsideCode(lines)
   if (isTable(prose)) return 'table'

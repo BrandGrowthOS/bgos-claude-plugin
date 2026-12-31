@@ -3,7 +3,7 @@
  * only inside a turn whose marker bin/hoai-private-turn-hook.mjs wrote. A CLONE
  * workspace gets that hook only from its own .claude/settings.local.json, and
  * `bgos-agent update` refreshed only a workspace that already named
- * hoai-hook.mjs. KC's Mac had nine agents with no entry at all, so every
+ * hoai-hook.mjs. The owner's Mac had nine agents with no entry at all, so every
  * private call refused ("its current sender could not be verified") on any
  * turn, and no update could have fixed that.
  *
@@ -153,7 +153,7 @@ test('presence: a synchronous UserPromptSubmit entry counts, an async one or ano
   assert.equal(registersPrivateHook({ hooks: { UserPromptSubmit: [{ hooks: [entry()] }] } }, { ...opts, exists: () => false }), false)
 })
 
-test('presence: KC\'s case, a clone folder with a bgos-send-gate hook and nothing else, reads as not registered, and the boot line is loud', () => {
+test('presence: the owner\'s case, a clone folder with a bgos-send-gate hook and nothing else, reads as not registered, and the boot line is loud', () => {
   const files: Record<string, string> = {
     '/ws/.claude/settings.local.json': JSON.stringify({
       hooks: { PreToolUse: [{ matcher: 'mcp__bgos__reply', hooks: [{ type: 'command', command: 'python3', args: ['/g.py'] }] }] },

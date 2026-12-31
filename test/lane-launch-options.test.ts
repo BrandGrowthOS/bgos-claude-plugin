@@ -36,7 +36,7 @@ import { laneAllowAdditions, laneDenyAdditions, laneToolsFor } from '../lib/lane
 const HOME = '/Users/owner'
 const PATHS = lanePaths({ home: HOME, assistantId: '1076', userId: 'user_ana', platform: 'darwin' })
 const PIN = '0b9c6d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e'
-const AGENT = '/Users/owner/agents/cho'
+const AGENT = '/Users/owner/agents/agent-n'
 const ALL_ON = { v: 1, webFetch: true, readAgentFolder: true, browser: true, shell: true, ownerMcpServers: true }
 
 function args(extra: Record<string, unknown> = {}) {

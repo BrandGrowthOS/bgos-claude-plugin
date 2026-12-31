@@ -11,13 +11,19 @@
  * What counts: a path segment Users/<name> or home/<name> for each account name
  * on our machines, and the shared Linux home root mnt/data/home,
  * with either slash (a Windows path, and the doubled backslash a JSON string
- * writes), a percent encoded slash (%2F, %5C), or the dash a Claude Code
- * project folder name puts for every slash (-Users-<name>-repo), and in any
+ * writes), a percent encoded slash (%2F, %5C), the dash a Claude Code
+ * project folder name puts for every slash (-Users-<name>-repo), or the quotes
+ * and comma of a join('Users', '<name>') call, and in any
  * letter case. The names are kept apart from the slashes in
  * this file so the check never spells a hit itself. Use a placeholder instead:
- * /Users/you, /home/you, C:\Users\you.
+ * /Users/user, /home/user, C:\Users\user.
  *
- * What is exempt, and why, is EXEMPT below. Nothing else is.
+ * In test/ and lib/ the owner's account name alone counts too, as a word: a
+ * fixture's USER=<name>, a \\nas\<name> share, a <name>-server host. Only in
+ * text: the packed bytes of a .gz fixture spell a two letter word by chance.
+ *
+ * Nothing is exempt. Until 0.92.95 all of test/ was, so 107 test files named a
+ * real home folder on 1762 lines and this check stayed green.
  *
  * Run: node scripts/check-home-paths.mjs [repo]  (exit 1 and one line per hit)
  */
@@ -26,10 +32,16 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-// The account names on our machines. Any of them under either home root is ours.
-const NAMES = ['kc', 'bgos', 'fitecho', 'karim', 'leonidus']
+// The account names that are a person's or a team's own. In test/ and lib/ each counts as a bare word too.
+export const OWNER_NAMES = ['kc', 'fitecho', 'karim', 'leonidus']
+// The account names on our machines. Any of them under either home root is ours. The last three are
+// ordinary words too (the product, two first names), so they count only as a home folder.
+export const NAMES = [...OWNER_NAMES, 'bgos', 'alex', 'mark']
 // A slash, a backslash, or either one percent encoded (a URL query, a file:// link).
 const SLASH = String.raw`(?:[\\/]|%2F|%5C)+`
+// The quotes and comma between two arguments: join(root, 'home', '<name>').
+const QUOTE = `['"\`]`
+const COMMA = String.raw`${QUOTE}\s*,\s*${QUOTE}`
 // A name ends the segment: /Users/<name>x is someone else's folder.
 const END = '(?![A-Za-z0-9_-])'
 // Claude Code names a project folder by its cwd with every slash a dash
@@ -37,27 +49,18 @@ const END = '(?![A-Za-z0-9_-])'
 // next slash, so here only a letter, digit or underscore makes it someone else's name.
 const DASH_END = '(?![A-Za-z0-9_])'
 
-export const HOME_PATH = new RegExp(
-  [
-    `${SLASH}(?:Users|home)${SLASH}(?:${NAMES.join('|')})${END}`,
-    `${SLASH}mnt${SLASH}data${SLASH}home${END}`,
-    `-(?:Users|home)-(?:${NAMES.join('|')})${DASH_END}`,
-    `${['', 'mnt', 'data', 'home'].join('-')}${DASH_END}`,
-  ].join('|'),
-  'gi',
-)
-
-/** Tracked paths this check skips. Each one says why; a new entry needs a reason as good. */
-export const EXEMPT = [
-  {
-    prefix: 'test/',
-    why: 'the tests and their fixtures model these hosts on purpose (the a633fb9c scope is everything but the tests)',
-  },
+const HOME_FORMS = [
+  `${SLASH}(?:Users|home)${SLASH}(?:${NAMES.join('|')})${END}`,
+  `${SLASH}mnt${SLASH}data${SLASH}home${END}`,
+  `-(?:Users|home)-(?:${NAMES.join('|')})${DASH_END}`,
+  `${['', 'mnt', 'data', 'home'].join('-')}${DASH_END}`,
+  `${QUOTE}(?:Users|home)${COMMA}(?:${NAMES.join('|')})${QUOTE}`,
 ]
 
-export function isExempt(path) {
-  return EXEMPT.some((rule) => (rule.prefix ? path.startsWith(rule.prefix) : path === rule.path))
-}
+export const HOME_PATH = new RegExp(HOME_FORMS.join('|'), 'i')
+// A letter or digit on either side makes it another word; a dash, a dot or an underscore does not.
+const HOME_PATH_OR_NAME = new RegExp([...HOME_FORMS, `(?<![A-Za-z0-9])(?:${OWNER_NAMES.join('|')})(?![A-Za-z0-9])`].join('|'), 'i')
+const NAMES_COUNT_IN = ['test/', 'lib/']
 
 /** The tracked files of the repository at root, or throws: a check that cannot list the files proved nothing. */
 export function trackedFiles(root) {
@@ -68,11 +71,10 @@ export function trackedFiles(root) {
   return listing.stdout.split('\0').filter(Boolean)
 }
 
-/** Every hit in the working tree bytes of the tracked, non-exempt files: { file, line, text }. */
+/** Every hit in the working tree bytes of the tracked files: { file, line, text }. */
 export function findHomePaths(root) {
   const hits = []
   for (const file of trackedFiles(root)) {
-    if (isExempt(file)) continue
     let bytes
     try {
       bytes = readFileSync(join(root, file))
@@ -81,11 +83,13 @@ export function findHomePaths(root) {
       if (error.code === 'ENOENT' || error.code === 'EISDIR') continue
       throw error
     }
+    // A NUL byte in the first 8000 bytes is git's own test for a binary file.
+    const isText = !bytes.subarray(0, 8000).includes(0)
+    const pattern = isText && NAMES_COUNT_IN.some((prefix) => file.startsWith(prefix)) ? HOME_PATH_OR_NAME : HOME_PATH
     // latin1 maps every byte to one character, so a binary log is read too and nothing throws.
     const lines = bytes.toString('latin1').split('\n')
     lines.forEach((text, index) => {
-      HOME_PATH.lastIndex = 0
-      const match = HOME_PATH.exec(text)
+      const match = pattern.exec(text)
       if (!match) return
       const from = Math.max(0, match.index - 40)
       hits.push({ file, line: index + 1, text: text.slice(from, match.index + match[0].length + 40).trim() })
@@ -99,7 +103,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const hits = findHomePaths(root)
   for (const hit of hits) console.log(`${hit.file}:${hit.line}: ${hit.text}`)
   if (hits.length > 0) {
-    console.error(`[check-home-paths] ${hits.length} lines name one of our home folders; use /Users/you, /home/you or C:\\Users\\you`)
+    console.error(`[check-home-paths] ${hits.length} lines name one of our home folders or accounts; use /Users/user, /home/user or C:\\Users\\user`)
     process.exitCode = 1
-  } else console.log('[check-home-paths] no tracked file outside test/ names one of our home folders')
+  } else console.log('[check-home-paths] no tracked file names one of our home folders')
 }

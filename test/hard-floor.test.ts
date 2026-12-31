@@ -44,7 +44,7 @@ import { HARD_FLOOR_FIXTURE } from '../lib/hard-floor-fixture.ts'
 
 test('the eleven rules, their ids and their words, exactly as spec section 1 writes them', () => {
   // Rules version 2 (BGOS DSH parity item 10, 2026-10-02): adds_skill_or_plugin.
-  // Rules version 3 (Data, 2026-10-13): the channel's own email_send acts on the owner's behalf.
+  // Rules version 3 (2026-10-13): the channel's own email_send acts on the owner's behalf.
   // Rules version 4: every risk a command carries is kept, plus file_delete, admin_rights, uses_secret_key, sends_data_off.
   assert.equal(HARD_FLOOR_RULES_VERSION, 4)
   assert.deepEqual(
@@ -101,7 +101,7 @@ test('rule order decides which rule a card names when two match', () => {
   // A path that is both an .env file and a home settings file is the .env rule.
   assert.equal(classifyPath('~/.env'), 'env_file_write')
   // Inside .git beats everything else a path could be.
-  assert.equal(classifyPath('/home/kc/.git/.env'), 'git_dir_write')
+  assert.equal(classifyPath('/home/user/.git/.env'), 'git_dir_write')
 })
 
 test('the shell reader: simple commands, quotes removed, a comment and a heredoc body are not commands', () => {
@@ -525,7 +525,7 @@ test('a request preview is read up to the limit too: a command past its first me
 
 test('paths: separators, long path prefixes and case do not change the answer', () => {
   assert.equal(classifyPath('C:/work/repo/.GIT/config'), 'git_dir_write')
-  assert.equal(classifyPath('\\\\?\\C:\\Users\\kc\\.gitconfig'), 'home_dotfile_write')
+  assert.equal(classifyPath('\\\\?\\C:\\Users\\user\\.gitconfig'), 'home_dotfile_write')
   assert.equal(classifyPath('/work//repo///.env'), 'env_file_write')
   assert.equal(classifyPath('/work/repo/.ENV.Local'), 'env_file_write')
   assert.equal(classifyPath(''), null)
@@ -534,7 +534,7 @@ test('paths: separators, long path prefixes and case do not change the answer', 
   // Climbing out of the home folder is not a file in it.
   assert.equal(classifyPath('~/../etc/hosts'), null)
   // The home folder itself is not a file.
-  assert.equal(classifyPath('/home/kc'), null)
+  assert.equal(classifyPath('/home/user'), null)
   assert.equal(classifyPath('~'), null)
 })
 
@@ -739,14 +739,14 @@ test('installing a plugin or tool that stays asks', () => {
     'claude mcp add --scope user notion https://mcp.notion.com/mcp',
     'claude mcp add-json weather \'{"type":"stdio","command":"wx"}\'',
     'claude mcp add-from-claude-desktop',
-    'C:\\Users\\kc\\.local\\bin\\claude.exe plugin install x',
+    'C:\\Users\\user\\.local\\bin\\claude.exe plugin install x',
     '/usr/local/bin/claude mcp add x -- y',
     'codex plugin add latex@openai-bundled',
     'codex mcp add docs -- npx docs-mcp',
     'codex -c model=o4 mcp add docs -- npx docs-mcp',
     'cd site && claude plugin install page-checker',
     'bash -c "claude mcp add x -- y"',
-    'sudo -u kc claude plugin install x',
+    'sudo -u user claude plugin install x',
   ]) {
     assert.equal(classifyCommand(command), 'adds_skill_or_plugin', command)
   }

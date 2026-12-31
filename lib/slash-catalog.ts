@@ -585,7 +585,7 @@ export function isSlashCommandPayload(payload: SlashCommandPayload): boolean {
  * alone, on the reasoning that a text replay is harmless. It is not. The
  * replayed copy arrives without the peer-origin framing the WS delivery
  * carries, so an already-answered peer message reads as a fresh user message,
- * and reply-overdue fires on it (Ava, 871, nine occurrences since
+ * and reply-overdue fires on it (agent 871, nine occurrences since
  * 2026-05-10).
  *
  * The property this must NOT break is loss avoidance. Messages that arrived

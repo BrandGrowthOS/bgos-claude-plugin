@@ -346,7 +346,7 @@ test('buildDoctorRows: the mcp list fix uses the spec DETECTION resolved, market
       method: {
         method: 'marketplace',
         channelSpec: 'plugin:hoai@hoai-latest',
-        pluginRoot: '/home/kc/.claude/plugins/cache/hoai-latest/hoai/0.34.3',
+        pluginRoot: '/home/user/.claude/plugins/cache/hoai-latest/hoai/0.34.3',
       },
       mcpList: { ok: false, state: 'failed' },
     }),
@@ -374,10 +374,10 @@ test('buildDoctorRows: an UNDETERMINED install method is a FAIL row carrying its
 })
 
 test('buildDoctorRows: the log row is always ok with the path as detail', () => {
-  const rows = buildDoctorRows(healthyProbes({ logPath: '/home/kc/.bgos-agent/logs/bgos-plugin-7.log' }))
+  const rows = buildDoctorRows(healthyProbes({ logPath: '/home/user/.bgos-agent/logs/bgos-plugin-7.log' }))
   const row = rowById(rows, 'log')
   assert.equal(row.ok, true)
-  assert.equal(row.detail, '/home/kc/.bgos-agent/logs/bgos-plugin-7.log')
+  assert.equal(row.detail, '/home/user/.bgos-agent/logs/bgos-plugin-7.log')
 })
 
 test('buildDoctorRows: no em or en dashes anywhere in rows', () => {
@@ -556,7 +556,7 @@ test('preflightVerdict: an incumbent claude reports but does NOT abort the insta
 
   // It still REPORTS: FAIL, the pid, and the line that clears it.
   const real = buildDoctorRows(
-    launchProbes({ incumbent: { cwd: '/agents/ava', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true } }),
+    launchProbes({ incumbent: { cwd: '/agents/agent-a', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true } }),
   )
   const row = rowById(real, 'incumbent')
   assert.strictEqual(row.ok, false, 'reporting rather than gating is not the same as passing')
@@ -670,7 +670,7 @@ test('parseAuthStatusOutput: plain-text outputs fall back to heuristics', () => 
   const loggedOut = parseAuthStatusOutput('Not logged in. Run claude auth login.')
   assert.ok(loggedOut)
   assert.equal(loggedOut.loggedIn, false)
-  const loggedIn = parseAuthStatusOutput('Logged in as kc via claude.ai')
+  const loggedIn = parseAuthStatusOutput('Logged in as user via claude.ai')
   assert.ok(loggedIn)
   assert.equal(loggedIn.loggedIn, true)
   assert.equal(parseAuthStatusOutput(''), null)
@@ -687,12 +687,12 @@ test('isSubscriptionAuth: claude.ai counts, API key / console do not', () => {
 
 test('doctorLogPath: BGOS_LOG_FILE wins, else the stable home-rooted default keyed by assistant id', () => {
   assert.equal(
-    doctorLogPath({ env: { BGOS_LOG_FILE: ' /var/log/bgos.log ' }, home: '/home/kc', assistantId: '7' }),
+    doctorLogPath({ env: { BGOS_LOG_FILE: ' /var/log/bgos.log ' }, home: '/home/user', assistantId: '7' }),
     '/var/log/bgos.log',
   )
-  const fallback = doctorLogPath({ env: {}, home: '/home/kc', assistantId: '7' })
+  const fallback = doctorLogPath({ env: {}, home: '/home/user', assistantId: '7' })
   assert.ok(fallback.endsWith('bgos-plugin-7.log'), fallback)
-  const unknown = doctorLogPath({ env: {}, home: '/home/kc', assistantId: '' })
+  const unknown = doctorLogPath({ env: {}, home: '/home/user', assistantId: '' })
   assert.ok(unknown.endsWith('bgos-plugin-unknown.log'), unknown)
 })
 
@@ -752,16 +752,16 @@ test('isRunAsMain: importing the module does not run main', () => {
 test('liveMarkerPathFor: assistant id keys the state dir, junk falls to cwd hash', () => {
   const byId = liveMarkerPathFor({
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     assistantId: '1032',
     cwd: '/x',
   })
   assert.ok(byId.endsWith(join('.bgos-plugin-state', '1032', 'channel-live.json')))
-  const byCwd = liveMarkerPathFor({ env: {}, home: '/home/kc', assistantId: '', cwd: '/agents/ava' })
+  const byCwd = liveMarkerPathFor({ env: {}, home: '/home/user', assistantId: '', cwd: '/agents/agent-a' })
   assert.match(byCwd, /cwd-[0-9a-f]{16}/)
   const overridden = liveMarkerPathFor({
     env: { BGOS_PLUGIN_STATE_DIR: '/custom' },
-    home: '/home/kc',
+    home: '/home/user',
     assistantId: '7',
     cwd: '/x',
   })
@@ -823,7 +823,7 @@ test('parseDoctorArgs: wait-live flags parse and validate', () => {
 // that names both routes and which one the agent actually launches through.
 
 // The workspace .mcp.json server carries the agent AND the marketplace install
-// is present (kc-server, agent 867, 0.65.2, Data's rule for 0.65.3). That is a
+// is present (server-a, agent 867, 0.65.2, the rule for 0.65.3). That is a
 // supported shape: the marketplace install is kept on purpose, because it
 // supplies hoai-browser, the hooks and the skills. 0.65.2 FAILed it and its fix
 // line told the owner to remove that install. The row is now WARN, says the
@@ -832,7 +832,7 @@ test('doctor route row: a workspace .mcp.json server plus the marketplace instal
   const rows = buildDoctorRows(
     healthyProbes({
       platform: 'linux',
-      method: { method: 'marketplace', channelSpec: 'plugin:hoai@hoai', pluginRoot: '/home/kc/.claude/plugins/cache/hoai/hoai/0.65.2' },
+      method: { method: 'marketplace', channelSpec: 'plugin:hoai@hoai', pluginRoot: '/home/user/.claude/plugins/cache/hoai/hoai/0.65.2' },
       route: { spec: 'server:bgos', source: 'workspace', method: 'marketplace', serverName: 'bgos', conflict: false, reason: '' },
     }),
   )
@@ -862,7 +862,7 @@ test('doctor route row: a workspace .mcp.json server plus the marketplace instal
 test('doctor route row: a real duplicate (a clone install beside a workspace server of another name) still FAILs with its fix', () => {
   const rows = buildDoctorRows(
     healthyProbes({
-      method: { method: 'clone', channelSpec: 'server:bgos', pluginRoot: '/Users/kc/bgos-claude-plugin' },
+      method: { method: 'clone', channelSpec: 'server:bgos', pluginRoot: '/Users/user/bgos-claude-plugin' },
       route: { spec: 'server:hoai', source: 'workspace', method: 'clone', serverName: 'hoai', conflict: false, reason: '' },
     }),
   )
@@ -882,7 +882,7 @@ test('doctor route row: a real duplicate (a clone install beside a workspace ser
 test('doctor route row: workspace and a clone install agree on one spec, PASS naming the workspace route', () => {
   const rows = buildDoctorRows(
     healthyProbes({
-      method: { method: 'clone', channelSpec: 'server:bgos', pluginRoot: '/Users/kc/bgos-claude-plugin' },
+      method: { method: 'clone', channelSpec: 'server:bgos', pluginRoot: '/Users/user/bgos-claude-plugin' },
       route: { spec: 'server:bgos', source: 'workspace', method: 'clone', serverName: 'bgos', conflict: false, reason: '' },
     }),
   )
@@ -911,7 +911,7 @@ test('doctor route row: no workspace server, the install method is the only rout
 test('doctor route row: a .mcp.json that declares more than one HOAI server is a FAIL with a fix', () => {
   const rows = buildDoctorRows(
     healthyProbes({
-      method: { method: 'clone', channelSpec: 'server:bgos', pluginRoot: '/Users/kc/bgos-claude-plugin' },
+      method: { method: 'clone', channelSpec: 'server:bgos', pluginRoot: '/Users/user/bgos-claude-plugin' },
       route: { spec: 'server:bgos', source: 'install-method', method: 'clone', serverName: '', conflict: true, reason: '' },
     }),
   )
@@ -945,15 +945,15 @@ function launchProbes(overrides: Record<string, unknown> = {}) {
   return healthyProbes({
     platform: 'linux',
     trust: {
-      cwd: '/agents/ava',
-      configPath: '/home/kc/.claude.json',
+      cwd: '/agents/agent-a',
+      configPath: '/home/user/.claude.json',
       accepted: true,
       reason: 'accepted',
-      matchedKey: '/agents/ava',
+      matchedKey: '/agents/agent-a',
     },
-    bypass: { settingsPath: '/home/kc/.claude/settings.json', accepted: true, reason: 'accepted' },
+    bypass: { settingsPath: '/home/user/.claude/settings.json', accepted: true, reason: 'accepted' },
     gate: { needed: true, method: 'clone', helper: 'expect', expectPath: '/usr/bin/expect' },
-    incumbent: { cwd: '/agents/ava', hit: null, blocks: false },
+    incumbent: { cwd: '/agents/agent-a', hit: null, blocks: false },
     ...overrides,
   })
 }
@@ -990,13 +990,13 @@ test('buildDoctorRows: an older caller that passes no launch probes still gets i
 test('doctor trust row: no entry for this folder is a FAIL whose fix names the command that seeds it', () => {
   const rows = buildDoctorRows(
     launchProbes({
-      trust: { cwd: '/agents/ava', configPath: '/home/kc/.claude.json', accepted: false, reason: 'no-entry', matchedKey: '' },
+      trust: { cwd: '/agents/agent-a', configPath: '/home/user/.claude.json', accepted: false, reason: 'no-entry', matchedKey: '' },
     }),
   )
   const row = rowById(rows, 'trust')
   assert.strictEqual(row.ok, false, 'an untrusted folder must never render as PASS')
-  assert.match(row.detail, /\/home\/kc\/\.claude\.json/)
-  assert.match(row.detail, /\/agents\/ava/)
+  assert.match(row.detail, /\/home\/user\/\.claude\.json/)
+  assert.match(row.detail, /\/agents\/agent-a/)
   assert.match(row.detail, /trust dialog/i)
   assert.match(row.fix, /hoai pair <code from the HOAI app>/)
 })
@@ -1005,11 +1005,11 @@ test('doctor trust row: an entry whose hasTrustDialogAccepted is not true is sti
   const rows = buildDoctorRows(
     launchProbes({
       trust: {
-        cwd: '/agents/ava',
-        configPath: '/home/kc/.claude.json',
+        cwd: '/agents/agent-a',
+        configPath: '/home/user/.claude.json',
         accepted: false,
         reason: 'not-accepted',
-        matchedKey: '/agents/ava',
+        matchedKey: '/agents/agent-a',
       },
     }),
   )
@@ -1022,12 +1022,12 @@ test('doctor trust row: an entry whose hasTrustDialogAccepted is not true is sti
 test('doctor trust row: a config file that is not there at all fails naming the path it looked at', () => {
   const rows = buildDoctorRows(
     launchProbes({
-      trust: { cwd: '/agents/ava', configPath: '/home/kc/.claude.json', accepted: false, reason: 'no-config-file', matchedKey: '' },
+      trust: { cwd: '/agents/agent-a', configPath: '/home/user/.claude.json', accepted: false, reason: 'no-config-file', matchedKey: '' },
     }),
   )
   const row = rowById(rows, 'trust')
   assert.strictEqual(row.ok, false)
-  assert.match(row.detail, /no config file at \/home\/kc\/\.claude\.json/)
+  assert.match(row.detail, /no config file at \/home\/user\/\.claude\.json/)
 })
 
 test('doctor trust row: a config file that could not be LOCATED at all is a FAIL, not a pass', () => {
@@ -1039,7 +1039,7 @@ test('doctor trust row: a config file that could not be LOCATED at all is a FAIL
   // launch sat on a full-screen dialog nobody was there to answer.
   const rows = buildDoctorRows(
     launchProbes({
-      trust: { cwd: '/agents/ava', configPath: '', accepted: false, reason: 'no-config-path', error: 'no CLAUDE_CONFIG_DIR and no home directory', matchedKey: '' },
+      trust: { cwd: '/agents/agent-a', configPath: '', accepted: false, reason: 'no-config-path', error: 'no CLAUDE_CONFIG_DIR and no home directory', matchedKey: '' },
     }),
   )
   const row = rowById(rows, 'trust')
@@ -1055,13 +1055,13 @@ test('doctor trust row: a config file that is not readable JSON is a FAIL, not a
   // green is the failure mode this whole row exists to end.
   const rows = buildDoctorRows(
     launchProbes({
-      trust: { cwd: '/agents/ava', configPath: '/home/kc/.claude.json', accepted: false, reason: 'unreadable-config', matchedKey: '' },
+      trust: { cwd: '/agents/agent-a', configPath: '/home/user/.claude.json', accepted: false, reason: 'unreadable-config', matchedKey: '' },
     }),
   )
   const row = rowById(rows, 'trust')
   assert.strictEqual(row.ok, false, 'an unreadable config must never render as PASS')
   assert.match(row.detail, /not readable JSON/)
-  assert.match(row.detail, /\/agents\/ava/)
+  assert.match(row.detail, /\/agents\/agent-a/)
   assert.ok(row.fix.length > 0, 'a failing row always carries a fix')
 })
 
@@ -1070,42 +1070,42 @@ test('probeFolderTrust: the trust flag is read from the file BESIDE the config d
   // opens $HOME/.claude.json; $HOME/.claude/.claude.json is the decoy nothing
   // reads, and answering from it is a silent wrong answer in either direction.
   const files: Record<string, string> = {
-    '/home/kc/.claude.json': JSON.stringify({ projects: { '/agents/ava': { hasTrustDialogAccepted: true } } }),
-    '/home/kc/.claude/.claude.json': JSON.stringify({ projects: { '/agents/ava': { hasTrustDialogAccepted: false } } }),
+    '/home/user/.claude.json': JSON.stringify({ projects: { '/agents/agent-a': { hasTrustDialogAccepted: true } } }),
+    '/home/user/.claude/.claude.json': JSON.stringify({ projects: { '/agents/agent-a': { hasTrustDialogAccepted: false } } }),
   }
   const readFile = (p: string) => (files[p] === undefined ? null : files[p])
-  const live = probeFolderTrust({ env: {}, home: '/home/kc', cwd: '/agents/ava', readFile })
-  assert.equal(live.configPath, '/home/kc/.claude.json')
+  const live = probeFolderTrust({ env: {}, home: '/home/user', cwd: '/agents/agent-a', readFile })
+  assert.equal(live.configPath, '/home/user/.claude.json')
   assert.equal(live.accepted, true)
   // And when CLAUDE_CONFIG_DIR IS set, the file really does live in there.
   const overridden = probeFolderTrust({
-    env: { CLAUDE_CONFIG_DIR: '/home/kc/.claude' },
-    home: '/home/kc',
-    cwd: '/agents/ava',
+    env: { CLAUDE_CONFIG_DIR: '/home/user/.claude' },
+    home: '/home/user',
+    cwd: '/agents/agent-a',
     readFile,
   })
-  assert.equal(overridden.configPath, '/home/kc/.claude/.claude.json')
+  assert.equal(overridden.configPath, '/home/user/.claude/.claude.json')
   assert.equal(overridden.accepted, false)
   assert.equal(overridden.reason, 'not-accepted')
 })
 
 test('probeFolderTrust: a win32 cwd counts as trusted under either slash spelling', () => {
-  const raw = JSON.stringify({ projects: { 'C:/agents/ava': { hasTrustDialogAccepted: true } } })
+  const raw = JSON.stringify({ projects: { 'C:/agents/agent-a': { hasTrustDialogAccepted: true } } })
   const probe = probeFolderTrust({
-    env: { CLAUDE_CONFIG_DIR: 'C:\\Users\\kc\\.claude' },
-    home: 'C:\\Users\\kc',
-    cwd: 'C:\\agents\\ava',
+    env: { CLAUDE_CONFIG_DIR: 'C:\\Users\\user\\.claude' },
+    home: 'C:\\Users\\user',
+    cwd: 'C:\\agents\\agent-a',
     readFile: () => raw,
   })
   assert.equal(probe.accepted, true, 'the seed writes both spellings, so either one is the answer')
-  assert.equal(probe.matchedKey, 'C:/agents/ava')
+  assert.equal(probe.matchedKey, 'C:/agents/agent-a')
 })
 
 test('probeFolderTrust: an absent or corrupt config file reports why, never a cheerful false pass', () => {
-  const absent = probeFolderTrust({ env: {}, home: '/home/kc', cwd: '/w', readFile: () => null })
+  const absent = probeFolderTrust({ env: {}, home: '/home/user', cwd: '/w', readFile: () => null })
   assert.equal(absent.accepted, false)
   assert.equal(absent.reason, 'no-config-file')
-  const corrupt = probeFolderTrust({ env: {}, home: '/home/kc', cwd: '/w', readFile: () => 'not json{' })
+  const corrupt = probeFolderTrust({ env: {}, home: '/home/user', cwd: '/w', readFile: () => 'not json{' })
   assert.equal(corrupt.accepted, false)
   assert.equal(corrupt.reason, 'unreadable-config')
 })
@@ -1121,11 +1121,11 @@ test('probeFolderTrust: a config path that cannot even be NAMED reports the unkn
   const probe = probeFolderTrust({
     env: {},
     home: '',
-    cwd: '/agents/ava',
+    cwd: '/agents/agent-a',
     // A config file that WOULD say yes, to make the wrong answer available.
     readFile: () => {
       reads++
-      return JSON.stringify({ projects: { '/agents/ava': { hasTrustDialogAccepted: true } } })
+      return JSON.stringify({ projects: { '/agents/agent-a': { hasTrustDialogAccepted: true } } })
     },
   })
   assert.strictEqual(probe.accepted, false, 'an unlocatable config file is an unknown, never an acceptance')
@@ -1211,7 +1211,7 @@ test('probeFolderTrust: an unresolvable cwd compares as itself, and the default 
   const raw = JSON.stringify({ projects: { '/no/such/folder/hoai-f1': { hasTrustDialogAccepted: true } } })
   let probe: ReturnType<typeof probeFolderTrust> | null = null
   assert.doesNotThrow(() => {
-    probe = probeFolderTrust({ env: {}, home: '/home/kc', cwd: '/no/such/folder/hoai-f1', readFile: () => raw })
+    probe = probeFolderTrust({ env: {}, home: '/home/user', cwd: '/no/such/folder/hoai-f1', readFile: () => raw })
   })
   assert.strictEqual(probe!.accepted, true, 'the literal spelling is still the answer when nothing resolves')
 })
@@ -1242,13 +1242,13 @@ test('doctor trust row: a symlinked workdir no longer renders FAIL, so preflight
 test('doctor bypass row: an unsuppressed bypass warning is a FAIL naming settings.json and the fix', () => {
   const rows = buildDoctorRows(
     launchProbes({
-      bypass: { settingsPath: '/home/kc/.claude/settings.json', accepted: false, reason: 'not-set' },
+      bypass: { settingsPath: '/home/user/.claude/settings.json', accepted: false, reason: 'not-set' },
     }),
   )
   const row = rowById(rows, 'bypass')
   assert.strictEqual(row.ok, false, 'an unsuppressed prompt must never render as PASS')
   assert.match(row.detail, /skipDangerousModePermissionPrompt/)
-  assert.match(row.detail, /\/home\/kc\/\.claude\/settings\.json/)
+  assert.match(row.detail, /\/home\/user\/\.claude\/settings\.json/)
   assert.match(row.detail, /default answer is exit/)
   assert.match(row.fix, /hoai/)
 })
@@ -1260,21 +1260,21 @@ test('probeBypassPrompt: settings.json is read from the config dir, CLAUDE_CONFI
     return null
   }
   assert.equal(
-    probeBypassPrompt({ env: {}, home: '/home/kc', readFile }).settingsPath,
-    '/home/kc/.claude/settings.json',
+    probeBypassPrompt({ env: {}, home: '/home/user', readFile }).settingsPath,
+    '/home/user/.claude/settings.json',
   )
   assert.equal(
-    probeBypassPrompt({ env: { CLAUDE_CONFIG_DIR: '/etc/claude' }, home: '/home/kc', readFile }).settingsPath,
+    probeBypassPrompt({ env: { CLAUDE_CONFIG_DIR: '/etc/claude' }, home: '/home/user', readFile }).settingsPath,
     '/etc/claude/settings.json',
   )
-  assert.deepEqual(seen, ['/home/kc/.claude/settings.json', '/etc/claude/settings.json'])
+  assert.deepEqual(seen, ['/home/user/.claude/settings.json', '/etc/claude/settings.json'])
 })
 
 test('probeBypassPrompt: only skipDangerousModePermissionPrompt === true counts as suppressed', () => {
   const at = (value: unknown) =>
     probeBypassPrompt({
       env: {},
-      home: '/home/kc',
+      home: '/home/user',
       readFile: () => JSON.stringify(value === undefined ? {} : { skipDangerousModePermissionPrompt: value }),
     })
   assert.equal(at(true).accepted, true)
@@ -1282,7 +1282,7 @@ test('probeBypassPrompt: only skipDangerousModePermissionPrompt === true counts 
   assert.equal(at('true').accepted, false, 'a string is not the boolean Claude Code checks')
   assert.equal(at(undefined).accepted, false)
   assert.equal(at(undefined).reason, 'not-set')
-  assert.equal(probeBypassPrompt({ env: {}, home: '/home/kc', readFile: () => null }).reason, 'no-settings-file')
+  assert.equal(probeBypassPrompt({ env: {}, home: '/home/user', readFile: () => null }).reason, 'no-settings-file')
 })
 
 // ── Startup gate row ─────────────────────────────────────────────────────────
@@ -1378,20 +1378,20 @@ test('probeGateStrategy: win32 reports the console helper and never looks for ex
 test('doctor incumbent row: a blocking same-cwd claude is a FAIL naming the pid and how to clear it', () => {
   const rows = buildDoctorRows(
     launchProbes({
-      incumbent: { cwd: '/agents/ava', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true },
+      incumbent: { cwd: '/agents/agent-a', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true },
     }),
   )
   const row = rowById(rows, 'incumbent')
   assert.strictEqual(row.ok, false, 'a held folder must never render as PASS')
   assert.match(row.detail, /4242/)
-  assert.match(row.detail, /\/agents\/ava/)
+  assert.match(row.detail, /\/agents\/agent-a/)
   assert.match(row.fix, /kill 4242/)
 })
 
 test('doctor incumbent row: an unreadable-cwd hit does NOT fail the row and is mentioned in the detail', () => {
   const rows = buildDoctorRows(
     launchProbes({
-      incumbent: { cwd: '/agents/ava', hit: { pid: 77, reason: 'unreadable-cwd' }, blocks: false },
+      incumbent: { cwd: '/agents/agent-a', hit: { pid: 77, reason: 'unreadable-cwd' }, blocks: false },
     }),
   )
   const row = rowById(rows, 'incumbent')
@@ -1411,7 +1411,7 @@ test('doctor incumbent row: the unreadable-cwd branch never promises a wait, bec
   // predicting the exact symptom F8 had just removed, and pointing at a pid to
   // kill for no reason.
   const rows = buildDoctorRows(
-    launchProbes({ incumbent: { cwd: '/agents/ava', hit: { pid: 77, reason: 'unreadable-cwd' }, blocks: false } }),
+    launchProbes({ incumbent: { cwd: '/agents/agent-a', hit: { pid: 77, reason: 'unreadable-cwd' }, blocks: false } }),
   )
   const row = rowById(rows, 'incumbent')
   assert.strictEqual(row.ok, true)
@@ -1421,23 +1421,23 @@ test('doctor incumbent row: the unreadable-cwd branch never promises a wait, bec
 
   // The BLOCKING branch is the one that still waits, and it still says so.
   const blocked = buildDoctorRows(
-    launchProbes({ incumbent: { cwd: '/agents/ava', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true } }),
+    launchProbes({ incumbent: { cwd: '/agents/agent-a', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true } }),
   )
   assert.match(rowById(blocked, 'incumbent').detail, /hoai waits for it/)
 })
 
 test('probeIncumbent: an injected process table classifies through incumbentBlocks', () => {
   const holding = probeIncumbent({
-    cwd: '/agents/ava',
+    cwd: '/agents/agent-a',
     uid: 501,
     ownPid: 9,
-    listProcesses: () => [{ pid: 4242, uid: 501, comm: 'claude', cwd: '/agents/ava' }],
+    listProcesses: () => [{ pid: 4242, uid: 501, comm: 'claude', cwd: '/agents/agent-a' }],
   })
   assert.deepEqual(holding.hit, { pid: 4242, reason: 'same-cwd' })
   assert.equal(holding.blocks, true)
   // An unreadable cwd is a hit that does not block.
   const unknown = probeIncumbent({
-    cwd: '/agents/ava',
+    cwd: '/agents/agent-a',
     uid: 501,
     ownPid: 9,
     listProcesses: () => [{ pid: 77, uid: 501, comm: 'claude', cwd: null }],
@@ -1445,7 +1445,7 @@ test('probeIncumbent: an injected process table classifies through incumbentBloc
   assert.equal(unknown.hit?.reason, 'unreadable-cwd')
   assert.equal(unknown.blocks, false)
   // Nothing at all.
-  const clear = probeIncumbent({ cwd: '/agents/ava', uid: 501, ownPid: 9, listProcesses: () => [] })
+  const clear = probeIncumbent({ cwd: '/agents/agent-a', uid: 501, ownPid: 9, listProcesses: () => [] })
   assert.equal(clear.hit, null)
   assert.equal(clear.blocks, false)
 })
@@ -1461,12 +1461,12 @@ test('probeIncumbent: the doctor never reports its OWN claude session as the inc
   // defaultListProcesses now reports) is what tells the caller apart from a
   // rival, so the list it is given has to CONTAIN the caller's own row.
   const ownSession = [
-    { pid: 77299, ppid: 1, uid: 501, comm: 'claude', cwd: '/agents/ava' },
-    { pid: 77400, ppid: 77299, uid: 501, comm: 'bash', cwd: '/agents/ava' },
-    { pid: 8100, ppid: 77400, uid: 501, comm: 'node', cwd: '/agents/ava' },
+    { pid: 77299, ppid: 1, uid: 501, comm: 'claude', cwd: '/agents/agent-a' },
+    { pid: 77400, ppid: 77299, uid: 501, comm: 'bash', cwd: '/agents/agent-a' },
+    { pid: 8100, ppid: 77400, uid: 501, comm: 'node', cwd: '/agents/agent-a' },
   ]
   const mine = probeIncumbent({
-    cwd: '/agents/ava',
+    cwd: '/agents/agent-a',
     uid: 501,
     ownPid: 8100,
     listProcesses: () => ownSession,
@@ -1477,10 +1477,10 @@ test('probeIncumbent: the doctor never reports its OWN claude session as the inc
   // A stranger in the same folder is still found, so the exclusion is not a
   // way of never seeing anything.
   const rival = probeIncumbent({
-    cwd: '/agents/ava',
+    cwd: '/agents/agent-a',
     uid: 501,
     ownPid: 8100,
-    listProcesses: () => [...ownSession, { pid: 9001, ppid: 1, uid: 501, comm: 'claude', cwd: '/agents/ava' }],
+    listProcesses: () => [...ownSession, { pid: 9001, ppid: 1, uid: 501, comm: 'claude', cwd: '/agents/agent-a' }],
   })
   assert.deepEqual(rival.hit, { pid: 9001, reason: 'same-cwd' }, 'a claude that is not ours still blocks')
   assert.equal(rival.blocks, true)
@@ -1488,7 +1488,7 @@ test('probeIncumbent: the doctor never reports its OWN claude session as the inc
 
 test('probeIncumbent: a process list that cannot be read is not evidence of an incumbent', () => {
   const probe = probeIncumbent({
-    cwd: '/agents/ava',
+    cwd: '/agents/agent-a',
     uid: 501,
     ownPid: 9,
     listProcesses: () => {
@@ -1568,7 +1568,7 @@ test('preflightVerdict: an UNPROVEN row gates exactly as ok:null always did', ()
 test('preflightVerdict: a failing launch row fails the gate like any other non-required row', () => {
   const rows = buildDoctorRows(
     launchProbes({
-      trust: { cwd: '/agents/ava', configPath: '/home/kc/.claude.json', accepted: false, reason: 'no-entry', matchedKey: '' },
+      trust: { cwd: '/agents/agent-a', configPath: '/home/user/.claude.json', accepted: false, reason: 'no-entry', matchedKey: '' },
     }),
   )
   const verdict = preflightVerdict(rows)
@@ -1578,10 +1578,10 @@ test('preflightVerdict: a failing launch row fails the gate like any other non-r
 
 test('buildDoctorRows: no em or en dashes in the launch rows or an unproven table', () => {
   const broken = launchProbes({
-    trust: { cwd: '/agents/ava', configPath: '/home/kc/.claude.json', accepted: false, reason: 'not-accepted', matchedKey: '/agents/ava' },
-    bypass: { settingsPath: '/home/kc/.claude/settings.json', accepted: false, reason: 'no-settings-file' },
+    trust: { cwd: '/agents/agent-a', configPath: '/home/user/.claude.json', accepted: false, reason: 'not-accepted', matchedKey: '/agents/agent-a' },
+    bypass: { settingsPath: '/home/user/.claude/settings.json', accepted: false, reason: 'no-settings-file' },
     gate: { needed: true, method: 'clone', helper: 'expect', expectPath: '' },
-    incumbent: { cwd: '/agents/ava', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true },
+    incumbent: { cwd: '/agents/agent-a', hit: { pid: 4242, reason: 'same-cwd' }, blocks: true },
     liveMarker: { exists: false, ageMs: null },
   })
   for (const probes of [launchProbes({ liveMarker: { exists: false, ageMs: null } }), broken]) {
@@ -1603,10 +1603,10 @@ test('buildDoctorRows: no em or en dashes in the launch rows or an unproven tabl
 // Claude Code folder, which is every non-technical owner's machine.
 
 test('ancestorDirs: nearest first, root included, in the path own separator style', () => {
-  assert.deepEqual(ancestorDirs('/Users/kc/.bgos-agent/12-workspace'), ['/Users/kc/.bgos-agent', '/Users/kc', '/Users', '/'])
-  assert.deepEqual(ancestorDirs('/Users/kc/'), ['/Users', '/'])
-  assert.deepEqual(ancestorDirs('C:\\Users\\kc\\agent'), ['C:\\Users\\kc', 'C:\\Users', 'C:\\'])
-  assert.deepEqual(ancestorDirs('C:/Users/kc'), ['C:/Users', 'C:/'])
+  assert.deepEqual(ancestorDirs('/Users/user/.bgos-agent/12-workspace'), ['/Users/user/.bgos-agent', '/Users/user', '/Users', '/'])
+  assert.deepEqual(ancestorDirs('/Users/user/'), ['/Users', '/'])
+  assert.deepEqual(ancestorDirs('C:\\Users\\user\\agent'), ['C:\\Users\\user', 'C:\\Users', 'C:\\'])
+  assert.deepEqual(ancestorDirs('C:/Users/user'), ['C:/Users', 'C:/'])
   // Nothing above a root, and a bare name has no ancestors to claim.
   assert.deepEqual(ancestorDirs('/'), [])
   assert.deepEqual(ancestorDirs('relative'), [])
@@ -1616,18 +1616,18 @@ test('ancestorDirs: nearest first, root included, in the path own separator styl
 test('probeFolderTrust: a folder under a TRUSTED ANCESTOR is trusted, because that is how Claude Code behaves', () => {
   // Measured on 2.1.278: a brand new folder under a trusted /private/tmp went
   // straight past the trust dialog, while a sibling outside it still got one.
-  const raw = JSON.stringify({ projects: { '/Users/kc/hoai-agents': { hasTrustDialogAccepted: true } } })
+  const raw = JSON.stringify({ projects: { '/Users/user/hoai-agents': { hasTrustDialogAccepted: true } } })
   const probe = probeFolderTrust({
     env: {},
-    home: '/Users/kc',
-    cwd: '/Users/kc/hoai-agents/athena',
+    home: '/Users/user',
+    cwd: '/Users/user/hoai-agents/agent-k',
     readFile: () => raw,
     resolvePath: (p: string) => p,
   })
   assert.strictEqual(probe.accepted, true)
   assert.equal(probe.reason, 'accepted')
-  assert.equal(probe.inheritedFrom, '/Users/kc/hoai-agents')
-  assert.equal(probe.cwd, '/Users/kc/hoai-agents/athena', 'the row still names the folder that was asked about')
+  assert.equal(probe.inheritedFrom, '/Users/user/hoai-agents')
+  assert.equal(probe.cwd, '/Users/user/hoai-agents/agent-k', 'the row still names the folder that was asked about')
 })
 
 test('probeFolderTrust: a trusted ancestor wins even over an EXPLICIT false entry on the folder itself', () => {
@@ -1704,12 +1704,12 @@ test('resolveLaunchFolder: a STALE pin in cwd for another agent does not outrank
 })
 
 test('doctor trust row: an UNNAMED folder renders UNPROVEN with what was seen, and does not abort the install', () => {
-  const trust = { cwd: '/Users/kc', configPath: '/Users/kc/.claude.json', accepted: false, reason: 'no-entry', matchedKey: '' }
-  const rows = buildDoctorRows(healthyProbes({ trust, launchFolder: { dir: '/Users/kc', source: 'cwd-unpinned' } }))
+  const trust = { cwd: '/Users/user', configPath: '/Users/user/.claude.json', accepted: false, reason: 'no-entry', matchedKey: '' }
+  const rows = buildDoctorRows(healthyProbes({ trust, launchFolder: { dir: '/Users/user', source: 'cwd-unpinned' } }))
   const row = rows.find((r) => r.id === 'trust')!
   assert.strictEqual(row.ok, UNPROVEN)
   assert.match(row.detail, /no agent folder was named/)
-  assert.match(row.detail, /\/Users\/kc/)
+  assert.match(row.detail, /\/Users\/user/)
   assert.match(row.detail, /no-entry/, 'what was actually seen stays on the record')
   // The table prints Fix lines for FAIL rows only, so the remedy must live in the detail.
   assert.match(row.detail, /Pass --workdir <the agent folder>/)
@@ -1736,20 +1736,20 @@ test('doctor trust row: a NAMED folder that is not trusted still FAILs and still
 
 test('doctor trust row: inherited trust PASSes and says which parent it came through', () => {
   const trust = {
-    cwd: '/Users/kc/hoai-agents/athena',
-    configPath: '/Users/kc/.claude.json',
+    cwd: '/Users/user/hoai-agents/agent-k',
+    configPath: '/Users/user/.claude.json',
     accepted: true,
     reason: 'accepted',
-    matchedKey: '/Users/kc/hoai-agents',
-    inheritedFrom: '/Users/kc/hoai-agents',
+    matchedKey: '/Users/user/hoai-agents',
+    inheritedFrom: '/Users/user/hoai-agents',
   }
   const row = buildDoctorRows(healthyProbes({ trust, launchFolder: { dir: trust.cwd, source: 'cwd-pin' } })).find((r) => r.id === 'trust')!
   assert.strictEqual(row.ok, true)
-  assert.match(row.detail, /through its trusted parent \/Users\/kc\/hoai-agents/)
+  assert.match(row.detail, /through its trusted parent \/Users\/user\/hoai-agents/)
 })
 
 test('the desktop one-click preflight, end to end through the pure parts: HOME as cwd, only the id known, workspace seeded by pairing', () => {
-  const home = '/Users/kc'
+  const home = '/Users/user'
   const workspace = `${home}/.bgos-agent/936-workspace`
   const launchFolder = resolveLaunchFolder({ cwd: home, home, assistantId: '936', readPin: (dir: string) => (dir === workspace ? '936' : '') })
   assert.equal(launchFolder.dir, workspace, 'the doctor must check the agent folder, not the folder it happens to stand in')
@@ -1998,7 +1998,7 @@ test('doctor: the credentials row prints the home and where it came from, in eve
 
 test('doctor: probeCredentials reads the home, its source, and whether this folder would be refused', () => {
   const root = scratchDir('doctor-home-')
-  const agentHome = join(root, 'hoai-agents', 'ava')
+  const agentHome = join(root, 'hoai-agents', 'agent-a')
   const repo = join(root, 'code', 'repo')
   mkdirSync(join(root, '.bgos-agent'), { recursive: true })
   mkdirSync(agentHome, { recursive: true })

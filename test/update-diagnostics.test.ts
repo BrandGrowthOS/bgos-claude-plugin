@@ -26,8 +26,8 @@ import {
   scrubString,
 } from '../lib/update-diagnostics.mjs'
 
-const HOME_WIN = 'C:\\Users\\karim'
-const HOME_MAC = '/Users/fitecho'
+const HOME_WIN = 'C:\\Users\\winuser'
+const HOME_MAC = '/Users/macuser'
 const PAIR_TOKEN = 'pair_Zk3xQ9vL2mN8pR4sT7uW1yA5bC6dE0fG9hJ2kL4mN6pQ'
 const SESSION_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4NzEiLCJpYXQiOjE3MjQ1fQ.s3cr3tS1gnatur3Valu3Here'
 const API_KEY = 'sk-ant-api03-Abcdefghijklmnopqrstuvwxyz0123456789abcdefghij'
@@ -35,7 +35,7 @@ const HEX_TOKEN = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00
 const B64URL_TOKEN = 'Zk3xQ9vL2mN8pR4sT7uW1yA5bC6dE0fG9hJ2kL4mN6pQrS8t'
 
 test('scrubString: secrets from the secret-scan ruleset are masked', () => {
-  const opts = { home: HOME_MAC, username: 'fitecho' }
+  const opts = { home: HOME_MAC, username: 'macuser' }
   const cases: Array<[string, string]> = [
     [`key ${API_KEY} in stderr`, API_KEY],
     ['token=' + PAIR_TOKEN, PAIR_TOKEN],
@@ -56,36 +56,36 @@ test('scrubString: secrets from the secret-scan ruleset are masked', () => {
 })
 
 test('scrubString: a bare pairing token anywhere in prose is masked', () => {
-  const out = scrubString(`daemon said ${PAIR_TOKEN} was rejected`, { home: HOME_MAC, username: 'fitecho' })
+  const out = scrubString(`daemon said ${PAIR_TOKEN} was rejected`, { home: HOME_MAC, username: 'macuser' })
   assert.ok(!out.includes(PAIR_TOKEN))
   assert.equal(out, 'daemon said <redacted> was rejected')
 })
 
 test('scrubString: home directories and user folders collapse to ~ and the username to <user>', () => {
   const win = scrubString(
-    `cannot write C:\\Users\\karim\\.bgos-agent\\watcher\\credentials.json (user karim)`,
-    { home: HOME_WIN, username: 'karim' },
+    `cannot write C:\\Users\\winuser\\.bgos-agent\\watcher\\credentials.json (user winuser)`,
+    { home: HOME_WIN, username: 'winuser' },
   )
-  assert.ok(!win.includes('karim'), win)
+  assert.ok(!win.includes('winuser'), win)
   assert.ok(win.includes('~\\.bgos-agent\\watcher\\credentials.json'), win)
   assert.ok(win.includes('<user>'), win)
 
-  const mac = scrubString(`/Users/fitecho/agents/athena and /home/fitecho/x`, {
+  const mac = scrubString(`/Users/macuser/agents/agent-a and /home/macuser/x`, {
     home: HOME_MAC,
-    username: 'fitecho',
+    username: 'macuser',
   })
-  assert.ok(!mac.includes('fitecho'), mac)
-  assert.equal(mac, '~/agents/athena and ~/x')
+  assert.ok(!mac.includes('macuser'), mac)
+  assert.equal(mac, '~/agents/agent-a and ~/x')
 
   // A foreign user folder (not this home) is still collapsed: it identifies someone.
-  const other = scrubString('/Users/someoneelse/project', { home: HOME_MAC, username: 'fitecho' })
+  const other = scrubString('/Users/someoneelse/project', { home: HOME_MAC, username: 'macuser' })
   assert.equal(other, '~/project')
-  const forward = scrubString('C:/Users/Karim/proj', { home: HOME_WIN, username: 'karim' })
+  const forward = scrubString('C:/Users/Winuser/proj', { home: HOME_WIN, username: 'winuser' })
   assert.equal(forward, '~/proj')
 })
 
 test('scrubString: ordinary text, versions, step tokens and short ids survive untouched', () => {
-  const opts = { home: HOME_MAC, username: 'fitecho' }
+  const opts = { home: HOME_MAC, username: 'macuser' }
   for (const plain of [
     'update_plugin: exit 1',
     'already at the latest version (0.38.3)',
@@ -118,7 +118,7 @@ test('scrubDiagnostics: secret-named keys lose their values whatever the shape',
       nested: { access_token: 'y', keep: 'fine' },
       list: [{ secret: 'z', ok: 1 }],
     },
-    { home: HOME_MAC, username: 'fitecho' },
+    { home: HOME_MAC, username: 'macuser' },
   ) as Record<string, unknown>
   const json = JSON.stringify(out)
   for (const leaked of ['short', '"k"', 'k2', 'Basic abc', 'sid=1', '"x"', '"p"', PAIR_TOKEN, '"y"', '"z"']) {
@@ -133,18 +133,18 @@ test('scrubDiagnostics: the seeded bundle leaves with none of the secrets or ide
   const bundle = {
     signature: { cause: 'update_plugin:exit_1', installMethod: 'marketplace', platform: 'win32' },
     steps: [
-      { id: 's3', kind: 'update_plugin', state: 'failed', message: `stderr: fetch failed for ${API_KEY} at C:\\Users\\karim\\.claude\\plugins` },
-      { id: 's4', kind: 'rollback', state: 'ok', message: `restored /Users/fitecho/.claude/plugins/cache using ${PAIR_TOKEN}` },
+      { id: 's3', kind: 'update_plugin', state: 'failed', message: `stderr: fetch failed for ${API_KEY} at C:\\Users\\winuser\\.claude\\plugins` },
+      { id: 's4', kind: 'rollback', state: 'ok', message: `restored /Users/macuser/.claude/plugins/cache using ${PAIR_TOKEN}` },
     ],
     context: {
       cliVersion: '2.1.241',
-      env: { HOME: 'C:\\Users\\karim', USERNAME: 'karim', BGOS_PAIRING_TOKEN: PAIR_TOKEN },
-      note: `owner karim, jwt ${SESSION_TOKEN}, hex ${HEX_TOKEN}`,
+      env: { HOME: 'C:\\Users\\winuser', USERNAME: 'winuser', BGOS_PAIRING_TOKEN: PAIR_TOKEN },
+      note: `owner winuser, jwt ${SESSION_TOKEN}, hex ${HEX_TOKEN}`,
     },
   }
-  const out = scrubDiagnostics(bundle, { home: HOME_WIN, username: 'karim' })
+  const out = scrubDiagnostics(bundle, { home: HOME_WIN, username: 'winuser' })
   const json = JSON.stringify(out)
-  for (const forbidden of [PAIR_TOKEN, API_KEY, SESSION_TOKEN, HEX_TOKEN, 'karim', 'fitecho', 'C:\\\\Users\\\\', '/Users/']) {
+  for (const forbidden of [PAIR_TOKEN, API_KEY, SESSION_TOKEN, HEX_TOKEN, 'winuser', 'macuser', 'C:\\\\Users\\\\', '/Users/']) {
     assert.ok(!json.includes(forbidden), `bundle still carries ${forbidden}: ${json}`)
   }
   // The structure and the harmless facts survive.
@@ -173,16 +173,16 @@ test('scrubDiagnostics: arrays cap at the item limit and the total size stays un
 })
 
 test('scrubDiagnostics: non-object values, cycles and odd types never throw', () => {
-  const opts = { home: HOME_MAC, username: 'fitecho' }
+  const opts = { home: HOME_MAC, username: 'macuser' }
   assert.equal(scrubDiagnostics(null, opts), null)
   assert.equal(scrubDiagnostics(42, opts), 42)
-  assert.equal(scrubDiagnostics(`/Users/fitecho`, opts), '~')
+  assert.equal(scrubDiagnostics(`/Users/macuser`, opts), '~')
   const cyclic: Record<string, unknown> = { a: 1 }
   cyclic.self = cyclic
   const out = scrubDiagnostics(cyclic, opts) as Record<string, unknown>
   assert.equal(out.a, 1)
   assert.equal(out.self, '<cycle>')
-  const odd = scrubDiagnostics({ d: new Date(0), f: () => 1, u: undefined, big: 10n, e: new Error('boom at /Users/fitecho/x') }, opts) as Record<string, unknown>
+  const odd = scrubDiagnostics({ d: new Date(0), f: () => 1, u: undefined, big: 10n, e: new Error('boom at /Users/macuser/x') }, opts) as Record<string, unknown>
   assert.equal(typeof odd.d, 'string')
   assert.equal(odd.f, undefined)
   assert.equal(odd.big, '10')
@@ -233,7 +233,7 @@ test('buildFailureDiagnostics: signature + steps + context, cause from the faili
   }
   const result = {
     ok: false,
-    failedStep: { id: 's3', kind: 'update_plugin', message: `claude exited with code 1: token ${PAIR_TOKEN} at /Users/fitecho/.claude` },
+    failedStep: { id: 's3', kind: 'update_plugin', message: `claude exited with code 1: token ${PAIR_TOKEN} at /Users/macuser/.claude` },
     rolledBack: true,
     targetVersion: '0.39.0',
     installedVersion: '0.38.3',
@@ -246,7 +246,7 @@ test('buildFailureDiagnostics: signature + steps + context, cause from the faili
   const diag = buildFailureDiagnostics({
     plan,
     result,
-    state: { runningVersion: '0.38.3', agents: [{ assistantId: '871', cwd: '/Users/fitecho/agents/athena' }] },
+    state: { runningVersion: '0.38.3', agents: [{ assistantId: '871', cwd: '/Users/macuser/agents/agent-a' }] },
     platform: 'darwin',
     installMethod: 'marketplace',
     pluginVersion: '0.38.3',
@@ -254,7 +254,7 @@ test('buildFailureDiagnostics: signature + steps + context, cause from the faili
     cliVersion: '2.1.241',
     nodeVersion: 'v22.1.0',
     home: HOME_MAC,
-    username: 'fitecho',
+    username: 'macuser',
   })
   assert.deepEqual(diag.signature, {
     cause: 'update_plugin:exit_1',
@@ -276,7 +276,7 @@ test('buildFailureDiagnostics: signature + steps + context, cause from the faili
   assert.equal(diag.context.rolledBack, true)
   const json = JSON.stringify(diag)
   assert.ok(!json.includes(PAIR_TOKEN))
-  assert.ok(!json.includes('fitecho'))
+  assert.ok(!json.includes('macuser'))
   assert.ok(!json.includes('/Users/'))
 })
 

@@ -60,7 +60,7 @@ import {
 import { detectSupervision, resolveSupervision } from '../lib/update-readiness'
 import { detectSupervisor, resolveAgentSupervisor } from '../lib/agent-inventory.mjs'
 
-const HOME = '/home/kc'
+const HOME = '/home/user'
 const AGENTS_DIR = launchAgentsDir(HOME)
 const UNITS_DIR = systemdUserDir(HOME)
 
@@ -171,32 +171,32 @@ test('parseLaunchctlList: the header is not a job, a job with no pid still is', 
 test('parseSystemctlUnitList: names only, bullets stripped, non-services ignored', () => {
   const text = [
     '● bgos-agent-912.service loaded failed failed BGOS agent',
-    'hoai-vexa.service loaded active running HOAI',
+    'hoai-agent-q.service loaded active running HOAI',
     'dbus.socket loaded active listening D-Bus',
     '',
   ].join('\n')
   const loaded = parseSystemctlUnitList(text)
-  assert.deepEqual([...loaded].sort(), ['bgos-agent-912.service', 'hoai-vexa.service'])
+  assert.deepEqual([...loaded].sort(), ['bgos-agent-912.service', 'hoai-agent-q.service'])
 })
 
 test('parseLaunchdJobJson: identity-bearing fields only; junk and a label-less job are null', () => {
   const job = parseLaunchdJobJson(
     plistJson({
       label: 'ai.bgos.session.910',
-      programArguments: ['/bin/bash', '/home/kc/.bgos-session-910/keepalive.sh'],
-      workingDirectory: '/home/kc/Voxor/Vexa',
-      stdout: '/home/kc/.bgos-session-910/agent.out.log',
-      stderr: '/home/kc/.bgos-session-910/agent.err.log',
+      programArguments: ['/bin/bash', '/home/user/.bgos-session-910/keepalive.sh'],
+      workingDirectory: '/home/user/Projects/Agent-Q',
+      stdout: '/home/user/.bgos-session-910/agent.out.log',
+      stderr: '/home/user/.bgos-session-910/agent.err.log',
     }),
   )
   assert.equal(job?.handle, 'ai.bgos.session.910')
-  assert.equal(job?.workingDirectory, '/home/kc/Voxor/Vexa')
+  assert.equal(job?.workingDirectory, '/home/user/Projects/Agent-Q')
   assert.deepEqual(job?.paths, [
     '/bin/bash',
-    '/home/kc/.bgos-session-910/keepalive.sh',
-    '/home/kc/.bgos-session-910/agent.out.log',
-    '/home/kc/.bgos-session-910/agent.err.log',
-    '/home/kc/Voxor/Vexa',
+    '/home/user/.bgos-session-910/keepalive.sh',
+    '/home/user/.bgos-session-910/agent.out.log',
+    '/home/user/.bgos-session-910/agent.err.log',
+    '/home/user/Projects/Agent-Q',
   ])
   assert.equal(parseLaunchdJobJson('not json'), null)
   assert.equal(parseLaunchdJobJson('[]'), null)
@@ -206,22 +206,22 @@ test('parseLaunchdJobJson: identity-bearing fields only; junk and a label-less j
 
 test('parseSystemdUnitFile: directive values, comments skipped, name comes from the file', () => {
   const job = parseSystemdUnitFile(
-    'hoai-vexa.service',
+    'hoai-agent-q.service',
     [
       '# a comment=not a directive',
       '[Service]',
-      'ExecStart=-/usr/bin/bash /home/kc/.bgos-session-910/keepalive.sh',
-      'WorkingDirectory=/home/kc/Voxor/Vexa',
+      'ExecStart=-/usr/bin/bash /home/user/.bgos-session-910/keepalive.sh',
+      'WorkingDirectory=/home/user/Projects/Agent-Q',
       'Restart=always',
       '',
     ].join('\n'),
   )
-  assert.equal(job?.handle, 'hoai-vexa.service')
-  assert.equal(job?.workingDirectory, '/home/kc/Voxor/Vexa')
+  assert.equal(job?.handle, 'hoai-agent-q.service')
+  assert.equal(job?.workingDirectory, '/home/user/Projects/Agent-Q')
   // An Exec* value is a command line: its tokens are the paths, and systemd's
   // leading prefix character is not part of the executable path.
   assert.equal(job?.paths.includes('/usr/bin/bash'), true)
-  assert.equal(job?.paths.includes('/home/kc/.bgos-session-910/keepalive.sh'), true)
+  assert.equal(job?.paths.includes('/home/user/.bgos-session-910/keepalive.sh'), true)
   assert.equal(job?.paths.includes('always'), false)
   assert.equal(parseSystemdUnitFile('', 'ExecStart=/x'), null)
   assert.equal(parseSystemdUnitFile('x.service', ''), null)
@@ -230,32 +230,32 @@ test('parseSystemdUnitFile: directive values, comments skipped, name comes from 
 // -- matching ---------------------------------------------------------------------------
 
 test('pathIsInside: the dir itself and its children, never a sibling with a shared prefix', () => {
-  assert.equal(pathIsInside('/home/kc/.bgos-agent/912', '/home/kc/.bgos-agent/912'), true)
-  assert.equal(pathIsInside('/home/kc/.bgos-agent/912/run.sh', '/home/kc/.bgos-agent/912'), true)
-  assert.equal(pathIsInside('/home/kc/.bgos-agent/9120/run.sh', '/home/kc/.bgos-agent/912'), false)
+  assert.equal(pathIsInside('/home/user/.bgos-agent/912', '/home/user/.bgos-agent/912'), true)
+  assert.equal(pathIsInside('/home/user/.bgos-agent/912/run.sh', '/home/user/.bgos-agent/912'), true)
+  assert.equal(pathIsInside('/home/user/.bgos-agent/9120/run.sh', '/home/user/.bgos-agent/912'), false)
   assert.equal(pathIsInside('', '/x'), false)
   assert.equal(pathIsInside('/x', ''), false)
 })
 
 test('matchJobToAgent: the state dir is the stronger anchor; a working directory must match EXACTLY', () => {
-  const stateDir = '/home/kc/.bgos-agent/912'
+  const stateDir = '/home/user/.bgos-agent/912'
   const byState = {
     handle: 'anything.at.all',
-    workingDirectory: '/home/kc/elsewhere',
+    workingDirectory: '/home/user/elsewhere',
     paths: ['/bin/bash', `${stateDir}/run.sh`],
   }
-  assert.equal(matchJobToAgent({ job: byState, stateDir, cwd: '/home/kc/agents/ava' }), 'state-dir')
+  assert.equal(matchJobToAgent({ job: byState, stateDir, cwd: '/home/user/agents/agent-a' }), 'state-dir')
   const byCwd = {
     handle: 'ai.bgos.session.912',
-    workingDirectory: '/home/kc/agents/ava',
-    paths: ['/bin/bash', '/home/kc/.bgos-session-912/keepalive.sh'],
+    workingDirectory: '/home/user/agents/agent-a',
+    paths: ['/bin/bash', '/home/user/.bgos-session-912/keepalive.sh'],
   }
-  assert.equal(matchJobToAgent({ job: byCwd, stateDir, cwd: '/home/kc/agents/ava' }), 'working-directory')
+  assert.equal(matchJobToAgent({ job: byCwd, stateDir, cwd: '/home/user/agents/agent-a' }), 'working-directory')
   // A PARENT of the agent's folder is not the agent's folder: a prefix match
   // would hand every agent under ~/agents to one job.
-  assert.equal(matchJobToAgent({ job: byCwd, stateDir, cwd: '/home/kc/agents' }), null)
+  assert.equal(matchJobToAgent({ job: byCwd, stateDir, cwd: '/home/user/agents' }), null)
   assert.equal(matchJobToAgent({ job: byCwd, stateDir, cwd: '' }), null)
-  assert.equal(matchJobToAgent({ job: null, stateDir, cwd: '/home/kc/agents/ava' }), null)
+  assert.equal(matchJobToAgent({ job: null, stateDir, cwd: '/home/user/agents/agent-a' }), null)
 })
 
 test('pickSoleMatch: a stronger anchor wins, a tie at the same strength fails closed', () => {
@@ -276,9 +276,9 @@ test('pickSoleMatch: a stronger anchor wins, a tie at the same strength fails cl
 const SESSION_PLIST = `${AGENTS_DIR}/ai.bgos.session.910.plist`
 const SESSION_JOB = plistJson({
   label: 'ai.bgos.session.910',
-  programArguments: ['/bin/bash', '/home/kc/.bgos-session-910/keepalive.sh'],
-  workingDirectory: '/home/kc/Voxor/Vexa',
-  stdout: '/home/kc/.bgos-session-910/agent.out.log',
+  programArguments: ['/bin/bash', '/home/user/.bgos-session-910/keepalive.sh'],
+  workingDirectory: '/home/user/Projects/Agent-Q',
+  stdout: '/home/user/.bgos-session-910/agent.out.log',
 })
 
 test('darwin: an agent supervised under a BESPOKE label is found by its working directory', () => {
@@ -291,7 +291,7 @@ test('darwin: an agent supervised under a BESPOKE label is found by its working 
       platform: 'darwin',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: host.listDir,
       readFile: host.readFile,
       execSync: host.execSync,
@@ -313,7 +313,7 @@ test('darwin: an agent whose job writes into its state dir is found without any 
       [plist]: plistJson({
         label: 'com.someone.else.901',
         programArguments: ['/bin/bash', `${stateDir}/run.sh`],
-        workingDirectory: '/home/kc/Voxor',
+        workingDirectory: '/home/user/Projects',
       }),
     },
     loadedLaunchd: ['com.someone.else.901'],
@@ -338,7 +338,7 @@ test('darwin: a plist on disk that launchd has NOT loaded is not a restart autho
       platform: 'darwin',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: host.listDir,
       readFile: host.readFile,
       execSync: host.execSync,
@@ -352,7 +352,7 @@ test('darwin: two loaded jobs claiming the same working directory resolve to not
   const host = fakeHost({
     files: {
       [SESSION_PLIST]: SESSION_JOB,
-      [second]: plistJson({ label: 'ai.bgos.session.911', workingDirectory: '/home/kc/Voxor/Vexa' }),
+      [second]: plistJson({ label: 'ai.bgos.session.911', workingDirectory: '/home/user/Projects/Agent-Q' }),
     },
     loadedLaunchd: ['ai.bgos.session.910', 'ai.bgos.session.911'],
   })
@@ -361,7 +361,7 @@ test('darwin: two loaded jobs claiming the same working directory resolve to not
       platform: 'darwin',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: host.listDir,
       readFile: host.readFile,
       execSync: host.execSync,
@@ -397,7 +397,7 @@ test('darwin: a working directory PINNED to another agent never matches (wrong i
   const host = fakeHost({
     files: {
       [SESSION_PLIST]: SESSION_JOB,
-      '/home/kc/Voxor/Vexa/.bgos-agent-id': '777\n',
+      '/home/user/Projects/Agent-Q/.bgos-agent-id': '777\n',
     },
     loadedLaunchd: ['ai.bgos.session.910'],
   })
@@ -406,7 +406,7 @@ test('darwin: a working directory PINNED to another agent never matches (wrong i
       platform: 'darwin',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: host.listDir,
       readFile: host.readFile,
       execSync: host.execSync,
@@ -415,7 +415,7 @@ test('darwin: a working directory PINNED to another agent never matches (wrong i
   )
   // The SAME folder, pinned to this agent, is exactly what we want to match.
   const own = fakeHost({
-    files: { [SESSION_PLIST]: SESSION_JOB, '/home/kc/Voxor/Vexa/.bgos-agent-id': '910\n' },
+    files: { [SESSION_PLIST]: SESSION_JOB, '/home/user/Projects/Agent-Q/.bgos-agent-id': '910\n' },
     loadedLaunchd: ['ai.bgos.session.910'],
   })
   assert.equal(
@@ -423,7 +423,7 @@ test('darwin: a working directory PINNED to another agent never matches (wrong i
       platform: 'darwin',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: own.listDir,
       readFile: own.readFile,
       execSync: own.execSync,
@@ -437,7 +437,7 @@ test('darwin: unreadable job detail, an unsafe label, a bad id and missing probe
     platform: 'darwin',
     home: HOME,
     assistantId: '910',
-    cwd: '/home/kc/Voxor/Vexa',
+    cwd: '/home/user/Projects/Agent-Q',
   }
   const unreadable = fakeHost({
     files: { [SESSION_PLIST]: SESSION_JOB },
@@ -449,7 +449,7 @@ test('darwin: unreadable job detail, an unsafe label, a bad id and missing probe
     null,
   )
   const unsafe = fakeHost({
-    files: { [SESSION_PLIST]: plistJson({ label: 'evil label', workingDirectory: '/home/kc/Voxor/Vexa' }) },
+    files: { [SESSION_PLIST]: plistJson({ label: 'evil label', workingDirectory: '/home/user/Projects/Agent-Q' }) },
     loadedLaunchd: ['ai.bgos.session.910'],
   })
   assert.equal(
@@ -482,7 +482,7 @@ test('win32 resolves nothing: no per-user service namespace exists to ask', () =
       platform: 'win32',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: host.listDir,
       readFile: host.readFile,
       execSync: host.execSync,
@@ -493,27 +493,27 @@ test('win32 resolves nothing: no per-user service namespace exists to ask', () =
 
 // -- the resolver, linux ------------------------------------------------------------------
 
-const UNIT_PATH = `${UNITS_DIR}/vexa-agent.service`
+const UNIT_PATH = `${UNITS_DIR}/agent-q-agent.service`
 const UNIT_BODY = [
   '[Service]',
   'ExecStart=/usr/bin/hoai',
-  'WorkingDirectory=/home/kc/Voxor/Vexa',
+  'WorkingDirectory=/home/user/Projects/Agent-Q',
   'Restart=always',
 ].join('\n')
 
 test('linux: a systemd --user unit under a bespoke NAME is found and only when loaded', () => {
-  const host = fakeHost({ files: { [UNIT_PATH]: UNIT_BODY }, loadedSystemd: ['vexa-agent.service'] })
+  const host = fakeHost({ files: { [UNIT_PATH]: UNIT_BODY }, loadedSystemd: ['agent-q-agent.service'] })
   assert.deepEqual(
     resolveSupervisingService({
       platform: 'linux',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: host.listDir,
       readFile: host.readFile,
       execSync: host.execSync,
     }),
-    { kind: 'systemd', handle: 'vexa-agent.service', via: 'working-directory', file: UNIT_PATH },
+    { kind: 'systemd', handle: 'agent-q-agent.service', via: 'working-directory', file: UNIT_PATH },
   )
   const notLoaded = fakeHost({ files: { [UNIT_PATH]: UNIT_BODY }, loadedSystemd: ['other.service'] })
   assert.equal(
@@ -521,7 +521,7 @@ test('linux: a systemd --user unit under a bespoke NAME is found and only when l
       platform: 'linux',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       listDir: notLoaded.listDir,
       readFile: notLoaded.readFile,
       execSync: notLoaded.execSync,
@@ -561,13 +561,13 @@ test('serviceRestartCommandForHandle: the restart goes THROUGH the supervisor, a
     serviceRestartCommandForHandle({ kind: 'launchd', handle: 'ai.bgos.session.910', uid: 501, delaySeconds: 2 }),
     { file: '/bin/sh', args: ['-c', 'sleep 2 && launchctl kickstart -k gui/501/ai.bgos.session.910'] },
   )
-  assert.deepEqual(serviceRestartCommandForHandle({ kind: 'systemd', handle: 'vexa-agent.service' }), {
+  assert.deepEqual(serviceRestartCommandForHandle({ kind: 'systemd', handle: 'agent-q-agent.service' }), {
     file: 'systemctl',
-    args: ['--user', 'restart', 'vexa-agent.service'],
+    args: ['--user', 'restart', 'agent-q-agent.service'],
   })
   assert.deepEqual(
-    serviceRestartCommandForHandle({ kind: 'systemd', handle: 'vexa-agent.service', delaySeconds: 2 }),
-    { file: 'systemd-run', args: ['--user', '--on-active=2', 'systemctl', '--user', 'restart', 'vexa-agent.service'] },
+    serviceRestartCommandForHandle({ kind: 'systemd', handle: 'agent-q-agent.service', delaySeconds: 2 }),
+    { file: 'systemd-run', args: ['--user', '--on-active=2', 'systemctl', '--user', 'restart', 'agent-q-agent.service'] },
   )
 })
 
@@ -601,7 +601,7 @@ const PARITY_CASES: Array<{
   {
     name: 'bespoke launchd label, matched by working directory',
     platform: 'darwin',
-    cwd: '/home/kc/Voxor/Vexa',
+    cwd: '/home/user/Projects/Agent-Q',
     files: { [SESSION_PLIST]: SESSION_JOB },
     loadedLaunchd: ['ai.bgos.session.910'],
     expectDaemon: 'launchd',
@@ -621,17 +621,17 @@ const PARITY_CASES: Array<{
   {
     name: 'bespoke systemd unit, matched by working directory',
     platform: 'linux',
-    cwd: '/home/kc/Voxor/Vexa',
+    cwd: '/home/user/Projects/Agent-Q',
     files: { [UNIT_PATH]: UNIT_BODY },
-    loadedSystemd: ['vexa-agent.service'],
+    loadedSystemd: ['agent-q-agent.service'],
     expectDaemon: 'systemd',
     expectWatcher: 'service',
-    expectHandle: 'vexa-agent.service',
+    expectHandle: 'agent-q-agent.service',
   },
   {
     name: 'a live hoai launcher, no service anywhere',
     platform: 'darwin',
-    cwd: '/home/kc/Voxor/Vexa',
+    cwd: '/home/user/Projects/Agent-Q',
     files: {},
     supervisorBody: JSON.stringify({ pid: 4242, capabilities: ['relaunch'] }),
     expectDaemon: 'launcher',
@@ -641,7 +641,7 @@ const PARITY_CASES: Array<{
   {
     name: 'nothing supervises this agent',
     platform: 'darwin',
-    cwd: '/home/kc/Voxor/Vexa',
+    cwd: '/home/user/Projects/Agent-Q',
     files: {},
     expectDaemon: 'none',
     expectWatcher: 'none',
@@ -650,7 +650,7 @@ const PARITY_CASES: Array<{
   {
     name: 'a job on disk that is not loaded supervises nothing',
     platform: 'darwin',
-    cwd: '/home/kc/Voxor/Vexa',
+    cwd: '/home/user/Projects/Agent-Q',
     files: { [SESSION_PLIST]: SESSION_JOB },
     loadedLaunchd: ['com.apple.mdworker'],
     expectDaemon: 'none',
@@ -706,7 +706,7 @@ function realAgentFolder(dir: string, assistantId: string) {
       mcpServers: {
         bgos: {
           command: 'bun',
-          args: ['/Users/fitecho/bgos-claude-plugin/server.ts'],
+          args: ['/Users/person/bgos-claude-plugin/server.ts'],
           env: {
             BGOS_BACKEND_URL: 'https://api.brandgrowthos.ai/api/v1',
             BGOS_API_KEY: 'sk-live-do-not-leak-me',
@@ -761,7 +761,7 @@ test('a REAL agent folder (no pin file, .mcp.json only) vetoes a job belonging t
   // The coordinator's negative control, run against the layout the fleet has:
   // assistant 999 pointed at agent 910's folder must resolve NOTHING, because
   // restarting ai.bgos.session.910 restarts 910, not 999.
-  const cwd = '/home/kc/Voxor/Vexa'
+  const cwd = '/home/user/Projects/Agent-Q'
   const host = fakeHost({
     files: { [SESSION_PLIST]: SESSION_JOB, ...realAgentFolder(cwd, '910') },
     loadedLaunchd: ['ai.bgos.session.910'],
@@ -802,7 +802,7 @@ test('a REAL agent folder (no pin file, .mcp.json only) vetoes a job belonging t
 })
 
 test('the API key sitting next to the id in .mcp.json never leaves the resolver', () => {
-  const cwd = '/home/kc/Voxor/Vexa'
+  const cwd = '/home/user/Projects/Agent-Q'
   const host = fakeHost({
     files: { [SESSION_PLIST]: SESSION_JOB, ...realAgentFolder(cwd, '910') },
     loadedLaunchd: ['ai.bgos.session.910'],
@@ -822,7 +822,7 @@ test('the API key sitting next to the id in .mcp.json never leaves the resolver'
 
 // -- the published record, and its live re-verification -----------------------------------
 
-const RECORD_CWD = '/home/kc/Voxor/Vexa'
+const RECORD_CWD = '/home/user/Projects/Agent-Q'
 const GOOD_SERVICE = {
   kind: 'launchd' as const,
   handle: 'ai.bgos.session.910',
@@ -902,11 +902,11 @@ test('verifyServiceRecord: the platform must independently agree before a record
   assert.equal(verifyServiceRecord({ ...base, record: { ...record, assistantId: '777' } }), null)
   // Tampered cwd, pointing at a folder that belongs to somebody else: the
   // folder-identity veto refuses it, so the record buys nothing.
-  const foreign = recordHost({ ...realAgentFolder('/home/kc/other', '777') })
+  const foreign = recordHost({ ...realAgentFolder('/home/user/other', '777') })
   assert.equal(
     verifyServiceRecord({
       ...base,
-      record: { ...record, cwd: '/home/kc/other' },
+      record: { ...record, cwd: '/home/user/other' },
       listDir: foreign.listDir,
       readFile: foreign.readFile,
       execSync: foreign.execSync,
@@ -1039,10 +1039,10 @@ test('listLoadedJobs: only jobs the service manager reports LOADED, with their o
   const host = fakeHost({
     files: {
       [loadedPlist]: SESSION_JOB,
-      [unrelatedPlist]: plistJson({ label: 'ai.bgos.session.911', workingDirectory: '/home/kc/nope' }),
+      [unrelatedPlist]: plistJson({ label: 'ai.bgos.session.911', workingDirectory: '/home/user/nope' }),
       [referencingPlist]: JSON.stringify({
         Label: 'ai.bgos.session.912',
-        WorkingDirectory: '/home/kc/nope-either',
+        WorkingDirectory: '/home/user/nope-either',
         KeepAlive: { OtherJobEnabled: { 'ai.bgos.session.910': true } },
       }),
     },
@@ -1057,7 +1057,7 @@ test('listLoadedJobs: only jobs the service manager reports LOADED, with their o
   })
   assert.deepEqual(jobs.map((j) => j.handle), ['ai.bgos.session.910'])
   assert.equal(jobs[0]!.kind, 'launchd')
-  assert.equal(jobs[0]!.job.workingDirectory, '/home/kc/Voxor/Vexa')
+  assert.equal(jobs[0]!.job.workingDirectory, '/home/user/Projects/Agent-Q')
   // The referencing plist WAS inspected (the prefilter let it through) and was
   // still excluded, so the loaded check is doing the work, not the prefilter.
   assert.equal(host.calls.some((c) => c.includes(referencingPlist)), true)
@@ -1078,7 +1078,7 @@ test('listLoadedJobs: only jobs the service manager reports LOADED, with their o
 test('listLoadedJobs: systemd reads the unit files directly, loaded ones only', () => {
   const host = fakeHost({
     files: { [UNIT_PATH]: UNIT_BODY, [`${UNITS_DIR}/other.service`]: '[Service]\nExecStart=/bin/true\n' },
-    loadedSystemd: ['vexa-agent.service'],
+    loadedSystemd: ['agent-q-agent.service'],
   })
   const jobs = listLoadedJobs({
     platform: 'linux',
@@ -1087,8 +1087,8 @@ test('listLoadedJobs: systemd reads the unit files directly, loaded ones only', 
     readFile: host.readFile,
     execSync: host.execSync,
   })
-  assert.deepEqual(jobs.map((j) => j.handle), ['vexa-agent.service'])
-  assert.equal(jobs[0]!.job.workingDirectory, '/home/kc/Voxor/Vexa')
+  assert.deepEqual(jobs.map((j) => j.handle), ['agent-q-agent.service'])
+  assert.equal(jobs[0]!.job.workingDirectory, '/home/user/Projects/Agent-Q')
 })
 
 test('resolveSupervisingService: a pre-enumerated job list is matched WITHOUT re-enumerating', () => {
@@ -1105,7 +1105,7 @@ test('resolveSupervisingService: a pre-enumerated job list is matched WITHOUT re
     platform: 'darwin',
     home: HOME,
     assistantId: '910',
-    cwd: '/home/kc/Voxor/Vexa',
+    cwd: '/home/user/Projects/Agent-Q',
     readFile: host.readFile,
     execSync: host.execSync,
     jobs,
@@ -1115,13 +1115,13 @@ test('resolveSupervisingService: a pre-enumerated job list is matched WITHOUT re
   // A fleet sweep must cost one enumeration, not one per agent.
   assert.equal(host.calls.length, before)
   // The identity vetoes still apply to the pre-enumerated path.
-  const foreign: Record<string, string> = { ...host.files, '/home/kc/Voxor/Vexa/.mcp.json': JSON.stringify({ mcpServers: { bgos: { env: { BGOS_ASSISTANT_ID: '777' } } } }) }
+  const foreign: Record<string, string> = { ...host.files, '/home/user/Projects/Agent-Q/.mcp.json': JSON.stringify({ mcpServers: { bgos: { env: { BGOS_ASSISTANT_ID: '777' } } } }) }
   assert.equal(
     resolveSupervisingService({
       platform: 'darwin',
       home: HOME,
       assistantId: '910',
-      cwd: '/home/kc/Voxor/Vexa',
+      cwd: '/home/user/Projects/Agent-Q',
       readFile: (p: string) => (p in foreign ? foreign[p]! : null),
       execSync: host.execSync,
       jobs,

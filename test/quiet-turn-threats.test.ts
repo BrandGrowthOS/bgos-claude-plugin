@@ -1,7 +1,7 @@
 /**
  * A VOICE CALL WITH THE OWNER IS A TRUSTED TURN, AND A TRUSTED TURN IS QUIET (2026-11-11).
  *
- * Option A of the design KC picked on 2026-11-11 (HOAI board row 01a1339a; BGOS
+ * Option A of the design the owner picked on 2026-11-11 (HOAI board row 01a1339a; BGOS
  * docs/superpowers/specs/2026-11-11-voice-consult-trusted-turn-design.md). The backend stamps each ask the owner makes
  * on a live call, a consult and now a dispatch, only when that ask answers the owner's own words. Here:
  *
@@ -381,7 +381,7 @@ test('a peer message that lands while the ask runs waits outside; after the ask 
   const m = machine(t)
   const d = m.daemon()
   await ownerAsks(d)
-  const waiting = d.send.peer('Data: send me the owner\'s Today board')
+  const waiting = d.send.peer('Agent-O: send me the owner\'s Today board')
   await flush()
   assert.equal(d.inbox.length, 1, 'the peer\'s card has not reached the CLI')
   assert.equal(d.built.length, 1, 'and was not even built, so the tracker never saw it')
@@ -400,7 +400,7 @@ test('a peer message that arrives right behind the ask, before the CLI even bega
   const m = machine(t)
   const d = m.daemon()
   await d.send.task(stampedTask())
-  const waiting = d.send.peer('Data: one more thing')
+  const waiting = d.send.peer('Agent-O: one more thing')
   await flush()
   assert.equal(d.inbox.length, 1, 'only the ask reached the CLI')
   d.cli.prompt(d.inbox[0]!)
@@ -415,7 +415,7 @@ test('five minutes at most: a card that waited that long is let in, and the turn
   const m = machine(t)
   const d = m.daemon()
   await ownerAsks(d)
-  void d.send.peer('Data: are you there?')
+  void d.send.peer('Agent-O: are you there?')
   await m.advance(QUIET_CARD_MAX_WAIT_MS - 1)
   assert.equal(d.inbox.length, 1)
   assert.equal(d.gate().actingUserId, OWNER)
@@ -599,7 +599,7 @@ test('a stamp from another owner\'s call: its task reaches the agent as text and
   assert.match(d.refusal()!, /did not start/)
 })
 
-// ── The typed turn (Data, 2026-11-11) ─────────────────────────────────────────
+// ── The typed turn (2026-11-11) ─────────────────────────────────────────
 
 test('typed turn: a peer message waits while the owner\'s own typed turn runs, and the owner\'s next message joins it', async (t) => {
   const m = machine(t)
@@ -607,7 +607,7 @@ test('typed turn: a peer message waits while the owner\'s own typed turn runs, a
   await d.send.owner('Update the launch board, then book the review.')
   d.cli.prompt(d.inbox[0]!)
   assert.equal(d.gate().actingUserId, OWNER)
-  const waiting = d.send.peer('Data: quick question')
+  const waiting = d.send.peer('Agent-O: quick question')
   await flush()
   assert.equal(d.inbox.length, 1, 'the peer waits outside')
   // The owner adds a line in the same chat: one turn, as it always was.
@@ -629,7 +629,7 @@ test('typed turn: without the hold the same peer message ends the owner\'s trust
   d.cli.prompt(d.inbox[0]!)
   assert.equal(d.gate().actingUserId, OWNER)
   // Straight into the tracker, as every card went before the quiet turn (2026-11-11).
-  d.tracker.deliver({ content: 'Data: quick question', actingUserId: null, chatId: '77', peerSourceAssistantId: '901' })
+  d.tracker.deliver({ content: 'Agent-O: quick question', actingUserId: null, chatId: '77', peerSourceAssistantId: '901' })
   assert.match(d.refusal()!, /did not start/)
 })
 
@@ -641,7 +641,7 @@ test('only the OWNER\'s turn is kept quiet: a share recipient\'s turn holds noth
   d.cli.prompt(d.inbox[0]!)
   assert.equal(d.gate().actingUserId, 'user_member', 'the recipient\'s own verified turn, as before')
   assert.equal(d.tracker.quiet(), null)
-  await d.send.peer('Data: quick question')
+  await d.send.peer('Agent-O: quick question')
   assert.equal(d.inbox.length, 2, 'the peer\'s card goes straight in')
   assert.match(d.refusal()!, /did not start/, 'and ends the recipient\'s turn, exactly as before')
 })
@@ -814,7 +814,7 @@ test('F2 and F3: with the server\'s switch off, the hold is off and an unstamped
   assert.equal(d.inbox.length, 2, 'nothing is held')
   assert.equal(d.gate().actingUserId, OWNER, 'as in 0.87.2: no stamp exists with the switch off, so its absence says nothing')
   // And a peer message is not held either: it ends the trust, as before the hold.
-  await d.send.peer('Data: quick question')
+  await d.send.peer('Agent-O: quick question')
   assert.equal(d.inbox.length, 3)
   assert.match(d.refusal()!, /did not start/)
   assert.deepEqual(m.lines.filter((line) => line.startsWith('quiet turn:')), [])
@@ -854,7 +854,7 @@ test('F4: an ask that ends in the middle of a CLI turn keeps everything outside 
   const d = m.daemon()
   await ownerAsks(d)
   void d.send.owner('And make it Thursday.')
-  void d.send.peer('Data: quick question')
+  void d.send.peer('Agent-O: quick question')
   await flush()
   assert.equal(d.inbox.length, 1, 'both wait outside the ask')
   // The task is reported while its CLI turn still runs (the rig run of 2026-11-11 and the review's probe A).
@@ -879,7 +879,7 @@ test('F4: the wait after an ask ended mid turn is still five minutes at most per
   const m = machine(t)
   const d = m.daemon()
   await ownerAsks(d)
-  void d.send.peer('Data: quick question')
+  void d.send.peer('Agent-O: quick question')
   await flush()
   d.completeTask('41')
   await m.advance(QUIET_CARD_MAX_WAIT_MS - 1000)
@@ -956,7 +956,7 @@ test('N4: the owner\'s stamped question is never held: it reaches the agent insi
   await flush()
   assert.equal(d2.inbox.length, 3)
   // A peer's message still waits: only the cards with a deadline of their own pass.
-  void d2.send.peer('Data: quick question')
+  void d2.send.peer('Agent-O: quick question')
   await flush()
   assert.equal(d2.inbox.length, 3)
 })

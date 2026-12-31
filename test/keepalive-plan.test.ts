@@ -207,12 +207,12 @@ test('parsePairingLock: the daemon pairing lock record (mirror of lib/pairing-lo
 
 test('isBackgroundJobCommand: shell-snapshots/snapshot- in either slash style; MCP servers and claude itself are not jobs', () => {
   const yes = [
-    "/bin/zsh -c source /Users/kc/.claude/shell-snapshots/snapshot-zsh-1759777000-abc.sh && eval 'tail -f log'",
-    '/bin/bash -c source /home/kc/.claude/shell-snapshots/snapshot-bash-1.sh && python monitor.py',
-    'C:\\Program Files\\Git\\bin\\bash.exe -c source C:\\Users\\kc\\.claude\\shell-snapshots\\snapshot-bash-1.sh',
+    "/bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1759777000-abc.sh && eval 'tail -f log'",
+    '/bin/bash -c source /home/user/.claude/shell-snapshots/snapshot-bash-1.sh && python monitor.py',
+    'C:\\Program Files\\Git\\bin\\bash.exe -c source C:\\Users\\user\\.claude\\shell-snapshots\\snapshot-bash-1.sh',
   ]
   const no = [
-    'node /home/kc/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts',
+    'node /home/user/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts',
     'claude --dangerously-skip-permissions',
     'bun run server.ts',
     '/bin/zsh -c ls shell-snapshots',
@@ -410,7 +410,7 @@ test('decideManualSession: a canonical supervisor FRESHLY waiting behind a claud
 // -- supervise ---------------------------------------------------------------------------------------
 
 test('decideSupervise: none or a hand-run launcher + known cwd + cleared installs; no cwd needs a first launch; never over a service or a keepalive', () => {
-  const base = { cleared: true, supervisor: 'none', serviceVia: null, keepaliveVerified: false, cwd: '/h/hoai-agents/ava' }
+  const base = { cleared: true, supervisor: 'none', serviceVia: null, keepaliveVerified: false, cwd: '/h/hoai-agents/agent-a' }
   const rows: Array<[string, Record<string, unknown>, unknown]> = [
     ['none + cwd + cleared', {}, { action: 'install', state: 'installing', reason: null }],
     ['none + no cwd', { cwd: null }, { action: 'none', state: 'needs_first_launch', reason: 'no_known_folder' }],
@@ -441,7 +441,7 @@ test('decideTaskStart: a Windows agent task is started only when its launcher is
   assert.equal(decideTaskStart({ ...base, recentActivity: true }), false, 'recent activity may be a session we cannot see')
 })
 
-// Board row 69337efa: agent 1078 on AlienAres. Its claude was killed, its plain
+// Board row 69337efa: agent 1078 on windows-pc-b. Its claude was killed, its plain
 // hoai launcher exited with it, and nothing started the task for 30 minutes:
 // the agent's OWN last writes (state, transcript) were the recent activity that
 // was read as "maybe a session this watcher cannot see". On win32 the process
@@ -775,7 +775,7 @@ test('board row 69337efa: reportEntry: a waiting entry carries restartAt (an ISO
   })
   assert.match(restartAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, 'the backend ISO_TIME_REGEX shape')
   assert.equal('restartAt' in reportEntry('1078', { state: 'supervised', reason: 'task_started', since, restartAt } as any, NOW), false, 'a stray time on another state is not sent')
-  assert.equal('restartAt' in reportEntry('1078', { state: 'waiting_idle', reason: 'quiet_window', since, restartAt: 'C:\\Users\\kc soon' } as any, NOW), false, 'only a real time is sent')
+  assert.equal('restartAt' in reportEntry('1078', { state: 'waiting_idle', reason: 'quiet_window', since, restartAt: 'C:\\Users\\user soon' } as any, NOW), false, 'only a real time is sent')
   for (const reason of ['quiet_window', 'task_start_rate_limited', 'one_restart_per_sweep', 'session_without_launcher']) {
     assert.equal(pendingKindOf({ state: 'waiting_idle', reason, target: '0.62.1' }), null, reason)
   }
@@ -851,7 +851,7 @@ test('review 3 F3: reportEntry: a wait a plain restart cannot end (manual_sessio
 
 // -- a failed agent stays failed until something proves it is up (board row 84296679, fix 4) --------------
 
-test('decideHeldFailure: after a failed verify the next quiet sweep does NOT read supervised while nothing runs (kc-server 10:42:33 failed, 10:42:59 supervised)', () => {
+test('decideHeldFailure: after a failed verify the next quiet sweep does NOT read supervised while nothing runs (server-a 10:42:33 failed, 10:42:59 supervised)', () => {
   const held = decideHeldFailure({
     prevState: 'failed',
     prevReason: 'agent_deaf_after_restart',
@@ -1007,7 +1007,7 @@ test('decideChannelDeaf: past the start grace with no fresh beacon, no live daem
   const now = Date.parse('2026-11-13T12:00:00Z')
   const up = (ms: number) => now - ms
   const base = { claudeRunning: true, claudeStartedAtMs: up(11 * 60 * 60_000), daemonLive: false, beaconAtMs: up(11 * 60 * 60_000), now }
-  // Ares: claude up 11 h, its MCP server never started, the beacon is the last session's.
+  // AgentE: claude up 11 h, its MCP server never started, the beacon is the last session's.
   assert.deepEqual(decideChannelDeaf(base), { deaf: true, reason: 'no_channel_process', upMs: 11 * 60 * 60_000, beaconAgeMs: 11 * 60 * 60_000 })
   assert.deepEqual(decideChannelDeaf({ ...base, beaconAtMs: null }), { deaf: true, reason: 'no_channel_process', upMs: 11 * 60 * 60_000, beaconAgeMs: null })
   assert.deepEqual(decideChannelDeaf({ ...base, daemonLive: true }), { deaf: true, reason: 'channel_silent', upMs: 11 * 60 * 60_000, beaconAgeMs: 11 * 60 * 60_000 })
@@ -1066,10 +1066,10 @@ test('pendingKindOf: a deaf channel\'s restart is never an update to restart ont
   assert.equal(pendingKindOf({ state: 'waiting_idle', reason: 'recent_activity', target: '0.88.0' }), 'update')
 })
 
-test('decideSafeMoment (deafwatch, Ares 17:29Z): a deaf channel past its start grace is never held by recent session activity; a job, an unreadable tree and the daemon\'s own holds still are', () => {
+test('decideSafeMoment (deafwatch, AgentE 17:29Z): a deaf channel past its start grace is never held by recent session activity; a job, an unreadable tree and the daemon\'s own holds still are', () => {
   const now = Date.parse('2026-11-13T17:29:00Z')
   const base = { running: true, stateFresh: false, state: null, descendants: [], activityMs: [now - 60_000], now, deafChannel: true }
-  // The hold Ares's check up logged: recent_activity. A channel nobody can reach is not "at work" for the owner.
+  // The hold AgentE's check up logged: recent_activity. A channel nobody can reach is not "at work" for the owner.
   assert.deepEqual(decideSafeMoment(base as any), { safe: true, reason: 'deaf_channel' })
   // Without the flag the same evidence holds, as it always did.
   assert.deepEqual(decideSafeMoment({ ...base, deafChannel: false } as any), { safe: false, reason: 'recent_activity' })

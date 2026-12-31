@@ -46,11 +46,11 @@ import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { asideLine } from '../bin/bgos-pair.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 
-const HOME = '/home/kc'
-const USER = 'kc'
+const HOME = '/home/person'
+const USER = 'person'
 const TOKEN = 'bgp_' + 'S3cretPairingTokenValue0123456789'
 const PAIR_CODE = 'BGOS-7F3A-2K9Q'
-const CONFIG = '/home/kc/.claude'
+const CONFIG = '/home/person/.claude'
 const ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.38.3`
 const NEW_ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.38.4`
 const T0 = Date.parse('2026-08-25T12:00:00.000Z')
@@ -115,14 +115,14 @@ function machineFs(extra: Record<string, string> = {}): MemoryFs {
       [`${HOME}/.bgos-agent/watcher/credentials.json`]: JSON.stringify({ pairingId: 77, token: TOKEN, backendUrl: 'https://api.example.test', machineId: MACHINE_ID }),
       [`${HOME}/.bgos-agent/credentials-912.json`]: JSON.stringify({ pairingToken: 'agent-secret-912', backendUrl: 'x' }),
       [`${HOME}/.bgos-agent/credentials-7.json`]: JSON.stringify({ pairingToken: 'agent-secret-7', backendUrl: 'x' }),
-      [`${HOME}/.bgos-agent/912/launch.json`]: recipe('912', `${HOME}/hoai-agents/ava`),
+      [`${HOME}/.bgos-agent/912/launch.json`]: recipe('912', `${HOME}/hoai-agents/agent-a`),
       [`${HOME}/.bgos-agent/912/supervisor.json`]: supervisorFileBody(4242, 'x'),
-      [`${HOME}/hoai-agents/ava/.bgos-agent-id`]: '912\n',
+      [`${HOME}/hoai-agents/agent-a/.bgos-agent-id`]: '912\n',
       [`${HOME}/.bgos-agent/7/launch.json`]: recipe('7', `${HOME}/hoai-agents/old`),
       [`${HOME}/hoai-agents/old/.bgos-agent-id`]: '7\n',
       ...extra,
     },
-    [`${HOME}/hoai-agents/ava`, `${HOME}/hoai-agents/old`],
+    [`${HOME}/hoai-agents/agent-a`, `${HOME}/hoai-agents/old`],
   )
   return fs
 }
@@ -303,8 +303,8 @@ test('nextBackoff: 5s doubling to a 60s cap', () => {
 })
 
 test('jobFolderName: one safe path segment or null', () => {
-  assert.equal(jobFolderName('ava'), 'ava')
-  assert.equal(jobFolderName('Ava Agent-2.0'), 'Ava Agent-2.0')
+  assert.equal(jobFolderName('agent-a'), 'agent-a')
+  assert.equal(jobFolderName('My Agent-2.0'), 'My Agent-2.0')
   assert.equal(jobFolderName('../x'), null)
   assert.equal(jobFolderName('a/b'), null)
   assert.equal(jobFolderName('a\\b'), null)
@@ -324,17 +324,17 @@ test('autoUpdateEnabledFrom + readRollbackLatch', () => {
 })
 
 test('scrubLine: token, pair code, header, JWT, assignments, home (both spellings) and username are redacted', () => {
-  const opts = { home: 'C:\\Users\\kc', username: 'kc', secrets: [TOKEN, PAIR_CODE] }
+  const opts = { home: 'C:\\Users\\person', username: 'person', secrets: [TOKEN, PAIR_CODE] }
   assert.equal(scrubLine(`token ${TOKEN} sent`, opts), 'token <redacted> sent')
   assert.equal(scrubLine(`pairing ${PAIR_CODE} now`, opts), 'pairing <redacted> now')
   assert.equal(scrubLine('X-BGOS-Pairing: abc.def.ghi', opts), 'X-BGOS-Pairing: <redacted>')
   assert.equal(scrubLine('jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop', opts), 'jwt <redacted>')
   assert.equal(scrubLine('pairingToken=abcdefghijklmnop123', opts), 'pairingToken=<redacted>')
   assert.equal(scrubLine('"apiKey": "sk-live-0123456789abcdef"', opts), '"apiKey": "<redacted>"')
-  assert.equal(scrubLine('cwd C:\\Users\\kc\\hoai-agents\\ava and C:/Users/kc/x', opts), 'cwd ~\\hoai-agents\\ava and ~/x')
-  assert.equal(scrubLine('user kc logged in as KC', opts), 'user <user> logged in as <user>')
+  assert.equal(scrubLine('cwd C:\\Users\\person\\hoai-agents\\agent-a and C:/Users/person/x', opts), 'cwd ~\\hoai-agents\\agent-a and ~/x')
+  assert.equal(scrubLine('user person logged in as PERSON', opts), 'user <user> logged in as <user>')
   // An unrelated word containing the username is left alone.
-  assert.equal(scrubLine('backconnect', opts), 'backconnect')
+  assert.equal(scrubLine('personnel', opts), 'personnel')
   // A pair code that was never registered as a secret is still caught by shape.
   assert.equal(scrubLine('code OC-AB12-CD34 issued', { home: '', username: '' }), 'code <redacted> issued')
 })
@@ -534,7 +534,7 @@ test('runWatcher reconcile: ack, job, planning, per-step progress, marker + reci
   assertNoSecrets(backend.calls.map((c) => JSON.stringify(c.body ?? {})), 'request body')
   assertNoSecrets(logs, 'log line')
   assert.equal(logs.some((l) => l.includes(HOME)), false, 'home path in a log line')
-  assert.equal(logs.some((l) => l.includes('/home/kc')), false)
+  assert.equal(logs.some((l) => l.includes('/home/person')), false)
   assert.equal(backend.calls.some((c) => JSON.stringify(c.body ?? {}).includes(HOME)), false, 'home path in a request body')
 })
 
@@ -769,7 +769,7 @@ test('runWatcher: an unknown op is acked and failed by name; a job body fetch fa
 test('runWatcher create_agent: folder, preseed, pair (exact argv, cwd = folder), launch from the recipe, verify; steps and terminal done', async () => {
   const fs = machineFs()
   manifestFor(fs)
-  const backend = fakeBackend({ frames: [{ rpcId: 'c1', op: 'create_agent' }], jobs: { c1: { op: 'create_agent', pairCode: PAIR_CODE, folderName: 'nicole', assistantId: '55' } } })
+  const backend = fakeBackend({ frames: [{ rpcId: 'c1', op: 'create_agent' }], jobs: { c1: { op: 'create_agent', pairCode: PAIR_CODE, folderName: 'agent-g', assistantId: '55' } } })
   const clock = fakeClock()
   clock.onSleep((_ms, nowMs) => {
     // The boot hello proves the new pairing live.
@@ -789,13 +789,13 @@ test('runWatcher create_agent: folder, preseed, pair (exact argv, cwd = folder),
   const recorder = spawnRecorder()
   const { deps, logs } = baseDeps(fs, backend, clock, { modules: stubModules(), exec, spawnDetached: recorder.spawnDetached })
   assert.equal(await runWatcher(deps as any), 0)
-  const folder = `${HOME}/hoai-agents/nicole`
+  const folder = `${HOME}/hoai-agents/agent-g`
   // pair: node <root>/bin/bgos-pair.mjs <code> --assistant-id 55 --backend <watcher backendUrl>, cwd = the folder.
   const pair = execCalls.find((c) => String(c.args[0]).endsWith('bgos-pair.mjs'))!
   assert.equal(pair.file, '/usr/local/bin/node')
   // --no-install-cli is load bearing, not decoration: this caller is a background
   // daemon, and pairing's install-cli step writes ~/.local/bin and appends PATH
-  // lines to the owner's shell profiles. KC's ruling (2026-09-21) is that only
+  // lines to the owner's shell profiles. The owner's ruling (2026-09-21) is that only
   // the interactive pairing path, where the owner asked and is watching, may do
   // that. If this flag is ever dropped, an app-driven "add agent" silently edits
   // the owner's dotfiles from a daemon.
@@ -839,7 +839,7 @@ test('runWatcher create_agent: folder, preseed, pair (exact argv, cwd = folder),
   assert.equal(terminal.steps[2]!.message, 'paired (folder pin resolves the identity)')
   // No keep-alive answer (this backend has no such route) is a hidden one shot (board row d133ddb2).
   assert.equal(terminal.steps[3]!.message, 'launched via recipe-tmux (The Helper keeps your agents running: no_answer)')
-  assert.equal(terminal.message, 'agent 55 live in ~/hoai-agents/nicole')
+  assert.equal(terminal.message, 'agent 55 live in ~/hoai-agents/agent-g')
   // Progress was posted at every transition, in order.
   const seen = progress.map((p: any) => `${p.state}:${p.steps.map((s: any) => s.state[0]).join('')}`)
   assert.deepEqual(seen, [
@@ -919,9 +919,9 @@ test('create_agent: the note about a waiting key file that pairing moved aside r
 
 // -- create_agent: hidden, and supervised when the computer keeps agents running (board row d133ddb2) ----------
 
-// The new agent's task under this HOME's name (board row d6198bb6). 238eaec6 = watcherHomeId('/home/kc', 'win32')
-// (hashed as \home\kc): these win32 runs keep the posix-shaped HOME of this file.
-const TASK_55 = 'HOAI Agent 55 home-238eaec6'
+// The new agent's task under this HOME's name (board row d6198bb6). c8851878 = watcherHomeId('/home/person', 'win32')
+// (hashed as \home\person): these win32 runs keep the posix-shaped HOME of this file.
+const TASK_55 = 'HOAI Agent 55 home-c8851878'
 
 /**
  * One create_agent job end to end against the fake backend, whose keep-alive answer is `keepAlive`
@@ -943,7 +943,7 @@ async function createAgentRun(opts: {
     ...(opts.extraFs ?? {}),
   })
   manifestFor(fs)
-  const backend = fakeBackend({ frames: [{ rpcId: 'c1', op: 'create_agent' }], jobs: { c1: { op: 'create_agent', pairCode: PAIR_CODE, folderName: 'wolf', assistantId: '55' } }, keepAlive: opts.keepAlive })
+  const backend = fakeBackend({ frames: [{ rpcId: 'c1', op: 'create_agent' }], jobs: { c1: { op: 'create_agent', pairCode: PAIR_CODE, folderName: 'agent-j', assistantId: '55' } }, keepAlive: opts.keepAlive })
   const clock = fakeClock()
   clock.onSleep((_ms, nowMs) => {
     if (fs.exists(`${HOME}/.bgos-agent/55/probe-requested.json`)) fs.writeFile(`${HOME}/.bgos-plugin-state/55/channel-live.json`, JSON.stringify({ firstLiveAt: new Date(nowMs).toISOString(), lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
@@ -968,7 +968,7 @@ async function createAgentRun(opts: {
   const { deps, logs } = baseDeps(fs, backend, clock, { platform: opts.platform, modules: stubModules(), exec, spawnDetached: recorder.spawnDetached })
   assert.equal(await runWatcher(deps as any), 0)
   const terminal = backend.progress('c1').at(-1)!
-  const folder = `${HOME}/hoai-agents/wolf`
+  const folder = `${HOME}/hoai-agents/agent-j`
   // Commands that start or supervise an agent, in order (the pair, the process table and tmux probes
   // aside), the task script's read-back that every act on a task makes first included.
   const launches = execCalls.filter((c) => /^(powershell\.exe|schtasks\.exe|bash)$/.test(c.file) && !c.args.includes('-Command'))
@@ -1047,7 +1047,7 @@ test('create_agent win32 (review), re-creating an agent that already runs with t
     extraFs: {
       [`${HOME}/.bgos-agent/credentials-55.json`]: JSON.stringify({ pairingToken: 'agent-secret-55' }),
       [`${HOME}/.bgos-agent/55/supervisor.json`]: supervisorFileBody(4242, 'x'),
-      [`${HOME}/hoai-agents/wolf/.bgos-agent-id`]: '55\n',
+      [`${HOME}/hoai-agents/agent-j/.bgos-agent-id`]: '55\n',
     },
   })
   assert.equal(run.terminal.state, 'done', JSON.stringify(run.terminal))
@@ -1090,7 +1090,7 @@ test('create_agent linux (review): bgos-agent install that fails AFTER installin
     platform: 'linux',
     keepAlive: { enabled: true, enabledAt: 'x', assistantIds: [], switchState: 'on' },
     onExec: (file, _args, fs) => {
-      if (file === 'bash') fs.writeFile(`${HOME}/.config/systemd/user/bgos-agent-55.service`, '[Service]\nExecStart=/home/kc/.bgos-agent/55/run.sh\n')
+      if (file === 'bash') fs.writeFile(`${HOME}/.config/systemd/user/bgos-agent-55.service`, '[Service]\nExecStart=/home/person/.bgos-agent/55/run.sh\n')
     },
     execCode: (file) => (file === 'bash' ? 1 : 0),
   })
@@ -1171,7 +1171,7 @@ test('runWatcher win32: with Show agent windows ON a watch only viewer is opened
   assert.deepEqual(viewer.args.slice(2, 7), ['-ConsolePid', '4242', '-AssistantId', run.liveId, '-ViewerLaunch'])
   assert.match(viewer.args[7]!, /^\d{39}$/)
   assert.equal(viewer.opts.cwd, HOME)
-  assert.equal(viewer.opts.env.HOAI_VIEWER_NAME, 'ava')
+  assert.equal(viewer.opts.env.HOAI_VIEWER_NAME, 'agent-a')
   assert.equal(viewer.opts.windowsHide, true)
   assert.deepEqual(run.kills, [], 'nothing killed')
   assert.deepEqual(run.beats[1]!.windows, { mode: 'viewer', reason: 'showing' })
@@ -1217,7 +1217,7 @@ test('runWatcher reconcile: an agent whose recipe names another CLAUDE_CONFIG_DI
   const fs = machineFs()
   manifestFor(fs)
   const recipe = JSON.parse(fs.files.get(`${HOME}/.bgos-agent/912/launch.json`)!)
-  recipe.claudeConfigDir = '/home/kc/.claude-b'
+  recipe.claudeConfigDir = '/home/person/.claude-b'
   fs.writeFile(`${HOME}/.bgos-agent/912/launch.json`, JSON.stringify(recipe))
   const backend = fakeBackend({ frames: [{ rpcId: 'j', op: 'reconcile' }], jobs: { j: { op: 'reconcile', intent: 'update', targets: [] } } })
   const clock = fakeClock()

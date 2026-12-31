@@ -118,13 +118,13 @@ test('WS inbound meta is all-string when Block-A identity IS present', () => {
   const meta = buildWsInboundMeta({
     chat_id: '1048',
     message_id: 43,
-    sender: { userId: 'user_human', displayName: 'Karim', relationship: 'owner' },
+    sender: { userId: 'user_human', displayName: 'Riley', relationship: 'owner' },
     isSharedRecipient: true,
     shareOwnerUserId: 'user_owner',
     session_handle: 'sh_abc',
   })
   assertAllStrings(meta)
-  assert.equal(meta.sender_display_name, 'Karim')
+  assert.equal(meta.sender_display_name, 'Riley')
   assert.equal(meta.is_shared_recipient, 'true')
   assert.equal(meta.share_owner_user_id, 'user_owner')
   assert.equal(meta.session_handle, 'sh_abc')

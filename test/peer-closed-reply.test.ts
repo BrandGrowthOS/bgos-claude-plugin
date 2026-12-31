@@ -67,7 +67,7 @@ interface Backend {
   replyMessageId?: number | null
   sendStatus?: number
   sendErrorCode?: string
-  /** HOAI revives a closed conversation on a participant's write, and forwards (Kc's rule, BGOS #1265). */
+  /** HOAI revives a closed conversation on a participant's write, and forwards (the owner's rule, BGOS #1265). */
   revivesOnWrite?: boolean
   count(route: string): number
 }

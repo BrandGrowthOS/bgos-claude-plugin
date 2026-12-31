@@ -1,6 +1,6 @@
 /**
  * bin/hoai-agent-viewer.ps1 + bin/hoai-agent-viewer.vbs: the Windows watch only viewer (board row
- * d133ddb2, Kc's choice 3). The viewer attaches to the agent's hidden console and READS its screen;
+ * d133ddb2, the owner's choice 3). The viewer attaches to the agent's hidden console and READS its screen;
  * it can never type, never resize or close that console, never start or stop anything. These are
  * source pins, because the files run only on a real Windows desktop (the PC proof in the PR runs
  * them); the windows pass that starts them is pinned in test/agent-windows.test.ts.

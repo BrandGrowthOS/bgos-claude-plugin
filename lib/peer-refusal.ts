@@ -230,7 +230,7 @@ export function a2aRouteRequiredResult(
  * has not refused this agent's posts for good. The card used to go to
  * monitoredChatIds[0] unconditionally, so when that chat was a peer
  * side-thread every approval request posted again, was refused again, and
- * failed closed again (Ares's check of plugin 0.62.1, 2026-10-08). Undefined
+ * failed closed again (a check of plugin 0.62.1, 2026-10-08). Undefined
  * when every monitored chat has refused, and the caller denies, as it does
  * when there is no chat at all.
  *

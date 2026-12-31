@@ -243,8 +243,8 @@ test('a live holder that is only late (a machine waking from sleep) keeps its lo
 })
 
 test('the daemon starts the host with the allow-listed environment plus its own pairing token (the list itself: test/browser-env.test.ts)', () => {
-  const env = { PATH: '/usr/bin', HOME: '/home/kc', DISPLAY: ':0', XAUTHORITY: '/x', HOAI_BROWSER_EXECUTABLE: '/c', SSH_AUTH_SOCK: '/tmp/agent.sock', GH_PAT: 'k6', BGOS_API_KEY: 'k1', BGOS_PAIRING_TOKEN: 't1', OPENAI_API_KEY: 'k2', GITHUB_TOKEN: 'k3', AWS_SECRET_ACCESS_KEY: 'k4', DB_PASSWORD: 'k5' }
-  assert.deepEqual(hostEnv(env, { platform: 'linux' }), { PATH: '/usr/bin', HOME: '/home/kc', HOAI_BROWSER_EXECUTABLE: '/c' })
+  const env = { PATH: '/usr/bin', HOME: '/home/user', DISPLAY: ':0', XAUTHORITY: '/x', HOAI_BROWSER_EXECUTABLE: '/c', SSH_AUTH_SOCK: '/tmp/agent.sock', GH_PAT: 'k6', BGOS_API_KEY: 'k1', BGOS_PAIRING_TOKEN: 't1', OPENAI_API_KEY: 'k2', GITHUB_TOKEN: 'k3', AWS_SECRET_ACCESS_KEY: 'k4', DB_PASSWORD: 'k5' }
+  assert.deepEqual(hostEnv(env, { platform: 'linux' }), { PATH: '/usr/bin', HOME: '/home/user', HOAI_BROWSER_EXECUTABLE: '/c' })
   const h = harness({ env })
   const spawned = h.calls[0].options.env
   assert.ok(!('SSH_AUTH_SOCK' in spawned), 'the ssh-agent socket is not handed to the host')

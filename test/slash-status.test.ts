@@ -18,7 +18,7 @@ import { buildStatusAnswer, type StatusFacts } from '../lib/slash-status.ts'
 
 const BASE: StatusFacts = {
   assistantId: '900',
-  assistantName: 'Data',
+  assistantName: 'Agent-O',
   version: '0.38.6',
   installMethod: 'marketplace',
   supervised: 'launchd',
@@ -29,7 +29,7 @@ const BASE: StatusFacts = {
 
 test('reports the facts the daemon owns, and names the agent', () => {
   const out = buildStatusAnswer(BASE)
-  assert.match(out, /Data/)
+  assert.match(out, /Agent-O/)
   assert.match(out, /0\.38\.6/)
   assert.match(out, /marketplace/)
   assert.match(out, /launchd/)
@@ -80,7 +80,7 @@ test('a non-owner is told the agent is up and which version, and nothing about t
   // have is "is this agent alive, and is it current"; the install method, the supervisor, update
   // enrolment and the last-message clock describe the owner's machine and the owner's traffic.
   const out = buildStatusAnswer({ ...BASE, audience: 'non_owner' })
-  assert.match(out, /Data/)
+  assert.match(out, /Agent-O/)
   assert.match(out, /0\.38\.6/)
   assert.match(out, /connected/i)
   assert.doesNotMatch(out, /marketplace/, 'install method is the owner\'s business')

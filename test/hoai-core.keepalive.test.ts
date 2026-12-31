@@ -41,9 +41,9 @@ import {
   superviseClaude,
 } from '../bin/hoai-core.mjs'
 
-const HOME = '/home/kc'
-const CWD = '/agents/athena'
-const SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const HOME = '/home/user'
+const CWD = '/agents/agent-a'
+const SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 const STATE_DIR = `${HOME}/.bgos-agent/871`
 const SUPERVISOR_PATH = `${STATE_DIR}/${SUPERVISOR_FILE_NAME}`
 const SESSION_ID_PATH = `${STATE_DIR}/${SESSION_ID_FILE_NAME}`
@@ -51,7 +51,7 @@ const MARKER_PATH = `${STATE_DIR}/${RESTART_MARKER_FILE_NAME}`
 const STATUS_PATH = `${STATE_DIR}/${LAUNCH_STATUS_FILE_NAME}`
 const PINNED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const FRESH = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-const TRANSCRIPT = `${HOME}/.claude/projects/-agents-athena/${PINNED}.jsonl`
+const TRANSCRIPT = `${HOME}/.claude/projects/-agents-agent-a/${PINNED}.jsonl`
 const BASE = ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'server:bgos']
 
 /**
@@ -401,7 +401,7 @@ test('daemon F6: a pin the daemon rewrote while claude ran is what the marker re
   assert.deepEqual(h.spawns[0]!.args, [...BASE, '--resume', PINNED])
   // The daemon found the live session is another resumable one and repinned to it (design 13).
   h.files.set(SESSION_ID_PATH, `${LIVE}\n`)
-  h.files.set(`${HOME}/.claude/projects/-agents-athena/${LIVE}.jsonl`, '{}')
+  h.files.set(`${HOME}/.claude/projects/-agents-agent-a/${LIVE}.jsonl`, '{}')
   h.files.set(MARKER_PATH, '{}')
   await until(() => h.spawns.length === 2, 'marker relaunch')
   assert.deepEqual(h.spawns[1]!.args, [...BASE, '--resume', LIVE], 'the marker relaunch reads the pin again')
@@ -442,7 +442,7 @@ test('daemon F6: a `hoai --new` whose repin could not be written never takes the
   // The daemon pins the live session it found.
   pinWritable = true
   h.files.set(SESSION_ID_PATH, LIVE)
-  h.files.set(`${HOME}/.claude/projects/-agents-athena/${LIVE}.jsonl`, '{}')
+  h.files.set(`${HOME}/.claude/projects/-agents-agent-a/${LIVE}.jsonl`, '{}')
   h.clock.t += 60_000
   h.spawns[1]!.exit(0)
   await until(() => h.spawns.length === 3, 'keep-alive relaunch')

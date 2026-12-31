@@ -188,7 +188,7 @@ const SECRET_WORDS: readonly RegExp[] = [
   // (session token.txt, but not token economy deck.pdf; github login.txt, but not login page mockup.png).
   // secrets anywhere; secret where it ends the name (client secret.txt, but not Secret Santa.xlsx or secretary).
   /(?<![a-z0-9])(?:secrets(?![a-z])|secret(?:\.[^/]*)?(?:\/|$))/,
-  // An api, access, secret or private key: api keys.txt, kc_accessKeys.csv (the AWS console's download), eth_private_key.
+  // An api, access, secret or private key: api keys.txt, user_accessKeys.csv (the AWS console's download), eth_private_key.
   /(?<![a-z0-9])(?:api|access|secret|private)[ _-]?keys?(?![a-z])/,
   // A file or folder named just key or keys: keys.txt, Keys/stripe.txt (not key results, keynote or house keys).
   /(?:^|\/)keys?(?:\.[^/]*)?(?:\/|$)/,
@@ -213,7 +213,7 @@ const SECRET_WORDS: readonly RegExp[] = [
   /(?<!(?<![a-z0-9])(?:answer|map|house|car|door|office|spare|room|locker))[ _-]keys?(?:\.[^/]*)?(?:\/|$)/,
   // A key backup, list, vault or ring that starts the name: key backup.txt, a Keys Backup folder, keyring.txt.
   /(?:^|\/)keys?[ _-]?(?:backups?|lists?|vaults?|rings?)(?![a-z])/,
-  // creds as a word anywhere, in a file or a folder name: creds.txt, kc_creds.csv, creds/aws.txt (not credit).
+  // creds as a word anywhere, in a file or a folder name: creds.txt, user_creds.csv, creds/aws.txt (not credit).
   /(?<![a-z0-9])creds?(?![a-z])/,
   // privkey, priv key, rootkey (the name AWS gives a downloaded root access key).
   /(?<![a-z0-9])(?:priv|root)[ _-]?keys?(?![a-z])/,
@@ -722,7 +722,7 @@ function shareSide(drive: string, real: string): string {
  * letter form: the given drive plus the answer below the share, in the real spelling. Nothing new is contacted: the
  * share is the one the owner mapped, and realpath already reached it. Anything else stays the answer as it is, so a
  * link inside the share, a local folder linked to a share and a given UNC or device path stay refused. Final fix 3: the
- * drive letter form drops the part of the real path the drive stands for (Z: to \\nas\kc\.ssh reads as Z:\notes.pdf),
+ * drive letter form drops the part of the real path the drive stands for (Z: to \\nas\user\.ssh reads as Z:\notes.pdf),
  * so that part is read too: when steps 1 and 2 refuse shareSide(), that form is the answer, and the caller's own check
  * refuses it as a link that leads there, at the first look and at the second.
  */

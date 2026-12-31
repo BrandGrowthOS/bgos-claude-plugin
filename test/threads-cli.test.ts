@@ -143,7 +143,7 @@ test('a CLI that cannot run threads gives a plain sentence with the real cause, 
   assert.equal(threadsCliProblem({ ok: false, missing: [], version: null, reason: 'no_claude' }, 'turn'), null)
 })
 
-// -- follow up (Data, item 2): the probe never blocks the event loop, and a failed or hung one is kept --
+// -- follow up (the review, item 2): the probe never blocks the event loop, and a failed or hung one is kept --
 
 import { ThreadsCliGate, THREADS_FAILED_RETRY_MS, probeThreadsCliAsync } from '../lib/threads-cli.ts'
 

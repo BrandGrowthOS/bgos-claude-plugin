@@ -173,8 +173,8 @@ describe('startVersionHeartbeat', () => {
 
 describe('heartbeatEnv', () => {
   test('reports the working directory the daemon is actually in', () => {
-    const env = heartbeatEnv({ cwd: () => '/Users/kc/agents/athena', platform: 'darwin' })
-    expect(env.cwd).toBe('/Users/kc/agents/athena')
+    const env = heartbeatEnv({ cwd: () => '/Users/user/agents/agent-a', platform: 'darwin' })
+    expect(env.cwd).toBe('/Users/user/agents/agent-a')
     expect(env.platform).toBe('darwin')
   })
 

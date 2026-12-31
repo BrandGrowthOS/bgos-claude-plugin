@@ -24,7 +24,7 @@ export function viewerProcess(opts: { pid: number; assistantId: string; consoleP
     pid: opts.pid,
     ppid: 4,
     startedAtMs: opts.startedAtMs ?? Date.parse('2026-10-11T07:00:00.000Z'),
-    command: `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\\Users\\kc\\.bgos-agent\\watcher\\bin\\${VIEWER_SCRIPT_FILE_NAME}" -ConsolePid ${opts.consolePid} -AssistantId ${opts.assistantId}`,
+    command: `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\\Users\\user\\.bgos-agent\\watcher\\bin\\${VIEWER_SCRIPT_FILE_NAME}" -ConsolePid ${opts.consolePid} -AssistantId ${opts.assistantId}`,
   }
 }
 

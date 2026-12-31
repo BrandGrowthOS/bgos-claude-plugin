@@ -7,7 +7,7 @@ import {
 } from '../lib/slash-catalog'
 
 /**
- * THE ECHO, reported by Ava (871) with nine occurrences since 2026-05-10 and
+ * THE ECHO, reported by agent 871 with nine occurrences since 2026-05-10 and
  * observed first-hand on 2026-08-06: a message delivered over the WebSocket
  * re-surfaces 25 to 60 seconds later through the poll path, same message_id,
  * body byte-identical, but stripped of the peer-origin marker so it reads as

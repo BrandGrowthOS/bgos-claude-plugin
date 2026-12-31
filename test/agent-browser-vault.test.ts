@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { AgentBrowserVault, browserVaultScope } from '../lib/agent-browser-vault.mjs'
@@ -654,7 +654,8 @@ test('REAL ACL: on a Modify-only drive the agent hears that another account can 
   const text = result.content[0].text
   assert.match(text, /unsafe_profile: another account can write to the browser profile folder\. /)
   assert.ok(!text.includes(agentRoot), text)
-  assert.doesNotMatch(text, /S-1-|Authenticated Users|SYSTEM|Administrators|ALIENARES|\\/, 'no SID, account or path reaches the agent')
+  assert.doesNotMatch(text, /S-1-|Authenticated Users|SYSTEM|Administrators|\\/, 'no SID, account or path reaches the agent')
+  assert.ok(!text.toLowerCase().includes(hostname().toLowerCase()), 'the computer name does not reach the agent')
   assert.ok(logs.some(line => line.includes(pool.pathsFor(context).profileDir) && /other_writer/.test(line) && /Authenticated Users|S-1-5-11/.test(line)), logs.join('\n'))
   await pool.stopAll()
 })

@@ -4,7 +4,7 @@
  * Up to 0.65.3 the watcher refreshed its own bundle only inside a reconcile job
  * (lib/watcher-core.mjs runReconcileJob), and its manifest names the versioned
  * cache folder it was copied from, which a marketplace update leaves on disk
- * unchanged. On a computer nobody sent a job to (AlienAres, Windows 11) the
+ * unchanged. On a computer nobody sent a job to (windows-pc-b, Windows 11) the
  * watcher ran 0.61.1 from 2026-10-05 while the plugin moved to 0.63.2, so it
  * never had the supervisor arm 0.62.0 added, and its heartbeat said nothing.
  *
@@ -208,7 +208,7 @@ test('after a refresh the next one waits ten minutes (no restart loop), and a la
 
 test("a swap keeps the agents' Claude config dir in the manifest (the service env does not carry it)", async () => {
   const L = POSIX
-  const custom = '/srv/claude-kc'
+  const custom = '/srv/claude-user'
   const { fs, newRoot } = await staleMachine(L, { claudeConfigDir: custom })
   const exec = async () => ({ code: 0, stdout: '', stderr: '', error: null, timedOut: false })
   const out = await refreshWatcherIfStale({ home: L.home, fs, now: () => T0, manifest: readBundleManifest(L.home, fs), pluginRoot: newRoot, exec, nodePath: L.node })
@@ -219,7 +219,7 @@ test("a swap keeps the agents' Claude config dir in the manifest (the service en
 
 test('the watcher finds the install under a custom Claude config dir by itself', async () => {
   const L = POSIX
-  const { fs, newRoot } = await staleMachine(L, { claudeConfigDir: '/srv/claude-kc' })
+  const { fs, newRoot } = await staleMachine(L, { claudeConfigDir: '/srv/claude-user' })
   assert.equal(await watcherRun(L, fs).run(), EXIT_SELF_REFRESH)
   assert.equal(readBundleManifest(L.home, fs)!.pluginRoot, newRoot)
 })
@@ -253,7 +253,7 @@ test('without a manifest (a checkout running its own entry) nothing is swapped a
 
 test('a manifest that lost claudeConfigDir (a job swap before 0.65.4 dropped it) still finds its install, and the swap writes the dir back', async () => {
   const L = POSIX
-  const custom = '/srv/claude-kc'
+  const custom = '/srv/claude-user'
   const { fs, newRoot } = await staleMachine(L, { claudeConfigDir: custom })
   const manifestPath = at(L, watcherDir(L), 'manifest.json')
   fs.writeFile(manifestPath, JSON.stringify({ ...JSON.parse(fs.readFile(manifestPath)!), claudeConfigDir: null }))

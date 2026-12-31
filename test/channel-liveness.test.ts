@@ -236,7 +236,7 @@ test('deafSessionChatMessage leads with the diagnostic, not the restart', () => 
 //
 // 2026-08-26: two reply-overdue nudges landed on this agent's own hourly
 // board-check wakes, each about four minutes after the wake, on a wake whose
-// body says "Tell KC in 1048 only if blocked". The daemon asked for silence
+// body says "Tell the owner in 1048 only if blocked". The daemon asked for silence
 // and then chased it. Same shape as the deaf-session false positive above.
 
 test('a system wake card owes no reply', () => {

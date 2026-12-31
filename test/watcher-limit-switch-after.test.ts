@@ -134,8 +134,8 @@ function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFil
   const platform = o.platform ?? 'win32'
   const win = platform === 'win32'
   const sep = win ? '\\' : '/'
-  const home = win ? 'C:\\Users\\kc' : '/home/kc'
-  const cwd = win ? 'E:\\001 Ava' : '/home/kc/ava'
+  const home = win ? 'C:\\Users\\user' : '/home/user'
+  const cwd = win ? 'E:\\001 Agent-A' : '/home/user/agent-a'
   const path = (...parts: string[]) => [home, ...parts].join(sep)
   const state = (...parts: string[]) => path('.bgos-agent', ...parts)
   const configDir = o.configDir ? path(o.configDir) : null
@@ -203,7 +203,7 @@ function night(o: { platform?: Platform; logins?: Array<[number, Name]>; calmFil
   const logs: string[] = []
   const restarts: number[] = []
   const ctx: any = {
-    home, env: { USER: 'kc' }, platform, fs, exec,
+    home, env: { USER: 'user' }, platform, fs, exec,
     execSync: win ? () => ({ code: 0, stdout: JSON.stringify({ ProcessId: 4242, CommandLine: '"node.exe" "C:\\p\\bin\\hoai-core.mjs" --x', StartedAtMs: LIMIT_AT - 6 * HOUR - 2 * SEC }) }) : () => ({ code: 1, stdout: '' }),
     now: () => nowMs,
     sleep: async (ms: number) => void (nowMs += ms),
@@ -361,7 +361,7 @@ test('the account from before the limit was never seen in the account file: noth
 
 test('an agent with a Claude folder of its own is judged by the account file in that folder', async () => {
   const own = night({ configDir: '.claude-work' })
-  own.fs.writeFile('C:\\Users\\kc\\.claude.json', accountFile('C', LIMIT_AT - 3 * HOUR))
+  own.fs.writeFile('C:\\Users\\user\\.claude.json', accountFile('C', LIMIT_AT - 3 * HOUR))
   assert.equal((await own.look()).outcome, 'freed')
   assert.equal(own.entered(), 1)
 })
@@ -664,7 +664,7 @@ test('the agent daemon still names the login from just before the switch: no pro
   const before = LIMIT_AT - 5 * SEC
   const w = night({ logins: [[before, 'B']], file: accountFile('B', before), request: requestLine(REQUEST_AT, 'B') })
   await w.look()
-  const wake = 'C:\\Users\\kc\\.bgos-agent\\912\\limit-wake\\limit-wake.json'
+  const wake = 'C:\\Users\\user\\.bgos-agent\\912\\limit-wake\\limit-wake.json'
   w.fs.writeFile(wake, JSON.stringify({ login: loginTokenOf(accountFile('A', 1)), woke: null }))
   w.fs.touch(wake, w.now())
   await looks(w, 20 * MIN)

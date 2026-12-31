@@ -1,6 +1,6 @@
 /**
  * One click Connect on a computer with an old hoai plugin (HOAI board row
- * 05893eed, finding A; the Helper production test on KC's MacBook,
+ * 05893eed, finding A; the Helper production test on the owner's MacBook,
  * 2026-11-12).
  *
  * The Connect script runs `claude plugin marketplace add` and then
@@ -306,7 +306,7 @@ test('A, end to end: a current install is not touched, and --no-install-cli (a b
   }
 })
 
-// Round 2 (Data, finding 2): the flag was parsed and read, and nothing failed
+// Round 2 (review finding 2): the flag was parsed and read, and nothing failed
 // when a caller passing it still got `claude plugin update`.
 test('A, end to end: --no-plugin-update leaves an older install alone and runs no claude command', async () => {
   const home = await mkdtemp(join(tmpdir(), 'oldconnect-a3-'))

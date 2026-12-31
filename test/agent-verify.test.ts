@@ -26,23 +26,23 @@ import {
 } from '../lib/agent-verify.mjs'
 import { memoryFs } from './helpers/memory-fs.ts'
 
-const MARKER = '/home/kc/.bgos-plugin-state/912/channel-live.json'
-const PROBE = '/home/kc/.bgos-agent/912/probe-requested.json'
+const MARKER = '/home/user/.bgos-plugin-state/912/channel-live.json'
+const PROBE = '/home/user/.bgos-agent/912/probe-requested.json'
 const T0 = Date.parse('2026-08-25T10:00:00.000Z')
 
 function agentRow() {
   return {
     assistantId: '912',
-    cwd: '/home/kc/hoai-agents/ava',
+    cwd: '/home/user/hoai-agents/agent-a',
     recipe: null,
     supervisor: 'launcher-live',
     running: true,
     serviceFile: null,
     sessionId: null,
-    stateDir: '/home/kc/.bgos-agent/912',
-    pluginStateDir: '/home/kc/.bgos-plugin-state/912',
+    stateDir: '/home/user/.bgos-agent/912',
+    pluginStateDir: '/home/user/.bgos-plugin-state/912',
     liveMarkerPath: MARKER,
-    credentialsPath: '/home/kc/.bgos-agent/credentials-912.json',
+    credentialsPath: '/home/user/.bgos-agent/credentials-912.json',
     notes: [],
   }
 }
@@ -204,7 +204,7 @@ test('verifyAgent: the OLD session answering the probe during its teardown (boot
 })
 
 test('verifyAgent: the probe is asked again the moment the launcher consumes the restart marker (no extra wait, no extra polls)', async () => {
-  const RESTART = '/home/kc/.bgos-agent/912/restart-requested.json'
+  const RESTART = '/home/user/.bgos-agent/912/restart-requested.json'
   const fs = memoryFs({ [RESTART]: '{}' })
   const probeWrites: string[] = []
   const inner = fs.writeFile
@@ -361,7 +361,7 @@ test('proveLiveBefore: a clock that never reaches the deadline still ends the wa
 // old marker and does not answer in time. The daemon's own published state
 // (agent-state.json, parseAgentState) says whether it is busy: a fresh one
 // that shows work in hand or recent activity is UNKNOWN, never "deaf".
-const AGENT_STATE = '/home/kc/.bgos-plugin-state/912/agent-state.json'
+const AGENT_STATE = '/home/user/.bgos-plugin-state/912/agent-state.json'
 const agentState = (over: Record<string, unknown> = {}) =>
   JSON.stringify({
     schemaVersion: 1,

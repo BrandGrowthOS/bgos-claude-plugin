@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path'
 import { ensureLogDir, resolveLogPath } from '../lib/log-path.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
-const HOME = join('home', 'kc')
+const HOME = join('home', 'user')
 
 // 1. Default path shape
 

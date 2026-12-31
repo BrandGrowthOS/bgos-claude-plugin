@@ -27,8 +27,8 @@ export const TOKEN = 'bgp_' + 'S3cretPairingTokenValue0123456789'
 export const MACHINE_ID = '0f3b3c1e-7d3a-4d0c-9a4c-1f2e3d4c5b6a'
 
 export type Layout = { name: string; platform: 'linux' | 'win32'; home: string; sep: string; node: string }
-export const POSIX: Layout = { name: 'posix', platform: 'linux', home: '/home/kc', sep: '/', node: '/usr/local/bin/node' }
-export const WINDOWS: Layout = { name: 'windows', platform: 'win32', home: 'C:\\Users\\kc', sep: '\\', node: 'C:\\Program Files\\nodejs\\node.exe' }
+export const POSIX: Layout = { name: 'posix', platform: 'linux', home: '/home/user', sep: '/', node: '/usr/local/bin/node' }
+export const WINDOWS: Layout = { name: 'windows', platform: 'win32', home: 'C:\\Users\\user', sep: '\\', node: 'C:\\Program Files\\nodejs\\node.exe' }
 
 export const at = (L: Layout, ...parts: string[]) => parts.join(L.sep)
 export const configDir = (L: Layout) => at(L, L.home, '.claude')
@@ -55,7 +55,7 @@ export function writeInstalled(fs: MemoryFs, L: Layout, root: string, version: s
 }
 
 /**
- * The AlienAres shape: the live bundle was installed from the 0.61.1 cache folder, that
+ * The windows-pc-b shape: the live bundle was installed from the 0.61.1 cache folder, that
  * folder is still on disk and unchanged, and installed_plugins.json names 0.63.2.
  */
 /** The watcher's own systemd cgroup (cgroup v2), holding `pids`. */
@@ -131,7 +131,7 @@ export function watcherRun(
   const backend = opts.backend ?? fakeBackend()
   const deps = {
     home: L.home,
-    env: { USER: 'kc' } as Record<string, string | undefined>,
+    env: { USER: 'user' } as Record<string, string | undefined>,
     platform: L.platform,
     fetch: backend.fetch,
     fs,
@@ -155,7 +155,7 @@ export function watcherRun(
     once: true,
     nodePath: L.node,
     uid: 501,
-    username: 'kc',
+    username: 'user',
     pidAlive: () => false,
     execSync: () => ({ code: 1, stdout: '' }),
     hasTmux: false,
@@ -218,7 +218,7 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
   const stagedProbe = join(live, 'next', 'bin', 'hoai-watcher.mjs')
   const code = await runWatcher({
     home,
-    env: { USER: 'kc' },
+    env: { USER: 'user' },
     platform,
     fetch: fakeBackend().fetch as any,
     fs,
@@ -240,7 +240,7 @@ export async function realFilesRun(repo: string, base: string, opts: { platform?
     once: true,
     nodePath: process.execPath,
     uid: 501,
-    username: 'kc',
+    username: 'user',
     pidAlive: () => false,
     execSync: () => ({ code: 1, stdout: '' }),
     hasTmux: false,

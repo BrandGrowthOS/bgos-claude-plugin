@@ -1,8 +1,8 @@
 /**
  * An agent id inherited from the shell (HOAI board row 05893eed, finding E;
- * the Helper production test on KC's MacBook, 2026-11-12).
+ * the Helper production test on the owner's MacBook, 2026-11-12).
  *
- * KC's ~/.env exports BGOS_ASSISTANT_ID=888, and the Connect script runs in a
+ * The owner's ~/.env exports BGOS_ASSISTANT_ID=888, and the Connect script runs in a
  * login shell, so hoai-pair inherited it although Connect named the agent
  * explicitly with --assistant-id 1175. Every check after the exchange read
  * the environment: the folder pin for 1175 did not count as live safe because
@@ -39,7 +39,7 @@ function backend(codeTarget = 1175) {
           {
             statusCode: 409,
             message:
-              `This code was created for agent ${codeTarget} (Helper Test Mac) but the daemon is pinned to agent ${body.intended_assistant_id} (Mark). ` +
+              `This code was created for agent ${codeTarget} (Helper Test Mac) but the daemon is pinned to agent ${body.intended_assistant_id} (Agent-C). ` +
               'Nothing was paired. Get a code for the right agent, or fix --assistant-id / BGOS_ASSISTANT_ID.',
           },
           { status: 409 },
@@ -55,7 +55,7 @@ function backend(codeTarget = 1175) {
   return { fetchImpl, bodies }
 }
 
-/** KC's MacBook: two other agents already paired here. */
+/** The owner's MacBook: two other agents already paired here. */
 async function macHome() {
   const home = await mkdtemp(join(tmpdir(), 'oldconnect-e-'))
   const folder = join(home, '.bgos-agent', '1175-workspace')

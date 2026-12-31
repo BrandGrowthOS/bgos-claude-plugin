@@ -113,7 +113,7 @@ test('the bundled instructions stay free of dashes, because they are a prompt', 
   assert.equal(/[\u2013\u2014]/.test(bundledInstructions()), false)
 })
 
-// ── The question card guidance (scope section 6, Data's option A) ────────────
+// ── The question card guidance (scope section 6, the reviewer's option A) ────────────
 //
 // Agents used to be told to use ask_user_input ONLY while the owner was
 // actively in the conversation, so with an owner away they sent several button

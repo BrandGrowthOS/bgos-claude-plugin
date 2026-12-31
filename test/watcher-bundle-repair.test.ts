@@ -399,12 +399,12 @@ test('the fallback and the entry restate watcher-health and watcher-service, and
   )
   assert.equal(HIDDEN_LAUNCHER_FILE, WATCHER_HIDDEN_LAUNCHER_FILE)
   const samples = [
-    `Cannot find module '/Users/kc/.bgos-agent/watcher/lib/x.mjs' token ${TOKEN} X-BGOS-Pairing: abc123456 user kc`,
+    `Cannot find module '/Users/person/.bgos-agent/watcher/lib/x.mjs' token ${TOKEN} X-BGOS-Pairing: abc123456 user person`,
     'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123 sk-abcdefghijklmnopqrstuvwxyz password=hunter2hunter2',
-    'C:\\Users\\kc\\x and c:/Users/kc/y',
+    'C:\\Users\\person\\x and c:/Users/person/y',
   ]
   for (const sample of samples) {
-    for (const opts of [{ home: '/Users/kc', username: 'kc', secrets: [TOKEN] }, { home: 'C:\\Users\\kc', username: 'kc', secrets: [] }]) {
+    for (const opts of [{ home: '/Users/person', username: 'person', secrets: [TOKEN] }, { home: 'C:\\Users\\person', username: 'person', secrets: [] }]) {
       assert.equal(scrubText(sample, opts), health.scrubFatal(sample, opts), sample)
     }
   }
@@ -413,7 +413,7 @@ test('the fallback and the entry restate watcher-health and watcher-service, and
 // -- B2 pieces ------------------------------------------------------------------------------------------
 
 test('missingBundleModule: only a module missing INSIDE the bundle dir is a bundle to repair', () => {
-  const bundle = '/home/kc/.bgos-agent/watcher'
+  const bundle = '/home/person/.bgos-agent/watcher'
   const missing = (path: string, extra: Record<string, unknown> = {}) =>
     Object.assign(new Error(`Cannot find module '${path}' imported from ${bundle}/lib/watcher-core.mjs`), { code: 'ERR_MODULE_NOT_FOUND', url: pathToFileURL(path).href, ...extra })
   assert.equal(missingBundleModule(missing(`${bundle}/lib/win32-script-text.mjs`), bundle), 'lib/win32-script-text.mjs')

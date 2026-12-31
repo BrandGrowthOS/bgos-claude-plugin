@@ -1,6 +1,6 @@
 /**
  * The session status this daemon reports on its heartbeat (HOAI board row
- * 9c3d6b2c, session liveness, option C approved by Kc on 2026-10-09).
+ * 9c3d6b2c, session liveness, option C approved by the owner on 2026-10-09).
  *
  * WHY. The server only ever heard from this daemon, and this daemon kept
  * checking in while the Claude Code session behind it was frozen, so a frozen

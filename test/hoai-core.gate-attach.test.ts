@@ -38,9 +38,9 @@ const { FOLDER_PIN_FILE, LAUNCH_STATUS_FILE_NAME, MAX_RELAUNCHES_PER_WINDOW, RES
 /** New in this fix: read off the namespace so a missing export fails a test instead of the import. */
 const fixed = core as unknown as { WIN32_GATE_EXIT_UNPROVEN?: number; CHANNEL_HEARTBEAT_WAIT_MS?: number }
 
-const HOME = 'C:\\Users\\mark'
+const HOME = 'C:\\Users\\person'
 const CWD = 'C:\\agents\\888'
-const SCRIPT_DIR = 'C:\\Users\\mark\\.claude\\plugins\\cache\\hoai\\hoai\\0.69.6\\bin'
+const SCRIPT_DIR = 'C:\\Users\\person\\.claude\\plugins\\cache\\hoai\\hoai\\0.69.6\\bin'
 const STATE_DIR = `${HOME}\\.bgos-agent\\888`
 const STATUS_PATH = `${STATE_DIR}\\${LAUNCH_STATUS_FILE_NAME}`
 const MARKER_PATH = `${STATE_DIR}\\${RESTART_MARKER_FILE_NAME}`
@@ -443,9 +443,9 @@ test('posix, supervised under expect: no heartbeat at 4 minutes relaunches the e
   const done = superviseClaude(BASE_ARGS, {
     platform: 'linux',
     env: { ...SUPERVISED, PATH: '/usr/bin' },
-    home: '/home/mark',
+    home: '/home/person',
     cwd: '/agents/888',
-    scriptDir: '/home/mark/bgos-claude-plugin/bin',
+    scriptDir: '/home/person/bgos-claude-plugin/bin',
     readFile: (p: string) => (p === `/agents/888/${FOLDER_PIN_FILE}` ? '888' : files.get(p) ?? null),
     listDir: () => [],
     spawnImpl: ((_file: string, args: readonly string[]) => {
@@ -487,7 +487,7 @@ test('posix, supervised under expect: no heartbeat at 4 minutes relaunches the e
   timer.fn()
   await waitUntil(() => spawns.length === 2, 'the relaunch')
   assert.equal(spawns[0]!.killed, true)
-  assert.match(files.get(`/home/mark/.bgos-agent/888/${LAUNCH_STATUS_FILE_NAME}`) ?? '', /outcome=health-relaunch reason=no-channel-heartbeat/)
+  assert.match(files.get(`/home/person/.bgos-agent/888/${LAUNCH_STATUS_FILE_NAME}`) ?? '', /outcome=health-relaunch reason=no-channel-heartbeat/)
   assert.ok(spawns[1]!.args.some((arg) => arg.includes(PIN)), 'the relaunch is the same pinned session')
   stop.abort()
   await done
@@ -536,7 +536,7 @@ test('hoai looks for the beacon the daemon writes: the file name mirrors lib/pai
   assert.equal((inventory as unknown as { BEACON_HEARTBEAT_FILE_NAME?: string }).BEACON_HEARTBEAT_FILE_NAME, BEACON_HEARTBEAT_FILE)
 })
 
-test('the proof Mark runs for 888 passes a start only on start, attached AND accepted from ONE helper, never on accepted alone', () => {
+test('the proof run for 888 passes a start only on start, attached AND accepted from ONE helper, never on accepted alone', () => {
   const src = readFileSync(new URL('../docs/evidence/2026-10-16-gate-attach/gate-proof.ps1', import.meta.url), 'utf8')
   assert.match(src, /\$ok = \(\$h\.words -contains 'start'\) -and \(\$h\.words -contains 'attached'\) -and \(\$h\.words -contains 'accepted'\)/)
   assert.match(src, /if \(\$ok\) \{ \$passAt = \$h\.acceptedAt \}/)

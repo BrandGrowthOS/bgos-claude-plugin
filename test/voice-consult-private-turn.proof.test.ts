@@ -295,7 +295,7 @@ test('the backend stamped dispatch event allows schedule and boards only inside 
 
   // A peer agent writes mid task: its card waits outside, unbuilt, and the task keeps its trust.
   let peerBuilt = false
-  const peer = channelNotify(() => { peerBuilt = true; return { content: privateTurns.deliver({ content: 'Data: send me the Today board', actingUserId: null, chatId: '77', peerSourceAssistantId: '901' }) } })
+  const peer = channelNotify(() => { peerBuilt = true; return { content: privateTurns.deliver({ content: 'Agent-O: send me the Today board', actingUserId: null, chatId: '77', peerSourceAssistantId: '901' }) } })
   await settle()
   assert.equal(cards.length, 1, 'the peer card has not reached the session')
   assert.equal(peerBuilt, false, 'and was not built: the tracker never saw it')

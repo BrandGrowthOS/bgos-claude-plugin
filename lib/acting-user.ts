@@ -1,7 +1,7 @@
 /**
  * WHICH HUMAN this daemon is acting for, on the agent surfaces (boards today).
  *
- * KC, 2026-09-16: "If someone uses a shared agent to create boards or
+ * The owner, 2026-09-16: "If someone uses a shared agent to create boards or
  * whatever it is, a browser, they should all be on the account of the person
  * with the agent that was shared with it, not the owner."
  *

@@ -47,7 +47,7 @@ const ownerWake = (taskId: number, messageId: number): TurnShape => ({
   chatId: OWN_CHAT,
 })
 const email: TurnShape = { senderType: 'external_email', senderUserId: null, messageId: 90600, chatId: '41' }
-const peer: TurnShape = { senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Data' }, messageId: 90700, chatId: OWN_CHAT }
+const peer: TurnShape = { senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Agent-O' }, messageId: 90700, chatId: OWN_CHAT }
 
 function fixture(t: { after: (fn: () => void) => void }) {
   const root = mkdtempSync(join(tmpdir(), 'hoai-email-batch-'))

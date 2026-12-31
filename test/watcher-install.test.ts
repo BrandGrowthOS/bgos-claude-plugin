@@ -169,7 +169,7 @@ function harness(over: Overrides = {}) {
       return { ok: true, message: 'started', ran: [] }
     },
     nodePath: over.nodePath ?? (() => '/usr/local/bin/node'),
-    hostname: () => 'kc-mac',
+    hostname: () => 'mac-a',
     pluginRoot: '/Users/x/.claude/plugins/cache/hoai/hoai/0.38.3',
     ownVersion: '0.38.3',
     home: '/Users/x',
@@ -227,7 +227,7 @@ test('happy path: ack first, one running report per step, then done with every s
     assert.equal(step.kind, `watcher_${step.id}`)
   }
   // The enroll body is exactly {machineId, deviceLabel: hostname, watcherVersion}.
-  assert.deepEqual(h.enrolls, [{ machineId: 'machine-uuid-0001', deviceLabel: 'kc-mac', watcherVersion: '0.38.3' }])
+  assert.deepEqual(h.enrolls, [{ machineId: 'machine-uuid-0001', deviceLabel: 'mac-a', watcherVersion: '0.38.3' }])
   // The bundle is copied from THIS daemon's plugin root.
   assert.deepEqual(h.bundles, [{ pluginRoot: '/Users/x/.claude/plugins/cache/hoai/hoai/0.38.3', home: '/Users/x', pluginVersion: '0.38.3' }])
   // Credentials carry the enroll answer plus the machine id, nothing more.
@@ -405,8 +405,8 @@ test('service install failure: failed at service and the credentials file is REM
 })
 
 test('an old watcher registration another HOME installed is left alone and REPORTED in the daemon log, and the install still succeeds (board row dfafdfb6)', async () => {
-  const note = 'left the Scheduled Task "HOAI Watcher" alone: it was installed from another HOME (C:\\Users\\kc)'
-  const h = harness({ installService: async () => ({ ok: true, message: 'installed', ran: [], legacy: { label: 'HOAI Watcher', state: 'foreign', home: 'C:\\Users\\kc' }, notes: [note] }) })
+  const note = 'left the Scheduled Task "HOAI Watcher" alone: it was installed from another HOME (C:\\Users\\user)'
+  const h = harness({ installService: async () => ({ ok: true, message: 'installed', ran: [], legacy: { label: 'HOAI Watcher', state: 'foreign', home: 'C:\\Users\\user' }, notes: [note] }) })
   await h.handler.handle(FRAME)
   assert.equal(h.progress[h.progress.length - 1]!.state, 'done')
   assert.ok(h.logs.some((l) => l.includes(note)), h.logs.join('\n'))

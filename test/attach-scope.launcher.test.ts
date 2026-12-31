@@ -18,8 +18,8 @@ import assert from 'node:assert/strict'
 import { FOLDER_PIN_FILE, applyAttachScope, buildRunPlan, main } from '../bin/hoai-core.mjs'
 import { ATTACH_SCOPE_DIR_ENV, ATTACH_SCOPE_ENV } from '../lib/attach-scope.mjs'
 
-const POSIX_HOME = '/home/kc'
-const CLONE_SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const POSIX_HOME = '/home/user'
+const CLONE_SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 const noDir = () => [] as string[]
 const noFiles = () => null
 
@@ -28,7 +28,7 @@ function readFileServing(path: string, content: string) {
 }
 
 test('run plan: a folder pin scopes the launch to that agent', () => {
-  const cwd = '/home/kc/agents/ava'
+  const cwd = '/home/user/agents/agent-a'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -45,7 +45,7 @@ test('run plan: a folder pin scopes the launch to that agent', () => {
 
 test('run plan: a BGOS_ASSISTANT_ID env pin scopes the launch to that agent', () => {
   const plan = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: { BGOS_ASSISTANT_ID: '77' },
     home: POSIX_HOME,
     readFile: noFiles,
@@ -59,7 +59,7 @@ test('run plan: a BGOS_ASSISTANT_ID env pin scopes the launch to that agent', ()
 
 test('run plan: a supervised launch with a pinless folder scopes to the service agent', () => {
   const plan = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '900' },
     home: POSIX_HOME,
     readFile: noFiles,
@@ -73,7 +73,7 @@ test('run plan: a supervised launch with a pinless folder scopes to the service 
 
 test('run plan: an unpinned launch carries its folder without guessing an agent from credentials', () => {
   const sole = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: {},
     home: POSIX_HOME,
     readFile: readFileServing(`${POSIX_HOME}/.bgos-agent/credentials-871.json`, JSON.stringify({ assistantId: 871, pairingToken: 'TEST871' })),
@@ -83,10 +83,10 @@ test('run plan: an unpinned launch carries its folder without guessing an agent 
   assert.equal(sole.ok, true)
   if (sole.ok) {
     assert.equal(sole.attachScope, '')
-    assert.equal(sole.attachScopeDir, '/home/kc/somewhere')
+    assert.equal(sole.attachScopeDir, '/home/user/somewhere')
   }
   const none = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: {},
     home: POSIX_HOME,
     readFile: noFiles,
@@ -96,7 +96,7 @@ test('run plan: an unpinned launch carries its folder without guessing an agent 
   assert.equal(none.ok, true)
   if (none.ok) {
     assert.equal(none.attachScope, '')
-    assert.equal(none.attachScopeDir, '/home/kc/somewhere', 'hoai still says it launched this folder')
+    assert.equal(none.attachScopeDir, '/home/user/somewhere', 'hoai still says it launched this folder')
   }
 })
 

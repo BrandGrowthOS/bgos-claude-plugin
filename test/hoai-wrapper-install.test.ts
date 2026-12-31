@@ -1,7 +1,7 @@
 /**
  * hoai-wrapper-install tests: putting the `hoai` command itself on PATH.
  *
- * KC's ask, 2026-08-25, was that the one word be typeable without npx. The
+ * The owner's ask, 2026-08-25, was that the one word be typeable without npx. The
  * one-click bootstrap already installed the shim; `hoai setup <CODE>`, the
  * line the app hands out, did not, so a machine onboarded from the app had the
  * plugin installed, the agent paired, and no `hoai` to type.
@@ -40,10 +40,10 @@ import {
   wrapperBinDir,
 } from '../lib/hoai-wrapper-install.mjs'
 
-const POSIX_HOME = '/home/kc'
+const POSIX_HOME = '/home/user'
 const WIN_HOME = 'C:\\Users\\x'
 const WIN_LOCAL_APP_DATA = 'C:\\Users\\x\\AppData\\Local'
-const CLONE_ROOT = '/home/kc/bgos-claude-plugin'
+const CLONE_ROOT = '/home/user/bgos-claude-plugin'
 const MARKETPLACE_ROOT_WIN = 'C:\\Users\\x\\.claude\\plugins\\cache\\hoai\\hoai\\0.38.3'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -146,8 +146,8 @@ test('wrapperBinDir: the SAME locations the bootstrap and update-executor alread
   // posix: ~/.local/bin, mirror of hoai-bootstrap.sh LOCAL_BIN and
   // update-executor.mjs aliasSymlinkPath, so a one-click update re-points the
   // very shim this installs rather than leaving a second one behind.
-  assert.equal(wrapperBinDir({ platform: 'linux', home: POSIX_HOME }), '/home/kc/.local/bin')
-  assert.equal(wrapperBinDir({ platform: 'darwin', home: POSIX_HOME }), '/home/kc/.local/bin')
+  assert.equal(wrapperBinDir({ platform: 'linux', home: POSIX_HOME }), '/home/user/.local/bin')
+  assert.equal(wrapperBinDir({ platform: 'darwin', home: POSIX_HOME }), '/home/user/.local/bin')
   // win32: %LOCALAPPDATA%\hoai\bin, mirror of hoai-bootstrap.ps1 $HoaiBin and
   // update-executor.mjs aliasBreadcrumbPath.
   assert.equal(
@@ -162,7 +162,7 @@ test('planWrapperInstall: posix is one symlink, win32 is two shims plus the brea
   const posix = planWrapperInstall({ platform: 'linux', home: POSIX_HOME, pluginRoot: CLONE_ROOT })
   assert.equal(posix.ok, true)
   assert.deepEqual(posix.ok && posix.entries, [
-    { kind: 'symlink', from: `${CLONE_ROOT}/bin/hoai`, to: '/home/kc/.local/bin/hoai' },
+    { kind: 'symlink', from: `${CLONE_ROOT}/bin/hoai`, to: '/home/user/.local/bin/hoai' },
   ])
 
   const win = planWrapperInstall({
@@ -208,7 +208,7 @@ test('installWrapper on posix: symlinks ~/.local/bin/hoai at the plugin bin', ()
   })
   assert.equal(result.ok, true)
   assert.deepEqual(fs.linked, [
-    { target: `${CLONE_ROOT}/bin/hoai`, link: '/home/kc/.local/bin/hoai' },
+    { target: `${CLONE_ROOT}/bin/hoai`, link: '/home/user/.local/bin/hoai' },
   ])
   // And the PATH line lands in the profile, byte identical to the bootstrap's.
   assert.deepEqual(
@@ -286,34 +286,34 @@ test('installWrapper: a missing shim source is reported, never silently skipped'
 test('installWrapper: a clone whose bin IS the bin dir is left alone, not linked to itself', () => {
   // The self-loop the bootstrap's bun fix taught us: relinking a file onto
   // itself breaks the command outright.
-  const root = '/home/kc/.local'
+  const root = '/home/user/.local'
   const fs = fakeFs([`${root}/bin/hoai`])
   const result = installWrapper({
     pluginRoot: root,
     platform: 'linux',
     home: POSIX_HOME,
-    env: { PATH: '/home/kc/.local/bin' },
+    env: { PATH: '/home/user/.local/bin' },
     effects: fs.effects,
   })
   assert.equal(result.ok, true)
   assert.deepEqual(fs.linked, [])
-  assert.deepEqual(result.wrote, ['/home/kc/.local/bin/hoai'])
+  assert.deepEqual(result.wrote, ['/home/user/.local/bin/hoai'])
 })
 
 // -- PATH persistence ---------------------------------------------------------
 
-// -- Ask or announce, never silently replace (KC, 2026-09-21) -----------------
+// -- Ask or announce, never silently replace (the owner, 2026-09-21) -----------------
 //
 // Review found two ways this call could change something the owner never asked
 // it to change: pairing running it from a background daemon, and a clone
 // install re-pointing the shim of a marketplace install that was already
-// there. KC's ruling was to be conservative in the same direction in both
+// there. The owner's ruling was to be conservative in the same direction in both
 // cases. Overwriting another install's shim reports success and silently
 // changes which install the owner's existing `hoai` command runs, which is the
 // same class of defect as a first install failing silently.
 
 test('installWrapper: a shim belonging to ANOTHER install is left alone and announced, never re-pointed', () => {
-  const OTHER = '/home/kc/some-other-checkout/bin/hoai'
+  const OTHER = '/home/user/some-other-checkout/bin/hoai'
   const fs = fakeFs([`${CLONE_ROOT}/bin/hoai`])
   const result = installWrapper({
     pluginRoot: CLONE_ROOT,
@@ -371,7 +371,7 @@ test('installWrapper: force re-points a foreign shim, because a deliberate ask i
     platform: 'linux',
     home: POSIX_HOME,
     env: { PATH: `${POSIX_HOME}/.local/bin` },
-    effects: { ...fs.effects, readlink: () => '/home/kc/some-other-checkout/bin/hoai' },
+    effects: { ...fs.effects, readlink: () => '/home/user/some-other-checkout/bin/hoai' },
     force: true,
   })
   assert.deepEqual(fs.linked, [{ target: `${CLONE_ROOT}/bin/hoai`, link: `${POSIX_HOME}/.local/bin/hoai` }])
@@ -450,7 +450,7 @@ test('profileNeedsPathLine: idempotent with the bootstrap, and a missing profile
   assert.equal(profileNeedsPathLine('# fresh profile\n'), true)
   // However the user spelled it, the bootstrap's own grep would have skipped it.
   assert.equal(profileNeedsPathLine('export PATH="$HOME/.local/bin:$PATH"\n'), false)
-  assert.equal(profileNeedsPathLine('PATH=$PATH:/home/kc/.local/bin\n'), false)
+  assert.equal(profileNeedsPathLine('PATH=$PATH:/home/user/.local/bin\n'), false)
   // Missing file: the bootstrap does not create .bashrc either.
   assert.equal(profileNeedsPathLine(null), false)
 })
@@ -477,13 +477,13 @@ test('installWrapper: a profile that already has the line is left untouched', ()
 })
 
 test('pathContainsDir: segment compare, tolerant of a trailing separator and win32 case', () => {
-  assert.equal(pathContainsDir('/usr/bin:/home/kc/.local/bin', '/home/kc/.local/bin', 'linux'), true)
-  assert.equal(pathContainsDir('/usr/bin:/home/kc/.local/bin/', '/home/kc/.local/bin', 'linux'), true)
+  assert.equal(pathContainsDir('/usr/bin:/home/user/.local/bin', '/home/user/.local/bin', 'linux'), true)
+  assert.equal(pathContainsDir('/usr/bin:/home/user/.local/bin/', '/home/user/.local/bin', 'linux'), true)
   // A prefix collision is not a match.
-  assert.equal(pathContainsDir('/usr/bin:/home/kc/.local/binX', '/home/kc/.local/bin', 'linux'), false)
+  assert.equal(pathContainsDir('/usr/bin:/home/user/.local/binX', '/home/user/.local/bin', 'linux'), false)
   assert.equal(pathContainsDir('C:\\WINDOWS;c:\\users\\x\\appdata\\local\\hoai\\bin', 'C:\\Users\\x\\AppData\\Local\\hoai\\bin', 'win32'), true)
   // posix PATH is case SENSITIVE; do not fold it.
-  assert.equal(pathContainsDir('/home/KC/.local/bin', '/home/kc/.local/bin', 'linux'), false)
+  assert.equal(pathContainsDir('/home/USER/.local/bin', '/home/user/.local/bin', 'linux'), false)
   assert.equal(pathContainsDir('/usr/bin', '', 'linux'), false)
 })
 

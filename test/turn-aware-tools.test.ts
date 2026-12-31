@@ -218,7 +218,7 @@ test('a prompt carrying several deliveries at once (queued messages, the boot sw
   assert.deepEqual([s.call().actingUserId, s.call().headers], [OWNER, {}], 'two owner deliveries are the owner')
 })
 
-test('a refusal names the person and the delivery that made the turn not the owner\'s (Kc, 15 Dec 2026)', (t) => {
+test('a refusal names the person and the delivery that made the turn not the owner\'s (the owner, 15 Dec 2026)', (t) => {
   const s = session(t)
   s.prompt(s.deliver(OWNER, '10'))
   s.deliver(RECIPIENT, '20')

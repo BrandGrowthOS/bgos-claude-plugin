@@ -55,7 +55,7 @@ const DELETE_WORDS = 'deleting a folder and everything in it'
 /** The verbatim hook input of map part 24, run D1. */
 const D1_PAYLOAD = {
   session_id: 'b399572a-a744-4da7-beba-21870ba88b8e',
-  transcript_path: '/home/karim/.claude/projects/x/b399572a.jsonl',
+  transcript_path: '/home/user/.claude/projects/x/b399572a.jsonl',
   cwd: '/mnt/e/bgos-worktrees/_tools-p2/probes/scratch-claude-floor/repo',
   permission_mode: 'bypassPermissions',
   hook_event_name: 'PreToolUse',
@@ -528,7 +528,7 @@ test('main: a record that cannot be written still asks', async () => {
 test('main: stdin is read as bytes, so a multi byte path is not garbled', async () => {
   const root = attachedRoot('/w/agent')
   try {
-    const payload = hookInput('Write', { file_path: '/home/kc/.ssh/clés', content: '☃' })
+    const payload = hookInput('Write', { file_path: '/home/user/.ssh/clés', content: '☃' })
     const bytes = Buffer.from(payload, 'utf8')
     // Split the stream inside a multi byte character: a text mode read that
     // decoded chunk by chunk would mangle it.

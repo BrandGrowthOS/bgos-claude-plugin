@@ -5,7 +5,7 @@
  * is-installed`, which checks only the CANONICAL service file
  * (ai.bgos.agent.<id> / bgos-agent-<id>). An agent already kept alive by
  * something else, this Mac's bespoke `ai.bgos.session.<id>` keepalive jobs or
- * a hand-written systemd unit on kc-server, therefore got a SECOND supervisor
+ * a hand-written systemd unit on server-a, therefore got a SECOND supervisor
  * from its own daemon the moment always_on turned true. Two supervisors then
  * race to relaunch the same agent: the second waits behind the first, takes
  * over when the first ends a session, and the agent comes back twice. Turning

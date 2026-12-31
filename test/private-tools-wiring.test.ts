@@ -109,7 +109,7 @@ test('actual delivery actor expressions refuse legacy owner userId and user_id i
 })
 
 test('every lane names the scheduled fire it delivers, with the same fields its actor comes from (0.68.4)', () => {
-  // Vera, 2026-10-13: a wake re-offered as backlog after a restart opened a second private turn. Each lane must hand
+  // Agent 909, 2026-10-13: a wake re-offered as backlog after a restart opened a second private turn. Each lane must hand
   // deliver() the fire key, or a replay through it is never caught.
   const privateFireKey = (privateTurnModule as any).privateFireKey
   assert.equal(typeof privateFireKey, 'function', 'lib/private-turn.mjs exports privateFireKey')

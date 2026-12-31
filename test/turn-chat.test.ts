@@ -128,7 +128,7 @@ test('a prompt carrying a delivered message names its chat', () => {
     now: 1_000,
   })
   const matched = tracker.matchDelivered(
-    '[hoai] message from Kc:\n\nplease review the pricing   page copy and tell me what to cut.',
+    '[hoai] message from Riley:\n\nplease review the pricing   page copy and tell me what to cut.',
   )
   assert.ok(matched, 'whitespace and case are not evidence, the words are')
   assert.equal(matched!.chatId, '90')

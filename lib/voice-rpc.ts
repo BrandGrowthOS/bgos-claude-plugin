@@ -201,7 +201,7 @@ export interface MintVoiceConfig {
   instructions?: string
   /** The agent owner's realtime model pin, only when this daemon knows it. */
   model?: string
-  /** Confirm gate (Iris G5): the backend sets this when the assistant's
+  /** Confirm gate (voice review G5): the backend sets this when the assistant's
    *  owner enabled ask-before-dispatch; the mint instructions then carry
    *  the propose-first contract. */
   requireDispatchConfirm?: true
@@ -223,7 +223,7 @@ export const REALTIME_MODELS = [
   'gpt-realtime-2.1-mini',
 ] as const
 
-/** ONE shared total-instructions budget (Iris G4): persona + recent context +
+/** ONE shared total-instructions budget (voice review G4): persona + recent context +
  *  the owner memory head must fit in ~14k chars. When over, memory is trimmed
  *  FIRST (then recent context); the fixed voice contract is never trimmed. The
  *  aggregate trim only applies when a memory head is actually present, so an
@@ -262,7 +262,7 @@ const VOICE_MEMORY_CANDIDATES = [
 ]
 
 /**
- * Owner memory head (Iris G4): read the agent's home memory files (or the
+ * Owner memory head (voice review G4): read the agent's home memory files (or the
  * explicit BGOS_VOICE_MEMORY_FILE) into a single capped string. Owner-only by
  * construction (the backend refuses non-owner mints, and the plugin mints
  * with the caller's own OpenAI key). Best-effort: a missing/unreadable file
@@ -502,7 +502,7 @@ export function normalizeExpiresAtSeconds(value: unknown): number | null {
   return n > 10_000_000_000 ? Math.floor(n / 1000) : Math.floor(n)
 }
 
-/** Continuation brief (Iris 514): consult/dispatch turns land in the agent's
+/** Continuation brief (voice review 514): consult/dispatch turns land in the agent's
  *  OWN session, which may already hold earlier voice-run results. Telling the
  *  brain so makes repeat asks dramatically faster (reuse, don't redo). */
 const CONTINUATION_BRIEF =
@@ -518,9 +518,9 @@ export function buildMintInstructions(args: {
   identity: AgentIdentity | null
   persona: string
   recentContext: string
-  /** Confirm gate (Iris G5): bake the propose-first contract. */
+  /** Confirm gate (voice review G5): bake the propose-first contract. */
   requireDispatchConfirm?: boolean
-  /** Owner memory head (Iris G4): the owner's profile / active projects /
+  /** Owner memory head (voice review G4): the owner's profile / active projects /
    *  shorthand, read from the agent's home memory files. Owner-only by
    *  construction (the backend refuses non-owner mints). */
   memory?: string
@@ -848,7 +848,7 @@ export function buildVoiceTaskDispatchText(args: {
 }
 
 /**
- * Parse + gate a voice_task_dispatch WS payload (Iris G5). The backend now
+ * Parse + gate a voice_task_dispatch WS payload (voice review G5). The backend now
  * sends confirmed:true on every dispatch it forwards (standing consent or a
  * user-confirmed proposal); with requireConfirmed on (the
  * BGOS_REQUIRE_CONFIRMED_DISPATCH belt, default off) anything else is

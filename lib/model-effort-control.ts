@@ -1,7 +1,7 @@
 /**
  * model-effort-control: the checked transaction that changes a RUNNING Claude
  * Code session's model or effort from the owner's app (Route A, approved by
- * KC 2026-10-23: "Two typed operations only, set_model and set_effort, built
+ * The owner, 2026-10-23: "Two typed operations only, set_model and set_effort, built
  * from the frozen literal tables in compact-inject.ts ... Every precondition
  * you listed before typing").
  *

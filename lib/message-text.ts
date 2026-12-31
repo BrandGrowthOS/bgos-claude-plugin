@@ -522,7 +522,7 @@ export interface RawEventMeta {
  * any notifications/claude/channel card whose meta carries a non-string value
  * (null, undefined, boolean, number, object). A raw `event_payload` object
  * killed every meeting-summary / rich-event card (e.g. msgs 23050/23080 to
- * Mark), the agent saw only the all-string reply-overdue nudge. Same bug
+ * agent 888), the agent saw only the all-string reply-overdue nudge. Same bug
  * class as the consult-card fix (b735914) and the WS Block-A fix (#17). */
 export interface EventMetaFragment {
   event_type: 'event'

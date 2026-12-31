@@ -147,7 +147,7 @@ export const AGENT_EMAIL_SEND_SENTENCE =
   EMAIL_SIGNATURE_SENTENCE
 
 /**
- * The canon's files paragraph (DESIGN-OUT.md D8, rule 1 as Kc changed it on
+ * The canon's files paragraph (DESIGN-OUT.md D8, rule 1 as the owner changed it on
  * 2026-10-27), byte for byte the backend's AGENT_EMAIL_FILES_SENTENCE and the
  * Hermes mirror: its own line of the offline canon, right after the send
  * line, and the end of both tool descriptions.
@@ -189,7 +189,7 @@ export interface EmailSendBasis {
   /**
    * The fire this reason came from (lib/private-turn.mjs emailSend: its delivery's fire key, `native:<fire id>` for a
    * scheduled wake, `owner:<message id>` for a message). Kept in the daemon and never posted: the drafts kept for the
-   * owner are remembered per fire, so a recurring task's next fire keeps its own (Data's review of #261, M3).
+   * owner are remembered per fire, so a recurring task's next fire keeps its own (the review of #261, M3).
    */
   fire?: string
 }
@@ -203,7 +203,7 @@ export interface EmailToolDeps {
   /** This daemon's own credentials: an email that carries one is refused. */
   secrets?: readonly string[]
   /**
-   * Always ask stops a send (Data, 2026-10-13): asked last before email_send
+   * Always ask stops a send (the reviewer, 2026-10-13): asked last before email_send
    * posts, with the call's own arguments (server.ts emailSendApproval). Text
    * is why it may not, and nothing is sent; null lets it go; an object lets
    * it go carrying the approval the owner's tap issued for exactly this
@@ -252,7 +252,7 @@ export function emailSendTooLongDraftText(characters: number, line: string): str
 }
 
 /**
- * Data, 2026-10-15 (the 0.69.0 review, finding 4): a held send whose approval card no main chat of the owner can take
+ * The reviewer, 2026-10-15 (the 0.69.0 review, finding 4): a held send whose approval card no main chat of the owner can take
  * is refused, never carried to a card in another chat (a group would show the whole email). The CLI's permission
  * verdict carries no text, so the relay lets the call reach this step and the step refuses it, posting nothing.
  */
@@ -275,7 +275,7 @@ export function emailSendUnrecordedDraftText(line: string): string {
 }
 
 /**
- * Data, 2026-10-14 06:43Z: a held send with no floor hook record gets no card
+ * The reviewer, 2026-10-14 06:43Z: a held send with no floor hook record gets no card
  * (one without the exact body could only be denied); the server keeps it as
  * a draft while the owner asks before every send, and the agent is told so
  * plainly, as for a body too long for a card.
@@ -665,7 +665,7 @@ function renderSend(answer: unknown, text = '', { alwaysAskOff = false, withoutC
   if (a.outcome === 'draft' && reason === 'approval_required' && alwaysAskOff) {
     return { content: [{ type: 'text', text: `${emailSendUnrecordedDraftText(draftLine(draft))}\n${json}` }] }
   }
-  // Data 06:43Z: no card could approve it (no floor hook record), so the server kept it for the owner.
+  // The 06:43Z decision: no card could approve it (no floor hook record), so the server kept it for the owner.
   if (a.outcome === 'draft' && reason === 'approval_required' && withoutCard) {
     return { content: [{ type: 'text', text: `${emailSendWithoutCardDraftText(draftLine(draft))}\n${json}` }] }
   }

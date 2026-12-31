@@ -31,14 +31,14 @@ import { tmuxKey } from './helpers/tmux-key.ts'
 const MIN = 60_000
 const HOUR = 60 * MIN
 const SID = '8c1f0000-0000-4000-8000-000000000001'
-// Ares, 2026-11-01: the weekly limit at 16:39:03, resetsAt 1793980800 (2026-11-06T16:00Z).
+// One agent, 2026-11-01: the weekly limit at 16:39:03, resetsAt 1793980800 (2026-11-06T16:00Z).
 const LIMIT_AT = Date.parse('2026-11-01T16:39:03.000Z')
 const RESETS_AT = 1_793_980_800_000
 const SWAP_AT = Date.parse('2026-11-01T16:53:14.000Z')
 // The launcher stamped supervisor.json when it armed, six hours before the limit; it started 2 s before that.
 const STAMP = new Date(LIMIT_AT - 6 * HOUR).toISOString()
 const LAUNCHER_STARTED_AT = LIMIT_AT - 6 * HOUR - 2_000
-const HOAI_LAUNCHER = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.74.4\\bin\\hoai-core.mjs" --x'
+const HOAI_LAUNCHER = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.74.4\\bin\\hoai-core.mjs" --x'
 // The process table as listAgents reads it (lib/agent-inventory.mjs launcherProcessQuery): identity only.
 const isProcessQuery = (file: string, args: string[]) => file === 'powershell.exe' && args.join(' ').includes('Win32_Process')
 const processTable =
@@ -67,9 +67,9 @@ const IDLE = [LIMIT_LINE, '', '╭───────────────�
 type Rig = { home: string; config: string; cwd: string; stateDir: string; transcript: string; credentials: string; platform: string }
 
 function linuxRig(): Rig {
-  const home = '/home/kc'
+  const home = '/home/user'
   const config = `${home}/.claude`
-  const cwd = `${home}/hoai-agents/ava`
+  const cwd = `${home}/hoai-agents/agent-a`
   return {
     home,
     config,
@@ -82,15 +82,15 @@ function linuxRig(): Rig {
 }
 
 function winRig(): Rig {
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
   const config = `${home}\\.claude`
-  const cwd = 'E:\\001 Ava'
+  const cwd = 'E:\\001 Agent-A'
   return {
     home,
     config,
     cwd,
     stateDir: `${home}\\.bgos-agent\\912`,
-    transcript: `${config}\\projects\\E--001-Ava\\${SID}.jsonl`,
+    transcript: `${config}\\projects\\E--001-Agent-A\\${SID}.jsonl`,
     credentials: `${config}\\.credentials.json`,
     platform: 'win32',
   }
@@ -262,7 +262,7 @@ function ctxFor(r: Rig, fs: MemoryFs, clock: ReturnType<typeof fakeClock>, exec:
         { before: (_input: any, atMs: number) => ({ readAt: atMs - MIN, account: tokenOf(accountAt(fs, atMs - MIN)) }) },
       ) as any,
       home: r.home,
-      env: { USER: 'kc' },
+      env: { USER: 'user' },
       platform: r.platform,
       fs,
       exec,
@@ -650,7 +650,7 @@ test('still limited after the Enter (another account, but one that is capped too
   assert.equal(noticeOf(fs, r)!.outcome, 'still_limited')
 })
 
-// Ares's ruling (option A, 2026-11-02): a login refresh is proof only until one press on it is followed
+// The reviewer's ruling (option A, 2026-11-02): a login refresh is proof only until one press on it is followed
 // by the limit again; then only the reset time counts for that agent until the reset passes, and the
 // owner is told once, in plain words, that the watcher waits for the reset time (never to resend).
 test('option A: a miss on the login proof, then no press until the reset time, then exactly one press; the owner is told once', async () => {

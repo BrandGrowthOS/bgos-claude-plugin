@@ -89,6 +89,6 @@ test('a secret in a task subject is masked like any other wire string', () => {
 })
 
 test('taskDirFor names the directory the CLI actually writes', () => {
-  assert.equal(taskDirFor('/home/karim/.claude', 'abc-123'), '/home/karim/.claude/tasks/abc-123')
-  assert.equal(taskDirFor('C:\\Users\\kc\\.claude\\', 'abc'), 'C:\\Users\\kc\\.claude/tasks/abc')
+  assert.equal(taskDirFor('/home/user/.claude', 'abc-123'), '/home/user/.claude/tasks/abc-123')
+  assert.equal(taskDirFor('C:\\Users\\user\\.claude\\', 'abc'), 'C:\\Users\\user\\.claude/tasks/abc')
 })

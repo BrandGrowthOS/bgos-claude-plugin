@@ -29,7 +29,7 @@ import {
   specMatches,
 } from '../lib/channel-presence.ts'
 
-// 873's real launch line (kc-server, 2026-10-09), session id elided.
+// 873's real launch line (server-a, 2026-10-09), session id elided.
 const LAUNCH_873 =
   'claude --resume 0b6f1c2e-0000-4000-8000-000000000873 --dangerously-skip-permissions ' +
   '--dangerously-load-development-channels server:bgos'
@@ -84,7 +84,7 @@ const TABLE: Array<{ name: string; ownSpec: string; command: string | null; load
   { name: 'no channel flag at all', ownSpec: PLUGIN_SPEC, command: 'claude --resume x', loaded: false },
   { name: 'clone, no channel flag at all', ownSpec: CLONE_SPEC, command: 'claude --resume x --model opus', loaded: false },
   { name: 'a bare claude, argv possibly hidden by a title rewrite', ownSpec: PLUGIN_SPEC, command: 'claude', loaded: null },
-  { name: 'a bare claude path, same', ownSpec: CLONE_SPEC, command: '/home/karim/.local/bin/claude', loaded: null },
+  { name: 'a bare claude path, same', ownSpec: CLONE_SPEC, command: '/home/user/.local/bin/claude', loaded: null },
   { name: 'clone, another server name listed: cannot tell', ownSpec: CLONE_SPEC, command: 'claude --dangerously-load-development-channels server:bgos-dev', loaded: null },
   { name: 'install not identified', ownSpec: '', command: LAUNCH_873, loaded: null },
   { name: 'claude command not readable', ownSpec: PLUGIN_SPEC, command: null, loaded: null },
@@ -103,11 +103,11 @@ for (const row of TABLE) {
 
 test('isClaudeCommandLine: native, versioned native, npm cli.js; not a log tail', () => {
   assert.equal(isClaudeCommandLine(LAUNCH_873), true)
-  assert.equal(isClaudeCommandLine('/home/karim/.local/bin/claude --resume x'), true)
+  assert.equal(isClaudeCommandLine('/home/user/.local/bin/claude --resume x'), true)
   assert.equal(isClaudeCommandLine('/Users/a/.local/share/claude/versions/2.1.295 --channels x'), true)
   assert.equal(isClaudeCommandLine('node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --channels x'), true)
   assert.equal(isClaudeCommandLine('tail -f /tmp/claude.log'), false)
-  assert.equal(isClaudeCommandLine('bun /home/karim/bgos-claude-plugin/server.ts'), false)
+  assert.equal(isClaudeCommandLine('bun /home/user/bgos-claude-plugin/server.ts'), false)
   assert.equal(isClaudeCommandLine(null), false)
 })
 
@@ -131,9 +131,9 @@ function fakePs(table: Record<number, { ppid: number; command: string }>) {
 // 873's tree: the plugin's server.ts sits under bgos-launch.mjs; the clone's
 // server.ts is claude's direct child.
 const TREE_873 = {
-  3732258: { ppid: 3732250, command: 'bun /home/karim/.claude/plugins/cache/hoai/hoai/0.62.3/server.ts' },
-  3732250: { ppid: 3732200, command: 'node /home/karim/.claude/plugins/cache/hoai/hoai/0.62.3/bin/bgos-launch.mjs /home/karim/.claude/plugins/cache/hoai/hoai/0.62.3/server.ts' },
-  3732285: { ppid: 3732200, command: 'bun /home/karim/bgos-claude-plugin/server.ts' },
+  3732258: { ppid: 3732250, command: 'bun /home/user/.claude/plugins/cache/hoai/hoai/0.62.3/server.ts' },
+  3732250: { ppid: 3732200, command: 'node /home/user/.claude/plugins/cache/hoai/hoai/0.62.3/bin/bgos-launch.mjs /home/user/.claude/plugins/cache/hoai/hoai/0.62.3/server.ts' },
+  3732285: { ppid: 3732200, command: 'bun /home/user/bgos-claude-plugin/server.ts' },
   3732200: { ppid: 3732100, command: LAUNCH_873 },
   3732100: { ppid: 1, command: '-bash' },
 }

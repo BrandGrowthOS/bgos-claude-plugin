@@ -58,10 +58,10 @@ function boot(atMs: number, extra: Record<string, unknown> = {}) {
 // -- pure pieces -----------------------------------------------------------------------------
 
 test('healthHome mirrors the bundle layout (~/.bgos-agent/watcher), both separator styles', () => {
-  assert.equal(healthHome('/home/kc'), watcherHome('/home/kc'))
-  assert.equal(healthHome('C:\\Users\\kc'), watcherHome('C:\\Users\\kc'))
-  assert.equal(bootsPath('/home/kc'), '/home/kc/.bgos-agent/watcher/boots.json')
-  assert.equal(crashPath('/home/kc'), '/home/kc/.bgos-agent/watcher/crash.json')
+  assert.equal(healthHome('/home/person'), watcherHome('/home/person'))
+  assert.equal(healthHome('C:\\Users\\person'), watcherHome('C:\\Users\\person'))
+  assert.equal(bootsPath('/home/person'), '/home/person/.bgos-agent/watcher/boots.json')
+  assert.equal(crashPath('/home/person'), '/home/person/.bgos-agent/watcher/crash.json')
 })
 
 test('crashLoopVerdict: 3 starts within 10 min with no successful poll between; 30 s doubling to 10 min; a good poll resets', () => {
@@ -86,14 +86,14 @@ test('crashLoopVerdict: 3 starts within 10 min with no successful poll between; 
 
 test('recordBoot: boots.json is a ring of the last 20 starts {startedAt, pid, version}', () => {
   const fs = memoryFs()
-  for (let i = 0; i < 25; i++) recordBoot('/home/kc', { startedAt: new Date(T0 + i * MIN).toISOString(), pid: 1000 + i, version: '0.62.1' }, fs)
-  const boots = readBoots('/home/kc', fs)
+  for (let i = 0; i < 25; i++) recordBoot('/home/person', { startedAt: new Date(T0 + i * MIN).toISOString(), pid: 1000 + i, version: '0.62.1' }, fs)
+  const boots = readBoots('/home/person', fs)
   assert.equal(boots.length, BOOTS_RING_SIZE)
   assert.equal(boots[0]!.pid, 1005)
   assert.equal(boots[19]!.pid, 1024)
-  assert.deepEqual(JSON.parse(fs.files.get(bootsPath('/home/kc'))!)[19], { startedAt: new Date(T0 + 24 * MIN).toISOString(), pid: 1024, version: '0.62.1' })
-  fs.writeFile(bootsPath('/home/kc'), 'junk')
-  assert.deepEqual(readBoots('/home/kc', fs), [])
+  assert.deepEqual(JSON.parse(fs.files.get(bootsPath('/home/person'))!)[19], { startedAt: new Date(T0 + 24 * MIN).toISOString(), pid: 1024, version: '0.62.1' })
+  fs.writeFile(bootsPath('/home/person'), 'junk')
+  assert.deepEqual(readBoots('/home/person', fs), [])
 })
 
 test('buildWatcherHealth: keepAlive.looked keeps the ids the sweep looked at, as non empty strings, at most 64, and is absent when there are none', () => {
@@ -151,13 +151,13 @@ test('buildWatcherHealth: the deaf agents the sweep only watches ride their OWN 
 })
 
 test('scrubFatal: the home path, the username, the pairing token and token shapes never leave the machine', () => {
-  const out = scrubFatal(`Cannot find module '/Users/kc/.bgos-agent/watcher/lib/x.mjs' token ${TOKEN} X-BGOS-Pairing: abc123456 user kc`, {
-    home: '/Users/kc',
-    username: 'kc',
+  const out = scrubFatal(`Cannot find module '/Users/person/.bgos-agent/watcher/lib/x.mjs' token ${TOKEN} X-BGOS-Pairing: abc123456 user person`, {
+    home: '/Users/person',
+    username: 'person',
     secrets: [TOKEN],
   })
   assert.equal(out, "Cannot find module '~/.bgos-agent/watcher/lib/x.mjs' token <redacted> X-BGOS-Pairing: <redacted> user <user>")
-  assert.equal(scrubFatal('C:\\Users\\kc\\x', { home: 'C:\\Users\\kc', username: '', secrets: [] }), '~\\x')
+  assert.equal(scrubFatal('C:\\Users\\person\\x', { home: 'C:\\Users\\person', username: '', secrets: [] }), '~\\x')
 })
 
 // -- the guard, against the real fact 5 failure ---------------------------------------------------

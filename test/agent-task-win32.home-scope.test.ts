@@ -35,15 +35,15 @@ import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { evalPs } from './helpers/fake-service-host.ts'
 import { fakeAgentTasks, type FakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
-const OWNER = 'C:\\Users\\kc'
+const OWNER = 'C:\\Users\\user'
 const SCRATCH = 'E:\\rig\\scratch-home'
 const NODE = 'C:\\Program Files\\nodejs\\node.exe'
-const ROOT = 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.69.5'
-const CWD = 'C:\\Users\\kc\\hoai-agents\\ava'
-const SCRATCH_CWD = 'E:\\rig\\scratch-home\\agents\\ava'
+const ROOT = 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.69.5'
+const CWD = 'C:\\Users\\user\\hoai-agents\\agent-a'
+const SCRATCH_CWD = 'E:\\rig\\scratch-home\\agents\\agent-a'
 const ID = '912'
 // The HOME ids are pinned as literals: a change to the hash is a rename of every installed task.
-const OWNER_ID = '66ede649'
+const OWNER_ID = 'f46cb28a'
 const SCRATCH_ID = '9d34342e'
 const OWNER_TASK = `HOAI Agent ${ID} home-${OWNER_ID}`
 const SCRATCH_TASK = `HOAI Agent ${ID} home-${SCRATCH_ID}`
@@ -77,7 +77,7 @@ const k = (dir: string) => dir.toLowerCase()
 test('names: every agent service name carries #237\'s home-<id> (pinned), and without a HOME id they are the OLD names exactly', () => {
   assert.equal(agentHomeId(OWNER, 'win32'), OWNER_ID)
   assert.equal(agentHomeId(OWNER, 'win32'), watcherHomeId(OWNER, 'win32'), 'one HOME id for the watcher and its agents')
-  for (const same of ['c:\\users\\KC', 'C:/Users/kc/', ' C:\\Users\\kc\\ ']) assert.equal(agentHomeId(same, 'win32'), OWNER_ID, same)
+  for (const same of ['c:\\users\\USER', 'C:/Users/user/', ' C:\\Users\\user\\ ']) assert.equal(agentHomeId(same, 'win32'), OWNER_ID, same)
   assert.equal(agentHomeId(SCRATCH, 'win32'), SCRATCH_ID)
   assert.deepEqual(agentServiceNames(ID, OWNER_ID), {
     assistantId: ID,
@@ -107,7 +107,7 @@ test('the task records its HOME and agent id: description, action path, and a la
   assert.equal(s.home, OWNER)
   assert.equal(s.homeId, OWNER_ID)
   const [vbs, ps1, generation] = s.files.map((f: any) => f.content)
-  assert.ok(vbs.split('\r\n').includes('shell.Environment("Process")("USERPROFILE") = "C:\\Users\\kc"'), vbs)
+  assert.ok(vbs.split('\r\n').includes('shell.Environment("Process")("USERPROFILE") = "C:\\Users\\user"'), vbs)
   assert.ok(vbs.includes(`the Scheduled Task '${OWNER_TASK}' runs this at logon`))
   assert.equal(evalPs(/^\$description = (.*)$/m.exec(ps1)![1]!.trim()), `HOAI agent ${ID}, installed from home=${OWNER}`)
   assert.equal(evalPs(/^\$name = (.*)$/m.exec(ps1)![1]!.trim()), OWNER_TASK)
@@ -743,7 +743,7 @@ test('round 2 L2: a task start refused before any act (the read-back says no tas
   const state = JSON.parse(fs.readFile(`${OWNER}\\.bgos-agent\\watcher\\keepalive-state.json`)!)
   assert.equal(state.agents[ID].taskStarts ?? 0, 0, 'a refusal is not a start')
   assert.equal(report.agents[0].state, 'failed')
-  assert.match(report.agents[0].reason, /refused: the Scheduled Task "HOAI Agent 912 home-66ede649" records another HOME/)
+  assert.match(report.agents[0].reason, /refused: the Scheduled Task "HOAI Agent 912 home-f46cb28a" records another HOME/)
 })
 
 test('the watcher in a scratch HOME leaves the owner\'s old task alone (logged), registers its own, and never starts the owner\'s', async () => {

@@ -4,7 +4,7 @@
  * THE BUG (board 01a05185, confirmed on a live fleet). On a host where one
  * clone holds the sole credentials file, credentials resolution picks that
  * file via the 'sole-per-assistant' rule for ANY session started under the
- * same OS user with no identity pin: KC's own plain `claude` sessions, a
+ * same OS user with no identity pin: the owner's own plain `claude` sessions, a
  * default-config subagent, a stray shell. Each such session's daemon resolves
  * to the SAME pairing and connects its own pairing WebSocket, so several
  * daemons join one Socket.IO pairing room. Server-side dispatch broadcasts to
@@ -62,7 +62,7 @@
  * 'elimination' (lib/agent-credentials.ts lockRouteFor). A pinned daemon (pin
  * or env) takes the lock from a live holder that came by elimination. It never
  * takes it from a holder pinned to this same agent, so two pinned sessions
- * never take it from each other (Data's guard), and a daemon that came by
+ * never take it from each other (the reviewer's guard), and a daemon that came by
  * elimination never takes it from a pinned holder, not even through the
  * channel rule, so the two cannot flap. A record without a route (0.64.x) is
  * unknown and never taken over by route, and a daemon whose channel is proven

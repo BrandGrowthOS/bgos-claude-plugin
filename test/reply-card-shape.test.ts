@@ -3,7 +3,7 @@
  *
  * Measured 2026-10-25, read only on production: 61 of 63 live Claude Code
  * daemons tell their agent it can send a ui_card, and none was sent in 14
- * days. KC asked Mark to draft an email and got a code block. A line on every
+ * days. An owner asked for an email draft and got a code block. A line on every
  * message is too heavy for a simple reply, so the reply tool names a card
  * only when the reply just sent is card shaped. This file holds the
  * classifier to its four shapes and to the near misses it must leave alone,
@@ -26,16 +26,16 @@ import { DECLARED_CAPABILITIES_BASE } from '../lib/declared-capabilities.ts'
 
 // ── card shaped replies ──────────────────────────────────────────────────────
 
-/** Mark's reply to KC, the shape of 2026-10-25: the draft in a code block. */
+/** An agent's reply to its owner, the shape of 2026-10-25: the draft in a code block. */
 const EMAIL_IN_CODE_BLOCK = [
-  'Here is the draft for Sarah, ready to paste:',
+  'Here is the draft for Robin, ready to paste:',
   '',
   '```',
-  'To: sarah.lee@pjprestaurants.com',
-  'Cc: ahmad@pjprestaurants.com',
+  'To: robin.lee@example.com',
+  'Cc: jamie@example.com',
   'Subject: October LTO results and the November plan',
   '',
-  'Hi Sarah,',
+  'Hi Robin,',
   '',
   'The October LTO closed at 4.2 percent over plan across the 38 stores, with the',
   'strongest lift in the Dubai cluster. I have attached the store level sheet.',
@@ -44,7 +44,7 @@ const EMAIL_IN_CODE_BLOCK = [
   'delivery apps. Can we review on Tuesday?',
   '',
   'Best,',
-  'Kc',
+  'Riley',
   '```',
 ].join('\n')
 
@@ -52,7 +52,7 @@ const EMAIL_IN_CODE_BLOCK = [
 const EMAIL_IN_PROSE = [
   'Drafted it. Have a look before I send:',
   '',
-  '**To:** marketing-team@pjprestaurants.com',
+  '**To:** marketing-team@example.com',
   '**Subject:** Store visit schedule for the week of 3 November',
   '',
   'Hi team,',
@@ -63,7 +63,7 @@ const EMAIL_IN_PROSE = [
   'decision on the spot so we can settle it in the store.',
   '',
   'Thanks,',
-  'Kc',
+  'Riley',
 ].join('\n')
 
 const TABLE = [
@@ -169,7 +169,7 @@ const UNNAMED_HEADINGS = [
 
 // ── near misses: each one stays prose ────────────────────────────────────────
 
-const SHORT_REPLY = 'Done. The sheet is updated and I sent the link to Ahmad. Anything else?'
+const SHORT_REPLY = 'Done. The sheet is updated and I sent the link to Jamie. Anything else?'
 
 /** Card shaped, but under 300 characters: too small to be worth a card. */
 const SHORT_TABLE = ['| A | B |', '| - | - |', '| 1 | 2 |', '| 3 | 4 |', '| 5 | 6 |'].join('\n')
@@ -223,10 +223,10 @@ const LONG_STEPS = [
 
 const PROSE_WITH_SUBJECT = [
   'I read through the thread. The subject: whether we keep the bundle price in',
-  'November. Sarah wants to hold it, Ahmad wants to cut it by five dirhams, and',
+  'November. Robin wants to hold it, Jamie wants to cut it by five dirhams, and',
   'nobody has looked at the delivery mix yet, which is where most of the margin',
   'went last month. I would get the delivery split first, then decide. To: be',
-  'fair to Ahmad, his number assumes the aggregators co-fund the cut, which they',
+  'fair to Jamie, his number assumes the aggregators co-fund the cut, which they',
   'did in September.',
 ].join('\n')
 
@@ -372,12 +372,12 @@ const PR_STATUS = [
   '### #271 doctor RPC answers',
   '- Status: merged',
   '- CI: green on Linux and Windows',
-  '- Reviewer: Ares',
+  '- Reviewer: Dana',
   '',
   '### #268 clone follows the release',
   '- Status: open, one change requested',
   '- CI: red, the Windows watcher test',
-  '- Reviewer: Data',
+  '- Reviewer: Riley',
   '',
   'Only #268 needs you: the Windows watcher test has failed on the last three runs.',
 ].join('\n')
@@ -410,7 +410,7 @@ const CHECKLIST = [
 ].join('\n')
 
 const CASES: Array<{ name: string; text: string; shape: string | null }> = [
-  { name: 'an email draft in a code block (Mark, 2026-10-25)', text: EMAIL_IN_CODE_BLOCK, shape: 'email_draft' },
+  { name: 'an email draft in a code block (2026-10-25)', text: EMAIL_IN_CODE_BLOCK, shape: 'email_draft' },
   { name: 'an email draft in prose with bold headers', text: EMAIL_IN_PROSE, shape: 'email_draft' },
   { name: 'a markdown table of four rows', text: TABLE, shape: 'table' },
   { name: 'a status list led by emoji', text: STATUS_LIST, shape: 'status_list' },
@@ -479,7 +479,7 @@ test('classify: the near misses that are long enough are long enough', () => {
 
 test('classify: email code stays null without its language tag too', () => {
   // The line rule holds on its own: indented, lower case, braces, a trailing
-  // comma or semicolon. A fence with no tag is where Mark's draft was.
+  // comma or semicolon. A fence with no tag is where the 2026-10-25 draft was.
   for (const text of [NODEMAILER, EMAIL_DTO, SEND_MAIL_STEP]) {
     const untagged = text.replace(/^```\w+$/m, '```')
     assert.notEqual(untagged, text)
@@ -604,14 +604,14 @@ const TEMPLATE_DRAFT = [
   'neighbours in Marina and JLT. Would a 15 minute call next week be useful?',
   '',
   'Best,',
-  'Kc',
+  'Riley',
 ].join('\n')
 
 const TWO_LINE_RECIPIENTS = [
-  'Draft below, Sarah and Ahmad both on the To line as you asked:',
+  'Draft below, Robin and Jamie both on the To line as you asked:',
   '',
-  'To: sarah.lee@pjprestaurants.com,',
-  '    Ahmad Khan <ahmad@pjprestaurants.com>',
+  'To: robin.lee@example.com,',
+  '    Jamie Khan <jamie@example.com>',
   'Subject: November LTO, the price point to settle on Tuesday',
   '',
   'Hi both,',
@@ -621,7 +621,7 @@ const TWO_LINE_RECIPIENTS = [
   'with one table rather than two opinions.',
   '',
   'Thanks,',
-  'Kc',
+  'Riley',
 ].join('\n')
 
 test('classify: a draft with template braces in its header values counts', () => {
@@ -638,7 +638,7 @@ test('classify: a draft with template braces in its header values counts', () =>
 test('classify: a To line ending in a comma before the next address counts', () => {
   assert.equal(classify(TWO_LINE_RECIPIENTS), 'email_draft')
   assert.equal(
-    classify(TWO_LINE_RECIPIENTS.replace('    Ahmad Khan <ahmad@pjprestaurants.com>', 'ahmad@pjprestaurants.com')),
+    classify(TWO_LINE_RECIPIENTS.replace('    Jamie Khan <jamie@example.com>', 'jamie@example.com')),
     'email_draft',
     'a bare address',
   )
@@ -722,7 +722,7 @@ const fenceOf = (tag: string, body: string[]) =>
   ['Here is the draft, ready to paste into Outlook:', '', '```' + tag, ...body, '```', '', 'x'.repeat(300)].join('\n')
 
 const FENCED_TEMPLATE = ['To: prospects@example.com', 'Subject: Quick question for {company}', '', 'Hi {{first_name}},']
-const FENCED_TWO_LINE_TO = ['To: Sarah Lee <sarah@x.com>,', 'Ahmad Khan <ahmad@x.com>', 'Subject: November LTO', '', 'Hi both,']
+const FENCED_TWO_LINE_TO = ['To: Robin Lee <robin@x.com>,', 'Jamie Khan <jamie@x.com>', 'Subject: November LTO', '', 'Hi both,']
 
 test('classify: a draft in an untagged or prose fence may carry merge fields and a two line To', () => {
   assert.equal(classify(fenceOf('', FENCED_TEMPLATE)), 'email_draft', 'merge field, untagged fence')
@@ -834,8 +834,8 @@ test('classify: a title as much on one side as on the other is on neither', () =
 })
 
 test('classify: a To line ending in a comma before a padded address still counts', () => {
-  for (const next of ['ahmad@pjprestaurants.com   ', 'ahmad@pjprestaurants.com ,  ', 'Ahmad Khan <ahmad@pjprestaurants.com>;']) {
-    assert.equal(classify(TWO_LINE_RECIPIENTS.replace('    Ahmad Khan <ahmad@pjprestaurants.com>', next)), 'email_draft', JSON.stringify(next))
+  for (const next of ['jamie@example.com   ', 'jamie@example.com ,  ', 'Jamie Khan <jamie@example.com>;']) {
+    assert.equal(classify(TWO_LINE_RECIPIENTS.replace('    Jamie Khan <jamie@example.com>', next)), 'email_draft', JSON.stringify(next))
   }
 })
 
@@ -897,7 +897,7 @@ const COSTLY: Array<{ name: string; text: string }> = [
   { name: '500 To lines of open braces and 1,000 spaces', text: PREFIX + Array.from({ length: 500 }, () => 'To: {{' + ' '.repeat(1000) + 'x}},').join('\n') },
   {
     name: '500 To lines with a comma, each before a long name line',
-    text: PREFIX + Array.from({ length: 500 }, () => 'To: a@b.co,\n' + 'Sarah' + ' '.repeat(1000) + 'x@y').join('\n'),
+    text: PREFIX + Array.from({ length: 500 }, () => 'To: a@b.co,\n' + 'Robin' + ' '.repeat(1000) + 'x@y').join('\n'),
   },
   // Round 5: the next address check had two space runs around its optional
   // comma (514 ms here on 98ffb31 for this text).

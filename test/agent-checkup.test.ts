@@ -137,7 +137,7 @@ test('C3 (deafwatch): a claude inside its start grace is a slow start, never dae
   assert.deepEqual(causes(diagnoseAgent(obs({ daemonAlive: false, claudeStartedAtMs: null }))), ['C3'])
 })
 
-test('C3 (deafwatch): a plugin file the channel needs that is gone is named in the finding (Ares: antivirus removed bin/bgos-launch.mjs)', () => {
+test('C3 (deafwatch): a plugin file the channel needs that is gone is named in the finding (AgentE: antivirus removed bin/bgos-launch.mjs)', () => {
   const findings = diagnoseAgent(obs({ daemonAlive: false, claudeStartedAtMs: NOW - 11 * 60 * MIN, missingPluginFiles: ['bin/bgos-launch.mjs', 'bin/hoai-core.mjs'] }))
   assert.equal(findings[0].code, 'daemon_down')
   assert.equal(findings[0].evidence, 'claude is running and no daemon is; missing bin/bgos-launch.mjs, bin/hoai-core.mjs')
@@ -421,7 +421,7 @@ test('C9: a limit with no known reset time still reports', () => {
   assert.equal(pass.actions[0].ownerAction?.kind, 'wait')
 })
 
-// -- C9 with usage back: ONE Enter on the limit screen (Kc 2026-11-01, msg 180081) -------------------
+// -- C9 with usage back: ONE Enter on the limit screen (the owner, 2026-11-01, msg 180081) -------------------
 //
 // The limit picker ("What do you want to do?") holds every queued message until someone presses
 // Enter. While usage is still out, C9 stays a report. Once usage is back (the reset time passed, or
@@ -692,8 +692,8 @@ for (const [reason, unsafe] of UNSAFE) {
   })
 }
 
-test('C3 (deafwatch, Ares 17:29Z): a daemon down past the start grace is restarted though the session was active minutes ago; never past a job or an unreadable tree', () => {
-  // What Ares's watcher logged: C3:daemon_down, plan=restart:skipped(recent_activity), not fixed yet.
+test('C3 (deafwatch, AgentE 17:29Z): a daemon down past the start grace is restarted though the session was active minutes ago; never past a job or an unreadable tree', () => {
+  // What AgentE's watcher logged: C3:daemon_down, plan=restart:skipped(recent_activity), not fixed yet.
   const deaf = { daemonAlive: false, claudeStartedAtMs: NOW - 6 * MIN, activityMs: [NOW - 1 * MIN] }
   const pass = checkupPass(obs(deaf))
   assert.deepEqual(steps(pass.actions), ['restart:planned', 'verify:planned'])
@@ -922,7 +922,7 @@ test('every report string is bounded for the backend', () => {
   }
 })
 
-// -- helperwedge finding 1: a wedge is a turn in flight (production test, KC's MacBook, 2026-11-12) --
+// -- helperwedge finding 1: a wedge is a turn in flight (production test, the owner's MacBook, 2026-11-12) --
 //
 // Run C: the owner's message reached the transcript at 20:48:41, claude froze 0.3 s later, and the
 // check up 15 minutes on found C5:no_reply, then held the restart for turn_in_flight until the turn

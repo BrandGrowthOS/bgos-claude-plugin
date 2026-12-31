@@ -29,7 +29,7 @@ import assert from 'node:assert/strict'
 
 import { FOLDER_PIN_FILE, SUPERVISOR_FILE_NAME, main, superviseClaude } from '../bin/hoai-core.mjs'
 
-const CLONE_SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const CLONE_SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 
 class FakeChild extends EventEmitter {
   killed: string | null = null
@@ -145,10 +145,10 @@ function preArm(signal: AbortSignal, listProcesses: () => Array<Record<string, u
   const done = superviseClaude(['--dangerously-skip-permissions'], {
     platform: 'linux',
     env: { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871' },
-    home: '/home/kc',
-    cwd: '/agents/athena',
+    home: '/home/user',
+    cwd: '/agents/agent-a',
     scriptDir: CLONE_SCRIPT_DIR,
-    readFile: (p: string) => (p === '/agents/athena/.bgos-agent-id' ? '871' : files.get(p) ?? null),
+    readFile: (p: string) => (p === '/agents/agent-a/.bgos-agent-id' ? '871' : files.get(p) ?? null),
     listDir: () => [],
     spawnImpl: (() => {
       const child = new FakeChild()
@@ -187,7 +187,7 @@ test('a stop that lands before anything is armed returns at once: no supervisor.
 test('a stop during the incumbent wait ends the wait at once instead of sitting out its timeout, and arms nothing', async () => {
   const stop = new AbortController()
   // A claude of ours that sits in this folder for good: the wait would last until its timeout.
-  const incumbent = () => [{ pid: 4243, ppid: 1, uid: typeof process.getuid === 'function' ? process.getuid() : null, comm: 'claude', cwd: '/agents/athena' }]
+  const incumbent = () => [{ pid: 4243, ppid: 1, uid: typeof process.getuid === 'function' ? process.getuid() : null, comm: 'claude', cwd: '/agents/agent-a' }]
   const started = Date.now()
   const h = preArm(stop.signal, incumbent)
   setTimeout(() => stop.abort(), 50)
@@ -199,7 +199,7 @@ test('a stop during the incumbent wait ends the wait at once instead of sitting 
 
 test('a stop that ends a wait already polling for a while never claims the incumbent has exited or that it is taking over', async () => {
   const stop = new AbortController()
-  const incumbent = () => [{ pid: 4243, ppid: 1, uid: typeof process.getuid === 'function' ? process.getuid() : null, comm: 'claude', cwd: '/agents/athena' }]
+  const incumbent = () => [{ pid: 4243, ppid: 1, uid: typeof process.getuid === 'function' ? process.getuid() : null, comm: 'claude', cwd: '/agents/agent-a' }]
   const h = preArm(stop.signal, incumbent)
   // Past the second poll (one every 250 ms), so the wait reports that it waited.
   setTimeout(() => stop.abort(), 700)

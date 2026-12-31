@@ -462,7 +462,7 @@ export const FLOOR_EVIDENCE_LEAD_MAX = 1500
  *   - anything else: the preview, capped, as before.
  *
  * And this channel's own `email_send`, an MCP tool the floor holds when the
- * owner chose Always ask (Data, 2026-10-13): its name, then the email's
+ * owner chose Always ask (the reviewer, 2026-10-13): its name, then the email's
  * fields in a fixed order, the recipient (or the email a reply answers) and
  * the subject before the text, so the cap never hides who it goes to
  * (lib/email-send-approval.ts emailSendCardTool).

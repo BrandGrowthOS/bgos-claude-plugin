@@ -486,7 +486,7 @@ test('the file with another agent\'s name cannot be read: the note goes without 
   const c = computer(t)
   const fs = locked('readFileSync', (path) => path.includes('.back.'))
   c.signIn('B')
-  for (const [id, name] of [['901', 'Ava'], ['902', 'Milo']] as const) c.agent(id, { name, fs }).started()
+  for (const [id, name] of [['901', 'Agent-A'], ['902', 'Milo']] as const) c.agent(id, { name, fs }).started()
   await c.run(MIN)
   assert.equal(c.posts.length, 1)
   assert.match(c.posts[0]!.text, /^Your agents are back/)
@@ -495,10 +495,10 @@ test('the file with another agent\'s name cannot be read: the note goes without 
 test('two daemons of one agent, an old one that still runs beside the new: one note, and the agent is named once', async (t) => {
   const c = computer(t)
   c.signIn('B')
-  for (const [id, name] of [['901', 'Ava'], ['901', 'Ava'], ['902', 'Milo']] as const) c.agent(id, { name }).freed()
+  for (const [id, name] of [['901', 'Agent-A'], ['901', 'Agent-A'], ['902', 'Milo']] as const) c.agent(id, { name }).freed()
   await c.run(3 * MIN)
   assert.equal(c.posts.length, 1)
-  assert.match(c.posts[0]!.text, /^Your agents Ava and Milo are back/)
+  assert.match(c.posts[0]!.text, /^Your agents Agent-A and Milo are back/)
 })
 
 test('the daemon that claimed it is gone before it could post, or while it wrote the claim: another tells the owner', async (t) => {
@@ -558,23 +558,23 @@ test('the note says agents when more than one is back, by name where every name 
     assert.equal(c.posts.length, 1)
     return c.posts[0]!.text
   }
-  assert.equal(await say(['Ava']), ACCOUNT_NOTICE_TEXT, 'one agent: the words as they were')
-  assert.equal(await say(['Ava'], true), RUNNING_ACCOUNT_NOTICE_TEXT)
-  assert.match(await say(['Ava', 'Milo']), /^Your agents Ava and Milo are back on the new Claude login on this computer, with their chats\. /)
-  assert.match(await say(['Ava', 'Milo', 'Zed'], true), /^Your agents Ava, Milo and Zed are back on /)
-  assert.match(await say(['Ava', undefined]), /^Your agents are back on /, 'one name is not known')
-  assert.match(await say(['Ava', 'someone@example.test']), /^Your agents are back on /, 'a name that could be a login is not said')
-  assert.match(await say(['Ava', 'Milo', 'Zed', 'Kit', 'Noor', 'Remy', 'Lux']), /^7 of your agents are back on /)
-  assert.match(await say(['Ava'.padEnd(70, 'a'), 'Milo'.padEnd(70, 'o')]), /^2 of your agents are back on /, 'names too long for a line')
-  for (const text of [await say(['Ava', 'Milo']), await say([undefined, undefined], true)]) {
+  assert.equal(await say(['Agent-A']), ACCOUNT_NOTICE_TEXT, 'one agent: the words as they were')
+  assert.equal(await say(['Agent-A'], true), RUNNING_ACCOUNT_NOTICE_TEXT)
+  assert.match(await say(['Agent-A', 'Milo']), /^Your agents Agent-A and Milo are back on the new Claude login on this computer, with their chats\. /)
+  assert.match(await say(['Agent-A', 'Milo', 'Zed'], true), /^Your agents Agent-A, Milo and Zed are back on /)
+  assert.match(await say(['Agent-A', undefined]), /^Your agents are back on /, 'one name is not known')
+  assert.match(await say(['Agent-A', 'someone@example.test']), /^Your agents are back on /, 'a name that could be a login is not said')
+  assert.match(await say(['Agent-A', 'Milo', 'Zed', 'Kit', 'Noor', 'Remy', 'Lux']), /^7 of your agents are back on /)
+  assert.match(await say(['Agent-A'.padEnd(70, 'a'), 'Milo'.padEnd(70, 'o')]), /^2 of your agents are back on /, 'names too long for a line')
+  for (const text of [await say(['Agent-A', 'Milo']), await say([undefined, undefined], true)]) {
     assert.doesNotMatch(text, /@|\n|[\u2013\u2014]| - |started again/)
     assert.ok(text.length < 400)
   }
 })
 
 test('an agent that came back before the login changed again, and whose daemon started again since, is not one of the agents back on the login of now', async (t) => {
-  for (const [others, words] of [[['Ava'], null], [['Ava', 'Kit'], /^Your agents Ava and Kit are back on /]] as const) {
-    for (const holds of ['Milo', 'Ava']) {
+  for (const [others, words] of [[['Agent-A'], null], [['Agent-A', 'Kit'], /^Your agents Agent-A and Kit are back on /]] as const) {
+    for (const holds of ['Milo', 'Agent-A']) {
       const c = computer(t)
       const milo = c.agent('901', { name: 'Milo' })
       c.signIn('B')
@@ -605,14 +605,14 @@ test('an agent back on the login before and on the login of now is named: its la
       await c.run(9_000)
       c.signIn('C')
       await c.run(9_000)
-      const ava = c.agent('902', { name: 'Ava' })
-      ava.freed()
-      await ava.tick()
+      const agentA = c.agent('902', { name: 'Agent-A' })
+      agentA.freed()
+      await agentA.tick()
       const restarted = c.again(milo)
       if (laterMs) await c.run(laterMs)
       restarted[then]()
       await c.run(3 * MIN)
-      assert.deepEqual(c.posts.map((p) => p.text.split(' are back')[0]), ['Your agents Ava and Milo'], `${first}, then ${then} after ${laterMs} ms`)
+      assert.deepEqual(c.posts.map((p) => p.text.split(' are back')[0]), ['Your agents Agent-A and Milo'], `${first}, then ${then} after ${laterMs} ms`)
     }
   }
 })
@@ -620,7 +620,7 @@ test('an agent back on the login before and on the login of now is named: its la
 test('Claude Code reads the profile again right after the agents are back: the owner still gets the note, with the names when it was read later than the first look', async (t) => {
   for (const looked of [false, true]) {
     const c = computer(t)
-    const agents = [c.agent('901', { name: 'Ava' }), c.agent('902', { name: 'Milo' })]
+    const agents = [c.agent('901', { name: 'Agent-A' }), c.agent('902', { name: 'Milo' })]
     c.signIn('B')
     for (const a of agents) a.started()
     if (looked) await c.run(9_000)
@@ -628,13 +628,13 @@ test('Claude Code reads the profile again right after the agents are back: the o
     c.signIn('B')
     await c.run(3 * MIN)
     assert.equal(c.posts.length, 1)
-    if (looked) assert.match(c.posts[0]!.text, /^Your agents Ava and Milo are back/)
+    if (looked) assert.match(c.posts[0]!.text, /^Your agents Agent-A and Milo are back/)
   }
 })
 
 test('no account id, email or token is in the text, a log or a shared file', async (t) => {
   const c = computer(t)
-  const agents = [c.agent('901', { name: 'Ava' }), c.agent('902', { name: 'Milo', post: async () => false }), c.agent('903', { name: 'someone@example.test' })]
+  const agents = [c.agent('901', { name: 'Agent-A' }), c.agent('902', { name: 'Milo', post: async () => false }), c.agent('903', { name: 'someone@example.test' })]
   for (const login of ['B', 'C'] as const) {
     c.signIn(login)
     for (const a of agents) a.started()

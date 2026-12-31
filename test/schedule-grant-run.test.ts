@@ -83,7 +83,7 @@ test('a granted wake carries a grant; anything else does not', () => {
 })
 
 test('a payload never makes the window longer than twenty minutes after the fire, and an ended window grants nothing', () => {
-  // Round 4 (Data's rule 3): the run is capped at twenty minutes, on the server's clock and here.
+  // Round 4 (the reviewer's rule 3): the run is capped at twenty minutes, on the server's clock and here.
   assert.equal(SCHEDULE_GRANT_MAX_MS, 20 * 60 * 1000)
   const long = grantAt(FIRED, wakeMeta(41, { boardGrant: { boards: 1, expiresAt: new Date(FIRED + 10 * SCHEDULE_GRANT_MAX_MS).toISOString() } }))
   assert.equal(long!.expiresAtMs, FIRED + SCHEDULE_GRANT_MAX_MS)

@@ -282,7 +282,7 @@ test('a failed ack does not stop the work', async () => {
 })
 
 test('a throw answers read_failed, short and dash free', async () => {
-  const long = `git exploded ${EM_DASH} twice ${EN_DASH} at E:/Users/kc/secret-project ${'x'.repeat(900)}`
+  const long = `git exploded ${EM_DASH} twice ${EN_DASH} at E:/Users/user/secret-project ${'x'.repeat(900)}`
   const h = harness({
     collect: () => {
       throw new Error(long)

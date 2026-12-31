@@ -1,6 +1,6 @@
 // ── Always ask stops a send: the owner's card for email_send ────────────────
 //
-// Data, 2026-10-13 (HOAI 2dd04488, outgoing email modes): when the owner chose
+// The reviewer, 2026-10-13 (HOAI 2dd04488, outgoing email modes): when the owner chose
 // "Always ask before risky actions", email_send asks through the normal
 // approval path before anything is sent, every time, with the recipient, the
 // subject and the first lines visible to the owner. email_draft is not a send
@@ -26,7 +26,7 @@
 //    ask first, from a server whose list holds email_send (rules version 3).
 //    Anything else sends nothing (emailSendFloorRefusal).
 //
-// THE SERVER IS THE GATE (Data, 2026-10-13, wire-shapes.md "Server approval
+// THE SERVER IS THE GATE (the reviewer, 2026-10-13, wire-shapes.md "Server approval
 // for a send"). While Always ask is on, the send route sends only with a
 // single use approval that the owner's own tap on that exact email's card
 // issued. So the held card carries `approvalMeta.email_send`, the binding
@@ -452,7 +452,7 @@ export function emailSendCardBinding(input: {
  * is one of the agent's main chats (`main`, from the inbox); else the first
  * main chat this daemon may post in; and when no chat kinds are known at all
  * (an older inbox), none. Undefined means no main chat of the owner can take
- * the card: the relay then posts it nowhere and refuses the call (Data,
+ * the card: the relay then posts it nowhere and refuses the call (the reviewer,
  * 2026-10-15, fail closed). It never falls back to the default pick, nor to
  * the turn chat when no chat kinds are known, since either can be a group and
  * the card carries the whole email.
@@ -497,14 +497,14 @@ export interface EmailSendGrant {
    */
   tooLongForCard?: true
   /**
-   * Data, 2026-10-14 06:43Z: no card was posted because no floor hook record
+   * The reviewer, 2026-10-14 06:43Z: no card was posted because no floor hook record
    * names the email (a card without its exact body could only be denied); the
    * send goes to the server, which keeps it as a draft. Never with a binding,
    * never with an approval.
    */
   withoutCard?: true
   /**
-   * Data, 2026-10-15: no main chat of the owner could take the card, so none
+   * The reviewer, 2026-10-15: no main chat of the owner could take the card, so none
    * was posted anywhere and the call is refused at the tool step, sending and
    * saving nothing (EMAIL_SEND_NO_OWNER_CHAT). Never with an approval.
    */
@@ -541,7 +541,7 @@ export interface EmailSendApprovals {
    * c69224fe: email_send is about to keep this very email (its recipient, subject or email, and text) as a draft for
    * the owner, because words that are not the owner's reached the turn its reason `basis` opened (70f1898b). True the
    * first time for that email and reason's fire, which is remembered; false for a retry of it, which saves nothing more.
-   * A recurring task's next fire is its own (Data's review of #261, M3); a reason that names no fire keys by its kind
+   * A recurring task's next fire is its own (the review of #261, M3); a reason that names no fire keys by its kind
    * and id alone.
    */
   keepOwnerDraft(args: unknown, basis: unknown): boolean

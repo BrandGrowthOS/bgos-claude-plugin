@@ -33,7 +33,7 @@
  *     relaunches claude when ~/.bgos-agent/<id>/restart-requested.json
  *     appears. The marker's CONTENTS are ignored, existence only, so the
  *     marker can never carry commands;
- *   - none: the daemon must never exit (the kc-server invariant,
+ *   - none: the daemon must never exit (the server-a invariant,
  *     lib/self-update.ts shouldExitAfterUpdate), it stages instead.
  *
  * Whichever tier answers also carries the HANDLE it was resolved by (the
@@ -367,7 +367,7 @@ export function parseKeepaliveMarker(raw: string | null | undefined): KeepaliveM
  * The rule the 2026-09-11 mute teaches is that an authority only counts when
  * it can reach us, and the reading that proves it is our own pid ancestry. For
  * a keepalive the ancestry link is the SESSION it launched, not the script
- * itself: measured on KC's Mac on 2026-09-13, a session chains
+ * itself: measured on the owner's Mac on 2026-09-13, a session chains
  * claude > expect > tmux server > launchd, because the keepalive starts claude
  * inside a DETACHED tmux and then only waits on it. The keepalive's own pid is
  * in nobody's ancestry, so requiring it there would reject every real case, and
@@ -403,7 +403,7 @@ export const KEEPALIVE_SESSION_COMM = 'claude'
  * Is the process the marker points at actually a claude SESSION?
  *
  * Being an ancestor is necessary and NOT sufficient, because ancestry is not
- * private to one session. Measured on KC's Mac on 2026-09-13: a single tmux
+ * private to one session. Measured on the owner's Mac on 2026-09-13: a single tmux
  * server (pid 798) is a strict ancestor of every agent on the host, so a marker
  * naming 798 would bind to all nine daemons at once and the restart would
  * SIGTERM the tmux server, killing the whole fleet mid-turn from one agent's

@@ -4,7 +4,7 @@
  * Windows lets an account make a symbolic link only with Developer Mode on or
  * from an elevated token; anywhere else symlinkSync throws EPERM. GitHub's
  * Windows runner is elevated, a developer's own PC is usually neither, so a
- * test that made a bare symlink was green in CI and red on the PC (AlienAres,
+ * test that made a bare symlink was green in CI and red on the PC (windows-pc-b,
  * board row 0b78f6a2: 48 of them in skills-inventory, skills-share,
  * entry-guard.symlink, clone-hooks, duplicate-copy, hoai-keepalive-marker).
  *

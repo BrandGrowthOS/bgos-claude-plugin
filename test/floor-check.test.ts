@@ -231,7 +231,7 @@ test('the body carries what the list reads, as JSON, inside the route limits', (
 })
 
 /**
- * THE ROUTE'S LIMITS, PINNED AS LITERALS (cross repo, Ares's note of 15:10 on
+ * THE ROUTE'S LIMITS, PINNED AS LITERALS (cross repo, the note of 15:10 on
  * 2026-09-24). BGOS backend/src/dto/floor-check.dto.ts declares
  * FLOOR_CHECK_TOOL_NAME_MAX = 200 and FLOOR_CHECK_INPUT_PREVIEW_MAX = 4000 and
  * its hard-floor.controller.spec.ts pins both as literals. A body over either

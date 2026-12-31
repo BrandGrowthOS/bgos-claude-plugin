@@ -272,7 +272,7 @@ test('parsePluginListJson: golden 2.1.241 shape, leading noise tolerated, garbag
       version: '0.38.3',
       scope: 'user',
       enabled: true,
-      installPath: '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3',
+      installPath: '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3',
       installedAt: '2026-08-24T19:41:00.000Z',
     },
   ])
@@ -281,7 +281,7 @@ test('parsePluginListJson: golden 2.1.241 shape, leading noise tolerated, garbag
   assert.equal(parsed.length, 1)
   assert.equal(parsed[0].id, 'hoai@hoai')
   assert.equal(parsed[0].version, '0.38.3')
-  assert.equal(parsed[0].installPath, '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3')
+  assert.equal(parsed[0].installPath, '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3')
   assert.equal(parsed[0].scope, 'user')
   assert.equal(parsed[0].enabled, true)
 
@@ -345,12 +345,12 @@ test('readMarketplaceLatest: a top-level version wins over the ref; file:// and 
 })
 
 test('marketplaceConfigPaths: joined in the config dir separator style', () => {
-  const posix = marketplaceConfigPaths('/home/kc/.claude')
-  assert.equal(posix.knownMarketplaces, '/home/kc/.claude/plugins/known_marketplaces.json')
-  assert.equal(posix.marketplaceJson, '/home/kc/.claude/plugins/marketplaces/hoai/.claude-plugin/marketplace.json')
-  assert.equal(posix.installedPlugins, '/home/kc/.claude/plugins/installed_plugins.json')
-  assert.equal(posix.settings, '/home/kc/.claude/settings.json')
-  assert.equal(posix.cacheDir, '/home/kc/.claude/plugins/cache/hoai/hoai')
+  const posix = marketplaceConfigPaths('/home/user/.claude')
+  assert.equal(posix.knownMarketplaces, '/home/user/.claude/plugins/known_marketplaces.json')
+  assert.equal(posix.marketplaceJson, '/home/user/.claude/plugins/marketplaces/hoai/.claude-plugin/marketplace.json')
+  assert.equal(posix.installedPlugins, '/home/user/.claude/plugins/installed_plugins.json')
+  assert.equal(posix.settings, '/home/user/.claude/settings.json')
+  assert.equal(posix.cacheDir, '/home/user/.claude/plugins/cache/hoai/hoai')
 
   const win = marketplaceConfigPaths('C:\\Users\\x\\.claude\\')
   assert.equal(win.knownMarketplaces, 'C:\\Users\\x\\.claude\\plugins\\known_marketplaces.json')
@@ -368,12 +368,12 @@ function memoryFs(files: Record<string, string>) {
   }
 }
 
-const CFG = '/home/kc/.claude'
+const CFG = '/home/user/.claude'
 const P = marketplaceConfigPaths(CFG)
 const KNOWN = JSON.stringify({
   hoai: {
     source: { source: 'github', repo: 'BrandGrowthOS/hoai-marketplace' },
-    installLocation: '/home/kc/.claude/plugins/marketplaces/hoai',
+    installLocation: '/home/user/.claude/plugins/marketplaces/hoai',
     lastUpdated: '2026-08-24T19:40:50.953Z',
   },
 })
@@ -387,7 +387,7 @@ const INSTALLED = JSON.stringify({
     'hoai@hoai': [
       {
         scope: 'user',
-        installPath: '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3',
+        installPath: '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3',
         version: '0.38.3',
         installedAt: '2026-08-24T19:41:00.000Z',
         lastUpdated: '2026-08-24T19:41:00.000Z',
@@ -423,7 +423,7 @@ test('observeMarketplaceInstall: marketplace registered, nothing installed', asy
   assert.deepEqual(seen.installed, { present: false, version: null, installPath: null })
   assert.equal(seen.enabled, false)
   // GitHub source: the CLI clones under the config dir and records that as installLocation.
-  assert.equal(seen.marketplaceInstallLocation, '/home/kc/.claude/plugins/marketplaces/hoai')
+  assert.equal(seen.marketplaceInstallLocation, '/home/user/.claude/plugins/marketplaces/hoai')
 })
 
 test('observeMarketplaceInstall: installed and enabled', async () => {
@@ -440,7 +440,7 @@ test('observeMarketplaceInstall: installed and enabled', async () => {
   assert.deepEqual(seen.installed, {
     present: true,
     version: '0.38.3',
-    installPath: '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3',
+    installPath: '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3',
   })
   assert.equal(seen.enabled, true)
 })

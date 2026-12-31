@@ -212,7 +212,7 @@ test('ungated: a proactive assistant message does not stop the scan', () => {
 test('ungated: no cap, every unanswered row of the read is returned (0.71.10)', () => {
   // The cursor moves to the newest row of the read right after, so a row the
   // selection leaves out is never read again. It used to stop at the newest
-  // 10, and rows 1 to 4 here were lost (Data's D04 probes).
+  // 10, and rows 1 to 4 here were lost (the reviewer's D04 probes).
   const rows = Array.from({ length: 14 }, (_, i) => row(i + 1, 'user'))
   assert.deepEqual(
     selectFirstPollBacklogIds({ rows, recentCutoffMs: null }),

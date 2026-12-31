@@ -1,5 +1,5 @@
 /**
- * Board row 10f8bc52 (Data decided 2026-11-16): a build marked bad on the
+ * Board row 10f8bc52 (decided 2026-11-16): a build marked bad on the
  * checkout wins over a good answer the self updater staged.
  *
  * The case, from the idleupd3 review: an agent installed by clone, with a

@@ -37,8 +37,8 @@ import {
 import { decideSupervisorArming, supervisorFileBody } from '../bin/hoai-core.mjs'
 import { buildDeclaredSupervisorBody } from '../lib/update-readiness.ts'
 
-const HOME = '/home/kc'
-const HOAI_CMD = '/opt/homebrew/bin/node /Users/kc/.claude/plugins/cache/hoai/hoai/0.62.0/bin/hoai-core.mjs'
+const HOME = '/home/user'
+const HOAI_CMD = '/opt/homebrew/bin/node /Users/user/.claude/plugins/cache/hoai/hoai/0.62.0/bin/hoai-core.mjs'
 
 /** A sync exec that answers the posix batch query (ps -ww -o pid=,etime=,command= -p a,b) from a table; every process is an hour old. */
 function psExec(commands: Record<number, string>) {
@@ -206,7 +206,7 @@ test('resolveAgentSupervisor on its own (no inventory batch) reads the one pid i
 })
 
 test('win32: the Windows agent task\'s launcher (`node ...\\bin\\hoai-core.mjs --keep-alive`) is recognised, a reused pid is not', () => {
-  const W = 'C:\\Users\\kc'
+  const W = 'C:\\Users\\user'
   const files = {
     [`${W}\\.bgos-agent\\credentials-912.json`]: '{}',
     [`${W}\\.bgos-agent\\912\\run-agent.vbs`]: "' vbs",
@@ -236,10 +236,10 @@ test('win32: the Windows agent task\'s launcher (`node ...\\bin\\hoai-core.mjs -
 
 const NOW = Date.parse('2026-10-07T09:00:00.000Z')
 const STALE_STAMP = '2026-10-06T21:00:00.000Z'
-const ROOT = '/Users/kc/.claude/plugins/cache/hoai/hoai/0.62.0'
+const ROOT = '/Users/user/.claude/plugins/cache/hoai/hoai/0.62.0'
 const TMUX_913 =
-  `tmux -f /dev/null -L hoai-913 new-session -d -s hoai-913 -x 200 -y 50 -c /Users/kc/agents/b /bin/sh -c err=$1; shift; exec "$@" 2>>"$err" ` +
-  `hoai-stderr /Users/kc/.bgos-agent/913/hoai.err /usr/bin/env HOAI_SUPERVISED=1 HOAI_SUPERVISED_ASSISTANT_ID=913 BGOS_TMUX_SESSION=hoai-913 ` +
+  `tmux -f /dev/null -L hoai-913 new-session -d -s hoai-913 -x 200 -y 50 -c /Users/user/agents/b /bin/sh -c err=$1; shift; exec "$@" 2>>"$err" ` +
+  `hoai-stderr /Users/user/.bgos-agent/913/hoai.err /usr/bin/env HOAI_SUPERVISED=1 HOAI_SUPERVISED_ASSISTANT_ID=913 BGOS_TMUX_SESSION=hoai-913 ` +
   `BGOS_TMUX_SOCKET=hoai-913 /opt/homebrew/bin/node ${ROOT}/bin/hoai-core.mjs`
 
 /** ps etime ([[dd-]hh:]mm:ss) for an age in ms. */
@@ -276,7 +276,7 @@ test('F1: runsHoaiLauncher anchors on argv[1]: another agent\'s tmux server, a w
   assert.equal(runsHoaiLauncher(`/opt/homebrew/bin/node ${ROOT}/bin/hoai-core.mjs`), true)
   assert.equal(runsHoaiLauncher(`node ${ROOT}/bin/hoai-core.mjs --keep-alive --new`), true)
   assert.equal(runsHoaiLauncher(`bun ${ROOT}/bin/hoai-core.mjs`), true)
-  assert.equal(runsHoaiLauncher('/usr/bin/node /Users/kc/My Projects/bgos-claude-plugin/bin/hoai-core.mjs --keep-alive'), true, 'ps quotes nothing: a checkout path with a space')
+  assert.equal(runsHoaiLauncher('/usr/bin/node /Users/user/My Projects/bgos-claude-plugin/bin/hoai-core.mjs --keep-alive'), true, 'ps quotes nothing: a checkout path with a space')
   assert.equal(runsHoaiLauncher('"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\K C\\p\\bin\\hoai-core.mjs" --keep-alive'), true)
   assert.equal(runsHoaiLauncher('"C:\\Program Files\\nodejs\\node.exe" C:\\p\\bin\\hoai-core.mjs'), true)
   // macOS keeps a tmux server's client argv, which names the script far after argv[1].
@@ -301,19 +301,19 @@ test('F1: runsHoaiLauncher anchors on argv[1]: another agent\'s tmux server, a w
 // space when it is a path (the rest of a directory path follows that space),
 // while a tmux client, sh -c, env or another script before hoai-core.mjs still
 // never counts.
-const HERD_NODE = '/Users/kc/Library/Application Support/Herd/config/nvm/versions/node/v22.11.0/bin/node'
+const HERD_NODE = '/Users/user/Library/Application Support/Herd/config/nvm/versions/node/v22.11.0/bin/node'
 
 test('review 3 F2: runsHoaiLauncher: a node path with a space (Herd), a checkout path with \' - \', and both at once are hoai; what is not hoai still is not', () => {
   assert.equal(runsHoaiLauncher(`${HERD_NODE} ${ROOT}/bin/hoai-core.mjs`), true, 'the Herd node run.sh bakes')
   assert.equal(runsHoaiLauncher(`${HERD_NODE} ${ROOT}/bin/hoai-core.mjs --keep-alive --new`), true)
-  assert.equal(runsHoaiLauncher('/usr/local/bin/node /Users/kc/My Work - Plugins/bgos-claude-plugin/bin/hoai-core.mjs'), true, 'a lone - inside a checkout path is no flag')
-  assert.equal(runsHoaiLauncher(`${HERD_NODE} /Users/kc/My Work - Plugins/bgos-claude-plugin/bin/hoai-core.mjs --keep-alive`), true)
-  assert.equal(runsHoaiLauncher('/Applications/Node Runtime.app/Contents/MacOS/node /Users/kc/My Projects/p/bin/hoai-core.mjs'), true)
+  assert.equal(runsHoaiLauncher('/usr/local/bin/node /Users/user/My Work - Plugins/bgos-claude-plugin/bin/hoai-core.mjs'), true, 'a lone - inside a checkout path is no flag')
+  assert.equal(runsHoaiLauncher(`${HERD_NODE} /Users/user/My Work - Plugins/bgos-claude-plugin/bin/hoai-core.mjs --keep-alive`), true)
+  assert.equal(runsHoaiLauncher('/Applications/Node Runtime.app/Contents/MacOS/node /Users/user/My Projects/p/bin/hoai-core.mjs'), true)
   assert.equal(runsHoaiLauncher('C:\\Program Files\\nodejs\\node.exe C:\\p\\bin\\hoai-core.mjs'), true, 'an unquoted Windows line reads the same way')
   // Still refused: something other than node's script run sits before hoai-core.mjs.
   assert.equal(runsHoaiLauncher(`/usr/bin/tmux new-session node ${ROOT}/bin/hoai-core.mjs`), false, 'an absolute tmux with no flag: new-session is no path')
   assert.equal(runsHoaiLauncher(`/usr/bin/env PATH=/usr/bin /opt/homebrew/bin/node ${ROOT}/bin/hoai-core.mjs`), false, 'env: another path starts before the script')
-  assert.equal(runsHoaiLauncher(`/opt/homebrew/bin/node /Users/kc/other/script.mjs ${ROOT}/bin/hoai-core.mjs`), false, 'another script whose argument names hoai-core.mjs')
+  assert.equal(runsHoaiLauncher(`/opt/homebrew/bin/node /Users/user/other/script.mjs ${ROOT}/bin/hoai-core.mjs`), false, 'another script whose argument names hoai-core.mjs')
   assert.equal(runsHoaiLauncher(`${HERD_NODE} --inspect ${ROOT}/bin/hoai-core.mjs`), false, 'argv[1] is a flag')
   assert.equal(runsHoaiLauncher(`tmux -L hoai-913 new-session -d -s hoai-913 ${HERD_NODE} ${ROOT}/bin/hoai-core.mjs`), false, 'a tmux client running the Herd node')
   assert.equal(runsHoaiLauncher(`/bin/sh -c ${HERD_NODE} ${ROOT}/bin/hoai-core.mjs`), false)

@@ -193,7 +193,7 @@ test('a row carries the contract fields: display path, provenance, removable onl
   }
   assert.equal(byName(skills, 'plug:plug-skill')!.provenance, 'plugin')
   assert.equal(byName(skills, 'plug:plug-skill')!.identifier, 'plug@mk')
-  assert.equal(byName(skills, 'computer-skill')!.shareable, true, 'KC decision 4: computer skills are shareable')
+  assert.equal(byName(skills, 'computer-skill')!.shareable, true, 'owner decision 4: computer skills are shareable')
   for (const scope of ['repo', 'synced', 'plugin', 'managed']) {
     const row = skills.find((s) => s.scope === scope)!
     assert.equal(row.shareable, false, scope)
@@ -202,12 +202,12 @@ test('a row carries the contract fields: display path, provenance, removable onl
 })
 
 test('a display path is ~/a/b on every OS: Windows separators under the home become /', () => {
-  const home = 'C:\\Users\\kc'
-  assert.equal(displayPath('C:\\Users\\kc\\repo\\agent\\.claude\\skills\\x', home, '\\'), '~/repo/agent/.claude/skills/x')
+  const home = 'C:\\Users\\user'
+  assert.equal(displayPath('C:\\Users\\user\\repo\\agent\\.claude\\skills\\x', home, '\\'), '~/repo/agent/.claude/skills/x')
   assert.equal(displayPath(home, home, '\\'), '~')
-  assert.equal(displayPath('C:\\Users\\kcx\\skills', home, '\\'), 'C:\\Users\\kcx\\skills', 'a sibling of the home is not under it')
-  assert.equal(displayPath('/home/kc/repo/.claude/skills/x', '/home/kc', '/'), '~/repo/.claude/skills/x')
-  assert.equal(displayPath('/opt/skills/x', '/home/kc', '/'), '/opt/skills/x')
+  assert.equal(displayPath('C:\\Users\\userx\\skills', home, '\\'), 'C:\\Users\\userx\\skills', 'a sibling of the home is not under it')
+  assert.equal(displayPath('/home/user/repo/.claude/skills/x', '/home/user', '/'), '~/repo/.claude/skills/x')
+  assert.equal(displayPath('/opt/skills/x', '/home/user', '/'), '/opt/skills/x')
 })
 
 test('a symlinked skill folder is followed; a SKILL.md that leaves its folder is never read', { skip: fileSymlinkRefused }, () => {

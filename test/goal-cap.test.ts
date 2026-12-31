@@ -14,7 +14,7 @@
  *   - compare the raw reason text                    -> the wording test red
  *   - drop the closed guard                          -> the never stopped test red
  *
- * And the uncapped Keep working goal (KC, 2026-09-28: no turn cap by default):
+ * And the uncapped Keep working goal (the owner, 2026-09-28: no turn cap by default):
  *   - gate the stall on the cap again                -> the uncapped stall test red
  *   - drop the keepWorking guard                     -> the typed goal test red
  *   - trip the cap on a missing cap                  -> the no turn_cap test red
@@ -103,7 +103,7 @@ test('a goal that is closed, cleared or uncapped is never stopped by this daemon
     null,
     'a cleared goal stops counting',
   )
-  // DECISION RECORD, moved on purpose (KC, 2026-09-28). This used to read
+  // DECISION RECORD, moved on purpose (the owner, 2026-09-28). This used to read
   // "uncapped is never stopped" with keepWorking implied: a goal with no cap
   // was a goal a person typed. Keep working now runs with no cap by default,
   // so "no cap" no longer means "nobody asked". The person's own goal is the

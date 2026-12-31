@@ -1,6 +1,6 @@
 /**
  * The plugin's SECOND copy stands aside when the session already runs the
- * checkout as its channel (kc-server, 2026-10-13: agents 863, 867, 871, 872,
+ * checkout as its channel (server-a, 2026-10-13: agents 863, 867, 871, 872,
  * 873, 876 each started two daemons for one pairing).
  *
  * What these pin:
@@ -39,7 +39,7 @@ import { linkFolder } from './helpers/links.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const OWN_SPEC = 'plugin:hoai@hoai'
-const sibling = { root: '/home/karim/bgos-claude-plugin' }
+const sibling = { root: '/home/user/bgos-claude-plugin' }
 const decide = (over: Record<string, unknown> = {}) =>
   decideDuplicateCopy({
     installMethod: 'marketplace',
@@ -50,11 +50,11 @@ const decide = (over: Record<string, unknown> = {}) =>
     ...over,
   } as Parameters<typeof decideDuplicateCopy>[0])
 
-test('the kc-server shape is a duplicate: marketplace copy, session loads server:bgos only, a checkout registered', () => {
+test('the server-a shape is a duplicate: marketplace copy, session loads server:bgos only, a checkout registered', () => {
   const verdict = decide()
   assert.equal(verdict.duplicate, true)
   assert.match(verdict.reason, /server:bgos/)
-  assert.match(verdict.reason, /\/home\/karim\/bgos-claude-plugin/)
+  assert.match(verdict.reason, /\/home\/user\/bgos-claude-plugin/)
 })
 
 test('every doubt keeps the daemon: it is a duplicate only when ALL the proofs hold', () => {
@@ -120,7 +120,7 @@ test('no sibling when there is no .mcp.json, it is not JSON, it names no bgos se
 // -- what the session reads ---------------------------------------------------------------------
 
 async function connected() {
-  const server = createDuplicateCopyServer({ reason: 'the session loads server:bgos from /home/karim/bgos-claude-plugin' })
+  const server = createDuplicateCopyServer({ reason: 'the session loads server:bgos from /home/user/bgos-claude-plugin' })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'probe-client', version: '1.0.0' }, { capabilities: {} })
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)])
@@ -188,14 +188,14 @@ function table(rows: Record<number, { ppid: number; command: string }>): Exec {
 }
 
 test('probeSessionChannelSpecs reads the specs off the claude ancestor, and answers null where it cannot prove them', () => {
-  const claude = '/home/karim/.local/bin/claude --dangerously-skip-permissions --dangerously-load-development-channels server:bgos'
+  const claude = '/home/user/.local/bin/claude --dangerously-skip-permissions --dangerously-load-development-channels server:bgos'
   const rows = { 300: { ppid: 200, command: 'bun server.ts' }, 200: { ppid: 100, command: claude }, 100: { ppid: 1, command: 'node hoai-core' } }
   assert.deepEqual(probeSessionChannelSpecs({ platform: 'linux', ownPid: 300, execSync: table(rows) }), ['server:bgos'])
   // The plugin copy's own session names plugin:hoai@hoai: that is a list too.
   const both = { ...rows, 200: { ppid: 100, command: `${claude} plugin:hoai@hoai` } }
   assert.deepEqual(probeSessionChannelSpecs({ platform: 'linux', ownPid: 300, execSync: table(both) }), ['server:bgos', 'plugin:hoai@hoai'])
   // No channel flag at all is a real, empty answer.
-  const bare = { ...rows, 200: { ppid: 100, command: '/home/karim/.local/bin/claude --dangerously-skip-permissions' } }
+  const bare = { ...rows, 200: { ppid: 100, command: '/home/user/.local/bin/claude --dangerously-skip-permissions' } }
   assert.deepEqual(probeSessionChannelSpecs({ platform: 'linux', ownPid: 300, execSync: table(bare) }), [])
   // A bare `claude` (a rewritten process title), no claude above, Windows: unknown.
   assert.equal(probeSessionChannelSpecs({ platform: 'linux', ownPid: 300, execSync: table({ ...rows, 200: { ppid: 100, command: 'claude' } }) }), null)

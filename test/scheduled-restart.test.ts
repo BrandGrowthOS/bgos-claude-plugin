@@ -1,5 +1,5 @@
 /**
- * A nightly update asks to be restarted (KC, 2026-09-26).
+ * A nightly update asks to be restarted (the owner, 2026-09-26).
  *
  * His words: "our auto update of the plugin is working but the restart is
  * still manual ... the watchers will receive a command to restart and it

@@ -496,7 +496,7 @@ test('a session handle is preferred on the way back when there is one', () => {
 // ── The sentence that cannot be dropped ──────────────────────────────────────
 
 test('the tool description and the instructions both say nothing enforces the wait', () => {
-  // This is the claim Kc signed off on and the one a later edit would quietly
+  // This is the claim the owner signed off on and the one a later edit would quietly
   // lose: the card promises "Nothing changes until you answer" and this channel
   // cannot keep that promise for the agent. If either surface stops saying so,
   // the honest framing is gone and only this test notices.

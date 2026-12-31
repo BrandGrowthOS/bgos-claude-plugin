@@ -6,7 +6,7 @@
  * without a rule every restart offered old mail again. But "below the cursor"
  * does not mean "handed": socket delivery moves the cursor before the card is
  * written to the session, and a card held for an owner turn can be dropped on
- * exit. So recovery skips an email only when its id is in this list (Data's
+ * exit. So recovery skips an email only when its id is in this list (the reviewer's
  * review of #479, 2026-12-14).
  *
  * server.ts notes an id from the one place a card counts as handed: the write

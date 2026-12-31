@@ -47,7 +47,7 @@ import {
 } from '../bin/bgos-install-method.mjs'
 
 const WIN_HOME = 'C:\\Users\\x'
-const POSIX_HOME = '/home/kc'
+const POSIX_HOME = '/home/user'
 /** Identity realpath so tests never touch the real filesystem. */
 const identity = (p: string) => p
 /** No config dir on disk: every fs probe answers "nothing there". Detection
@@ -76,10 +76,10 @@ test('claudeConfigDir: CLAUDE_CONFIG_DIR (trimmed) wins, else <home>/.claude in 
   // Empty / whitespace override falls through to the default.
   assert.equal(claudeConfigDir({ env: { CLAUDE_CONFIG_DIR: '   ' }, home: WIN_HOME }), 'C:\\Users\\x\\.claude')
   assert.equal(claudeConfigDir({ env: {}, home: WIN_HOME }), 'C:\\Users\\x\\.claude')
-  assert.equal(claudeConfigDir({ env: {}, home: POSIX_HOME }), '/home/kc/.claude')
+  assert.equal(claudeConfigDir({ env: {}, home: POSIX_HOME }), '/home/user/.claude')
   // A trailing separator on home does not double up.
   assert.equal(claudeConfigDir({ env: {}, home: 'C:\\Users\\x\\' }), 'C:\\Users\\x\\.claude')
-  assert.equal(claudeConfigDir({ env: {}, home: '/home/kc/' }), '/home/kc/.claude')
+  assert.equal(claudeConfigDir({ env: {}, home: '/home/user/' }), '/home/user/.claude')
 })
 
 test('isUnderPluginsDir: true for both marketplace layouts, in either separator style', () => {
@@ -91,7 +91,7 @@ test('isUnderPluginsDir: true for both marketplace layouts, in either separator 
     true,
   )
   assert.equal(
-    isUnderPluginsDir('/home/kc/.claude/plugins/marketplaces/hoai/plugins/hoai', {
+    isUnderPluginsDir('/home/user/.claude/plugins/marketplaces/hoai/plugins/hoai', {
       env: {},
       home: POSIX_HOME,
     }),
@@ -123,7 +123,7 @@ test('isUnderPluginsDir: the prefix collision .claude/pluginsX never matches', (
     false,
   )
   assert.equal(
-    isUnderPluginsDir('/home/kc/.claude/pluginsX/cache/hoai', { env: {}, home: POSIX_HOME }),
+    isUnderPluginsDir('/home/user/.claude/pluginsX/cache/hoai', { env: {}, home: POSIX_HOME }),
     false,
   )
 })
@@ -134,7 +134,7 @@ test('isUnderPluginsDir: the plugins dir itself, unrelated paths, and cross-root
   assert.equal(isUnderPluginsDir('C:\\Users\\x\\bgos-claude-plugin', { env: {}, home: WIN_HOME }), false)
   // A posix path can never sit under a win32 config dir (different roots).
   assert.equal(
-    isUnderPluginsDir('/home/kc/.claude/plugins/cache/hoai', { env: {}, home: WIN_HOME }),
+    isUnderPluginsDir('/home/user/.claude/plugins/cache/hoai', { env: {}, home: WIN_HOME }),
     false,
   )
   assert.equal(isUnderPluginsDir('', { env: {}, home: WIN_HOME }), false)
@@ -169,7 +169,7 @@ test('detectInstallMethod: cache layout (win32) is a marketplace install with th
 
 test('detectInstallMethod: marketplaces layout (posix) is a marketplace install with the plugin dir as root', () => {
   const result = detectInstallMethod({
-    scriptPath: '/home/kc/.claude/plugins/marketplaces/hoai/plugins/hoai/bin/bgos-install-method.mjs',
+    scriptPath: '/home/user/.claude/plugins/marketplaces/hoai/plugins/hoai/bin/bgos-install-method.mjs',
     env: {},
     home: POSIX_HOME,
     realpath: identity,
@@ -177,13 +177,13 @@ test('detectInstallMethod: marketplaces layout (posix) is a marketplace install 
   assert.deepEqual(verdict(result), {
     method: 'marketplace',
     channelSpec: MARKETPLACE_CHANNEL_SPEC,
-    pluginRoot: '/home/kc/.claude/plugins/marketplaces/hoai/plugins/hoai',
+    pluginRoot: '/home/user/.claude/plugins/marketplaces/hoai/plugins/hoai',
   })
 })
 
 test('detectInstallMethod: a local clone is a clone install, both path styles', () => {
   const posix = detectInstallMethod({
-    scriptPath: '/home/kc/bgos-claude-plugin/bin/bgos-install-method.mjs',
+    scriptPath: '/home/user/bgos-claude-plugin/bin/bgos-install-method.mjs',
     env: {},
     home: POSIX_HOME,
     realpath: identity,
@@ -191,7 +191,7 @@ test('detectInstallMethod: a local clone is a clone install, both path styles', 
   assert.deepEqual(verdict(posix), {
     method: 'clone',
     channelSpec: CLONE_CHANNEL_SPEC,
-    pluginRoot: '/home/kc/bgos-claude-plugin',
+    pluginRoot: '/home/user/bgos-claude-plugin',
   })
 
   const win = detectInstallMethod({
@@ -223,10 +223,10 @@ test('detectInstallMethod: CLAUDE_PLUGIN_ROOT under the plugins dir wins over a 
 })
 
 test('detectInstallMethod: CLAUDE_PLUGIN_ROOT outside the plugins dir means clone with that root', () => {
-  const env = { CLAUDE_PLUGIN_ROOT: '/home/kc/bgos-claude-plugin' }
+  const env = { CLAUDE_PLUGIN_ROOT: '/home/user/bgos-claude-plugin' }
   const result = detectInstallMethod({
     // Even a marketplace-looking scriptPath does not override the env root.
-    scriptPath: '/home/kc/.claude/plugins/cache/hoai/hoai/0.37.0/bin/bgos-install-method.mjs',
+    scriptPath: '/home/user/.claude/plugins/cache/hoai/hoai/0.37.0/bin/bgos-install-method.mjs',
     env,
     home: POSIX_HOME,
     realpath: identity,
@@ -234,7 +234,7 @@ test('detectInstallMethod: CLAUDE_PLUGIN_ROOT outside the plugins dir means clon
   assert.deepEqual(verdict(result), {
     method: 'clone',
     channelSpec: CLONE_CHANNEL_SPEC,
-    pluginRoot: '/home/kc/bgos-claude-plugin',
+    pluginRoot: '/home/user/bgos-claude-plugin',
   })
 })
 
@@ -271,7 +271,7 @@ test('detectInstallMethod: the .claude/pluginsX prefix collision detects as clon
 })
 
 test('detectInstallMethod: realpath resolves a symlinked shim into the plugins dir', () => {
-  const target = '/home/kc/.claude/plugins/cache/hoai/hoai/0.37.0/bin/bgos-install-method.mjs'
+  const target = '/home/user/.claude/plugins/cache/hoai/hoai/0.37.0/bin/bgos-install-method.mjs'
   const result = detectInstallMethod({
     scriptPath: '/usr/local/bin/bgos-install-method.mjs',
     env: {},
@@ -281,7 +281,7 @@ test('detectInstallMethod: realpath resolves a symlinked shim into the plugins d
   assert.deepEqual(verdict(result), {
     method: 'marketplace',
     channelSpec: MARKETPLACE_CHANNEL_SPEC,
-    pluginRoot: '/home/kc/.claude/plugins/cache/hoai/hoai/0.37.0',
+    pluginRoot: '/home/user/.claude/plugins/cache/hoai/hoai/0.37.0',
   })
 })
 
@@ -297,7 +297,7 @@ test('detectInstallMethod: default realpath falls back to the raw path when it d
   assert.equal(viaDefault.pluginRoot, 'C:\\Users\\x\\.claude\\plugins\\cache\\hoai\\hoai\\9.9.9')
 
   const viaThrow = detectInstallMethod({
-    scriptPath: '/home/kc/bgos-claude-plugin/bin/bgos-install-method.mjs',
+    scriptPath: '/home/user/bgos-claude-plugin/bin/bgos-install-method.mjs',
     env: {},
     home: POSIX_HOME,
     realpath: () => {
@@ -305,14 +305,14 @@ test('detectInstallMethod: default realpath falls back to the raw path when it d
     },
   })
   assert.equal(viaThrow.method, 'clone')
-  assert.equal(viaThrow.pluginRoot, '/home/kc/bgos-claude-plugin')
+  assert.equal(viaThrow.pluginRoot, '/home/user/bgos-claude-plugin')
 })
 
 test('pluginRootFromScriptPath: walks up to the directory containing the LAST bin/ before the file', () => {
   // A nested file below bin/ still resolves the same root.
   assert.equal(
-    pluginRootFromScriptPath('/home/kc/.claude/plugins/cache/hoai/hoai/0.37.0/bin/nested/tool.mjs'),
-    '/home/kc/.claude/plugins/cache/hoai/hoai/0.37.0',
+    pluginRootFromScriptPath('/home/user/.claude/plugins/cache/hoai/hoai/0.37.0/bin/nested/tool.mjs'),
+    '/home/user/.claude/plugins/cache/hoai/hoai/0.37.0',
   )
   // A bin/ higher in the tree does not hijack the walk: the last one wins.
   assert.equal(
@@ -320,7 +320,7 @@ test('pluginRootFromScriptPath: walks up to the directory containing the LAST bi
     '/opt/bin/checkouts/bgos-claude-plugin',
   )
   // No bin/ ancestor: the containing directory is the root.
-  assert.equal(pluginRootFromScriptPath('/home/kc/tools/detect.mjs'), '/home/kc/tools')
+  assert.equal(pluginRootFromScriptPath('/home/user/tools/detect.mjs'), '/home/user/tools')
   // Dot segments are resolved before the walk.
   assert.equal(
     pluginRootFromScriptPath('C:\\Users\\x\\repo\\.\\bin\\..\\bin\\detect.mjs'),
@@ -334,10 +334,10 @@ test('parsePath keeps the root and separator style of the input', () => {
     sep: '\\',
     segments: ['Users', 'x', 'bin', 'a.mjs'],
   })
-  assert.deepEqual(parsePath('/home/kc/bin/a.mjs'), {
+  assert.deepEqual(parsePath('/home/user/bin/a.mjs'), {
     prefix: '/',
     sep: '/',
-    segments: ['home', 'kc', 'bin', 'a.mjs'],
+    segments: ['home', 'user', 'bin', 'a.mjs'],
   })
 })
 
@@ -359,8 +359,8 @@ test('describeDetection: one line carrying method, root, and the paste-ready com
       'launch with: claude --dangerously-skip-permissions --dangerously-load-development-channels plugin:hoai@hoai',
   )
   assert.equal(
-    describeDetection({ method: 'clone', pluginRoot: '/home/kc/bgos-claude-plugin' }),
-    'install method: clone (plugin root /home/kc/bgos-claude-plugin), ' +
+    describeDetection({ method: 'clone', pluginRoot: '/home/user/bgos-claude-plugin' }),
+    'install method: clone (plugin root /home/user/bgos-claude-plugin), ' +
       'launch with: claude --dangerously-skip-permissions --dangerously-load-development-channels server:bgos',
   )
 })
@@ -374,9 +374,9 @@ test('isRunAsMain is false when imported by the test runner', () => {
 // A real user ran `npx -y --package github:BrandGrowthOS/bgos-claude-plugin
 // hoai doctor` and got two contradicting lines out of one run:
 //   PASS Install method  clone install, channel server:bgos,
-//        root /Users/alex/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos
+//        root /Users/person/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos
 //   PASS claude mcp list plugin:hoai:bgos: bun
-//        /Users/alex/.claude/plugins/cache/hoai-latest/hoai/0.34.3/server.ts - Connected
+//        /Users/person/.claude/plugins/cache/hoai-latest/hoai/0.34.3/server.ts - Connected
 // His install is a marketplace one. Detection had concluded "clone" from where
 // the code was EXECUTING, and on a marketplace install the clone spec connects
 // nothing and drops every message with no error anywhere.
@@ -385,19 +385,19 @@ test('isRunAsMain is false when imported by the test runner', () => {
 
 /** The exact shape npm unpacks `npx --package <git repo>` into. */
 const NPX_SCRIPT =
-  '/Users/alex/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos/bin/bgos-install-method.mjs'
-const ALEX_HOME = '/Users/alex'
+  '/Users/person/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos/bin/bgos-install-method.mjs'
+const PERSON_HOME = '/Users/person'
 /** The marketplace install that same machine really has, from `claude mcp list`. */
-const ALEX_INSTALL_PATH = '/Users/alex/.claude/plugins/cache/hoai-latest/hoai/0.34.3'
+const PERSON_INSTALL_PATH = '/Users/person/.claude/plugins/cache/hoai-latest/hoai/0.34.3'
 /** installed_plugins.json as Claude Code 2.x writes it (version 2, array per
  *  id, user scope), matching a real file read off this machine. */
-const alexInstalledPlugins = JSON.stringify({
+const personInstalledPlugins = JSON.stringify({
   version: 2,
   plugins: {
     'hoai@hoai-latest': [
       {
         scope: 'user',
-        installPath: ALEX_INSTALL_PATH,
+        installPath: PERSON_INSTALL_PATH,
         version: '0.34.3',
         installedAt: '2026-07-30T09:12:04.115Z',
         lastUpdated: '2026-08-13T04:00:41.900Z',
@@ -420,7 +420,7 @@ test('isEphemeralExecutionRoot: the real npx shape, and the other package runner
   // Windows npm cache spelling of the same thing.
   assert.equal(
     isEphemeralExecutionRoot(
-      'C:\\Users\\alex\\AppData\\Local\\npm-cache\\_npx\\c00bcfc5\\node_modules\\claude-channel-bgos',
+      'C:\\Users\\person\\AppData\\Local\\npm-cache\\_npx\\c00bcfc5\\node_modules\\claude-channel-bgos',
     ),
     true,
   )
@@ -434,7 +434,7 @@ test('isEphemeralExecutionRoot: the real npx shape, and the other package runner
     true,
   )
   assert.equal(
-    isEphemeralExecutionRoot('/Users/alex/Library/Caches/pnpm/dlx/9f1c/node_modules/claude-channel-bgos'),
+    isEphemeralExecutionRoot('/Users/person/Library/Caches/pnpm/dlx/9f1c/node_modules/claude-channel-bgos'),
     true,
   )
   // Any node_modules tree under a temp root, for the runners not named above.
@@ -448,9 +448,9 @@ test('isEphemeralExecutionRoot: the real npx shape, and the other package runner
 
 test('isEphemeralExecutionRoot: persistent installs are NOT ephemeral, in either direction', () => {
   // The Mac fleet: a plain checkout. This is the population that must not break.
-  assert.equal(isEphemeralExecutionRoot('/Users/fitecho/bgos-claude-plugin/bin/bgos-install-method.mjs'), false)
+  assert.equal(isEphemeralExecutionRoot('/Users/owner/bgos-claude-plugin/bin/bgos-install-method.mjs'), false)
   // A marketplace install.
-  assert.equal(isEphemeralExecutionRoot(`${ALEX_INSTALL_PATH}/bin/bgos-install-method.mjs`), false)
+  assert.equal(isEphemeralExecutionRoot(`${PERSON_INSTALL_PATH}/bin/bgos-install-method.mjs`), false)
   // A global npm install is a persistent directory a user chose, node_modules
   // or not, and keeps detecting exactly as it does today.
   assert.equal(isEphemeralExecutionRoot('/usr/local/lib/node_modules/claude-channel-bgos/bin/x.mjs'), false)
@@ -467,21 +467,21 @@ test('detectInstallMethod: an npx root with a marketplace install on disk detect
   const result = detectInstallMethod({
     scriptPath: NPX_SCRIPT,
     env: {},
-    home: ALEX_HOME,
+    home: PERSON_HOME,
     realpath: identity,
-    ...installedPluginsFs(ALEX_HOME, alexInstalledPlugins),
+    ...installedPluginsFs(PERSON_HOME, personInstalledPlugins),
   })
   assert.equal(result.method, 'marketplace')
   // The machine's OWN marketplace name, read off installed_plugins.json. The
   // hardcoded plugin:hoai@hoai would be just as silently deaf on this machine.
   assert.equal(result.channelSpec, 'plugin:hoai@hoai-latest')
   assert.equal(result.marketplace, 'hoai-latest')
-  assert.equal(result.pluginRoot, ALEX_INSTALL_PATH)
+  assert.equal(result.pluginRoot, PERSON_INSTALL_PATH)
   assert.equal(result.evidence, 'installed-plugins')
   // The npx dir is still reported as where the code ran, it is just not the
   // verdict any more.
   assert.equal(result.ephemeralExecution, true)
-  assert.equal(result.executionRoot, '/Users/alex/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos')
+  assert.equal(result.executionRoot, '/Users/person/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos')
   assert.equal(result.reason, '')
 })
 
@@ -489,7 +489,7 @@ test('detectInstallMethod: an npx root with NOTHING installed is UNDETERMINED, n
   const result = detectInstallMethod({
     scriptPath: NPX_SCRIPT,
     env: {},
-    home: ALEX_HOME,
+    home: PERSON_HOME,
     realpath: identity,
     ...noFiles,
   })
@@ -507,16 +507,16 @@ test('detectInstallMethod: an npx root with TWO HOAI plugins installed is UNDETE
   const two = JSON.stringify({
     version: 2,
     plugins: {
-      'hoai@hoai': [{ scope: 'user', installPath: `${ALEX_HOME}/.claude/plugins/cache/hoai/hoai/0.38.3`, version: '0.38.3' }],
-      'hoai@hoai-latest': [{ scope: 'user', installPath: ALEX_INSTALL_PATH, version: '0.34.3' }],
+      'hoai@hoai': [{ scope: 'user', installPath: `${PERSON_HOME}/.claude/plugins/cache/hoai/hoai/0.38.3`, version: '0.38.3' }],
+      'hoai@hoai-latest': [{ scope: 'user', installPath: PERSON_INSTALL_PATH, version: '0.34.3' }],
     },
   })
   const result = detectInstallMethod({
     scriptPath: NPX_SCRIPT,
     env: {},
-    home: ALEX_HOME,
+    home: PERSON_HOME,
     realpath: identity,
-    ...installedPluginsFs(ALEX_HOME, two),
+    ...installedPluginsFs(PERSON_HOME, two),
   })
   assert.equal(result.method, 'unknown')
   assert.equal(result.channelSpec, '')
@@ -528,24 +528,24 @@ test('detectInstallMethod: a genuine clone checkout still detects as clone even 
   // checkout's own hoai, so the checkout is what they meant, whatever else the
   // machine happens to have installed.
   const result = detectInstallMethod({
-    scriptPath: '/Users/fitecho/bgos-claude-plugin/bin/bgos-install-method.mjs',
+    scriptPath: '/Users/owner/bgos-claude-plugin/bin/bgos-install-method.mjs',
     env: {},
-    home: '/Users/fitecho',
+    home: '/Users/owner',
     realpath: identity,
-    ...installedPluginsFs('/Users/fitecho', alexInstalledPlugins),
+    ...installedPluginsFs('/Users/owner', personInstalledPlugins),
   })
   assert.equal(result.method, 'clone')
   assert.equal(result.channelSpec, CLONE_CHANNEL_SPEC)
-  assert.equal(result.pluginRoot, '/Users/fitecho/bgos-claude-plugin')
+  assert.equal(result.pluginRoot, '/Users/owner/bgos-claude-plugin')
   assert.equal(result.evidence, 'script-path')
   assert.equal(result.ephemeralExecution, false)
 })
 
 test('detectInstallMethod: a marketplace install running IN PLACE reads its marketplace name off its own path', () => {
   const result = detectInstallMethod({
-    scriptPath: `${ALEX_INSTALL_PATH}/bin/bgos-install-method.mjs`,
+    scriptPath: `${PERSON_INSTALL_PATH}/bin/bgos-install-method.mjs`,
     env: {},
-    home: ALEX_HOME,
+    home: PERSON_HOME,
     realpath: identity,
     ...noFiles,
   })
@@ -554,9 +554,9 @@ test('detectInstallMethod: a marketplace install running IN PLACE reads its mark
   assert.equal(result.evidence, 'script-path')
   // The marketplaces layout carries the name in the same position.
   const other = detectInstallMethod({
-    scriptPath: '/Users/alex/.claude/plugins/marketplaces/hoai/plugins/hoai/bin/bgos-install-method.mjs',
+    scriptPath: '/Users/person/.claude/plugins/marketplaces/hoai/plugins/hoai/bin/bgos-install-method.mjs',
     env: {},
-    home: ALEX_HOME,
+    home: PERSON_HOME,
     realpath: identity,
     ...noFiles,
   })
@@ -565,7 +565,7 @@ test('detectInstallMethod: a marketplace install running IN PLACE reads its mark
 
 test('detectInstallMethod: an EMPTY or relative script path is no evidence, not a clone', () => {
   for (const scriptPath of ['', 'bgos-install-method.mjs', './bin/bgos-install-method.mjs']) {
-    const result = detectInstallMethod({ scriptPath, env: {}, home: ALEX_HOME, realpath: identity, ...noFiles })
+    const result = detectInstallMethod({ scriptPath, env: {}, home: PERSON_HOME, realpath: identity, ...noFiles })
     assert.equal(result.method, 'unknown', `${scriptPath || '<empty>'} must not be read as a clone`)
     assert.equal(result.channelSpec, '')
   }
@@ -573,9 +573,9 @@ test('detectInstallMethod: an EMPTY or relative script path is no evidence, not 
   const resolved = detectInstallMethod({
     scriptPath: '',
     env: {},
-    home: ALEX_HOME,
+    home: PERSON_HOME,
     realpath: identity,
-    ...installedPluginsFs(ALEX_HOME, alexInstalledPlugins),
+    ...installedPluginsFs(PERSON_HOME, personInstalledPlugins),
   })
   assert.equal(resolved.method, 'marketplace')
   assert.equal(resolved.channelSpec, 'plugin:hoai@hoai-latest')
@@ -584,10 +584,10 @@ test('detectInstallMethod: an EMPTY or relative script path is no evidence, not 
 test('detectInstallMethod: CLAUDE_PLUGIN_ROOT pointing INTO an npx dir is not treated as an install either', () => {
   const result = detectInstallMethod({
     scriptPath: NPX_SCRIPT,
-    env: { CLAUDE_PLUGIN_ROOT: '/Users/alex/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos' },
-    home: ALEX_HOME,
+    env: { CLAUDE_PLUGIN_ROOT: '/Users/person/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos' },
+    home: PERSON_HOME,
     realpath: identity,
-    ...installedPluginsFs(ALEX_HOME, alexInstalledPlugins),
+    ...installedPluginsFs(PERSON_HOME, personInstalledPlugins),
   })
   assert.equal(result.method, 'marketplace')
   assert.equal(result.channelSpec, 'plugin:hoai@hoai-latest')
@@ -596,16 +596,16 @@ test('detectInstallMethod: CLAUDE_PLUGIN_ROOT pointing INTO an npx dir is not tr
 test('readInstalledHoaiPlugins: real v2 shape, the legacy object shape, and every unreadable case', () => {
   assert.deepEqual(
     readInstalledHoaiPlugins({
-      configDir: `${ALEX_HOME}/.claude`,
-      ...installedPluginsFs(ALEX_HOME, alexInstalledPlugins),
+      configDir: `${PERSON_HOME}/.claude`,
+      ...installedPluginsFs(PERSON_HOME, personInstalledPlugins),
     }),
-    [{ id: 'hoai@hoai-latest', marketplace: 'hoai-latest', version: '0.34.3', installPath: ALEX_INSTALL_PATH }],
+    [{ id: 'hoai@hoai-latest', marketplace: 'hoai-latest', version: '0.34.3', installPath: PERSON_INSTALL_PATH }],
   )
   // Older single-object-per-id shape.
   const legacy = JSON.stringify({
     plugins: { 'hoai@hoai': { installPath: '/p', version: '0.30.0' } },
   })
-  assert.deepEqual(readInstalledHoaiPlugins({ configDir: `${ALEX_HOME}/.claude`, ...installedPluginsFs(ALEX_HOME, legacy) }), [
+  assert.deepEqual(readInstalledHoaiPlugins({ configDir: `${PERSON_HOME}/.claude`, ...installedPluginsFs(PERSON_HOME, legacy) }), [
     { id: 'hoai@hoai', marketplace: 'hoai', version: '0.30.0', installPath: '/p' },
   ])
   // Other people's plugins are not ours.
@@ -613,20 +613,20 @@ test('readInstalledHoaiPlugins: real v2 shape, the legacy object shape, and ever
     version: 2,
     plugins: { 'telegram@claude-plugins-official': [{ scope: 'user', installPath: '/t', version: '0.0.7' }] },
   })
-  assert.deepEqual(readInstalledHoaiPlugins({ configDir: `${ALEX_HOME}/.claude`, ...installedPluginsFs(ALEX_HOME, others) }), [])
+  assert.deepEqual(readInstalledHoaiPlugins({ configDir: `${PERSON_HOME}/.claude`, ...installedPluginsFs(PERSON_HOME, others) }), [])
   // Missing, unparseable, wrong-shaped, and throwing all read as "nothing".
-  assert.deepEqual(readInstalledHoaiPlugins({ configDir: `${ALEX_HOME}/.claude`, ...noFiles }), [])
+  assert.deepEqual(readInstalledHoaiPlugins({ configDir: `${PERSON_HOME}/.claude`, ...noFiles }), [])
   assert.deepEqual(
-    readInstalledHoaiPlugins({ configDir: `${ALEX_HOME}/.claude`, ...installedPluginsFs(ALEX_HOME, '{ not json') }),
+    readInstalledHoaiPlugins({ configDir: `${PERSON_HOME}/.claude`, ...installedPluginsFs(PERSON_HOME, '{ not json') }),
     [],
   )
   assert.deepEqual(
-    readInstalledHoaiPlugins({ configDir: `${ALEX_HOME}/.claude`, ...installedPluginsFs(ALEX_HOME, '{"plugins":[]}') }),
+    readInstalledHoaiPlugins({ configDir: `${PERSON_HOME}/.claude`, ...installedPluginsFs(PERSON_HOME, '{"plugins":[]}') }),
     [],
   )
   assert.deepEqual(
     readInstalledHoaiPlugins({
-      configDir: `${ALEX_HOME}/.claude`,
+      configDir: `${PERSON_HOME}/.claude`,
       exists: () => true,
       readFile: () => {
         throw new Error('EACCES')
@@ -679,7 +679,7 @@ test('no em or en dashes in any message this module produces', () => {
   const undetermined = detectInstallMethod({
     scriptPath: NPX_SCRIPT,
     env: {},
-    home: ALEX_HOME,
+    home: PERSON_HOME,
     realpath: identity,
     ...noFiles,
   })

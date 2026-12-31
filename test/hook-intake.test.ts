@@ -61,10 +61,10 @@ const PROBE = readFileSync(new URL('./fixtures/stage8-hooks.jsonl', import.meta.
   .filter((line) => line !== '')
   .map((line) => JSON.parse(line) as { hook: string; payload: Record<string, unknown> })
 
-const PROJECT_DIR = '/home/kc/.claude/projects/-work-atlas'
+const PROJECT_DIR = '/home/user/.claude/projects/-work-atlas'
 const OURS = `${PROJECT_DIR}/sess-ours.jsonl`
 const STRANGER = `${PROJECT_DIR}/sess-stranger.jsonl`
-const THEIRS = '/home/kc/.claude/projects/-work-other/sess-theirs.jsonl'
+const THEIRS = '/home/user/.claude/projects/-work-other/sess-theirs.jsonl'
 
 // ── Admission ────────────────────────────────────────────────────────────────
 
@@ -307,7 +307,7 @@ test('a rotated file is drained from the top rather than skipped', () => {
 })
 
 test('a spool recreated after the idle sweep is drained from the top even when it is LARGER than the old one', () => {
-  // Vera, Windows, 0.67.5: her session spooled only its SessionStart, sat idle past the sweep, and the 17:30 wake's
+  // Agent 909, Windows, 0.67.5: its session spooled only its SessionStart, sat idle past the sweep, and the 17:30 wake's
   // prompt recreated events.jsonl as one line three times as long. A cursor that only compared sizes read it as
   // the same file and skipped that line, so privateTurns.begin() never ran (test/private-turn-shared-spool.test.ts).
   const before = decideDrain({ cursor: { lines: 0, bytes: 0 }, text: '{"id":"s-1","event":"SessionStart","payload":{}}\n' }).next
@@ -446,7 +446,7 @@ test('the dedupe set is bounded, so a long lived daemon cannot grow forever', ()
 
 test('the state root is the one lib/cursor-store.ts already uses', () => {
   const env = { BGOS_PLUGIN_STATE_DIR: '' }
-  const home = '/home/kc'
+  const home = '/home/user'
   const cursorPath = resolveCursorFilePath({ assistantId: '901', cwd: '/work', env, home })
   assert.equal(hookStateRoot(env, home), dirname(dirname(cursorPath)))
   assert.equal(
@@ -724,8 +724,8 @@ test('the cursor is on DISK, so a restart does not replay the session', () => {
 })
 
 test('a daemon writes the cursor only for a session that is or may be its own, never for one it refused', () => {
-  // Every agent of one OS user drains every spool under one root. A neighbour that refused Vera's session still wrote
-  // that session's cursor.json, and Vera's daemon, coming back to the directory, started after lines it never applied.
+  // Every agent of one OS user drains every spool under one root. A neighbour that refused agent 909's session still wrote
+  // that session's cursor.json, and agent 909's daemon, coming back to the directory, started after lines it never applied.
   const cursorOf = (h: Harness, key: string) => h.files.has(join(ROOT, key, CURSOR_FILE_NAME))
   const unbound = harness()
   unbound.write('sess-stranger', [spooled(strangerPayload())])
@@ -859,7 +859,7 @@ test('a session directory nobody has touched for half an hour is swept', () => {
 })
 
 test('every spool folder the intake removes is logged once: its session, the reason and how long it sat idle', () => {
-  // Vera, 2026-10-12: her bound session's folder vanished during an idle and no daemon's log said who removed it.
+  // Agent 909, 2026-10-12: its bound session's folder vanished during an idle and no daemon's log said who removed it.
   let now = 4_000_000
   const h = harness(() => now)
   const logs: string[] = []

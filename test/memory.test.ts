@@ -419,8 +419,8 @@ test('parses the index lines the CLI writes and the ones this store writes', () 
     hook: 'lives in Dubai',
     text: 'lives in Dubai',
   })
-  assert.equal(parseMemoryIndexLine(`- [Nick](nick.md) ${EM} call me Kc`)?.text, 'call me Kc')
-  assert.equal(parseMemoryIndexLine(`- [Nick](nick.md) ${EN} call me Kc`)?.text, 'call me Kc')
+  assert.equal(parseMemoryIndexLine(`- [Nick](nick.md) ${EM} call me Riley`)?.text, 'call me Riley')
+  assert.equal(parseMemoryIndexLine(`- [Nick](nick.md) ${EN} call me Riley`)?.text, 'call me Riley')
   assert.equal(parseMemoryIndexLine('- [Proj](proj.md): ships on Fridays')?.text, 'ships on Fridays')
   assert.equal(parseMemoryIndexLine('  - [Titled](titled.md)')?.text, 'Titled')
   assert.equal(parseMemoryIndexLine('- [Neg](neg.md) - -5 degrees is cold')?.text, '-5 degrees is cold')
@@ -437,7 +437,7 @@ test("lists index lines as entries, split by the linked file's type", () => {
   const index = [
     '# Memory index',
     '- [Home](home.md) - lives in Dubai',
-    `- [Nick](nick.md) ${EM} call me Kc`,
+    `- [Nick](nick.md) ${EM} call me Riley`,
     '- [Short](short.md) - wants short answers',
     '- [Proj](proj.md): ships on Fridays',
     '- [Gone](gone.md) - the file is missing',
@@ -449,19 +449,19 @@ test("lists index lines as entries, split by the linked file's type", () => {
     [INDEX]: index,
     [`${MEM}/home.md`]: note('home', 'user', 'lives in Dubai'),
     [`${MEM}/nick.md`]:
-      '---\nname: nick\ndescription: call me Kc\nmetadata: {node_type: memory, type: user, originSessionId: 62a4}\n---\n\ncall me Kc\n',
+      '---\nname: nick\ndescription: call me Riley\nmetadata: {node_type: memory, type: user, originSessionId: 62a4}\n---\n\ncall me Riley\n',
     [`${MEM}/short.md`]: note('short', 'feedback', 'wants short answers'),
     [`${MEM}/proj.md`]: note('proj', 'project', 'ships on Fridays'),
     [`${MEM}/titled.md`]: note('titled', 'user', 'a titled note'),
     [`${MEM}/top.md`]: '---\nname: top\ntype: user\n---\n\ntop level type\n',
   })
   const answer = storeOver(fs).list() as any
-  assert.deepEqual(texts(answer, 'user'), ['lives in Dubai', 'call me Kc', 'Titled', 'top level type'])
+  assert.deepEqual(texts(answer, 'user'), ['lives in Dubai', 'call me Riley', 'Titled', 'top level type'])
   assert.deepEqual(texts(answer, 'memory'), ['wants short answers', 'ships on Fridays', 'the file is missing'])
   assert.deepEqual(answer.stores.user.entries[0], { text: 'lives in Dubai', flagged: false, patterns: [] })
   const userLines = [
     '- [Home](home.md) - lives in Dubai',
-    `- [Nick](nick.md) ${EM} call me Kc`,
+    `- [Nick](nick.md) ${EM} call me Riley`,
     '- [Titled](titled.md)',
     `- [Top](top.md) ${EN} top level type`,
   ]
@@ -525,9 +525,9 @@ test('adds a file and one index line, file first', () => {
   assert.deepEqual(filesUnder(raw, MEM), [INDEX, `${MEM}/prefers-tea-over-coffee.md`])
 
   // The owner's own facts land in the user store, typed so the CLI files them the same way.
-  const user = storeOver(fs).add('user', 'My name is Kc') as any
-  assert.deepEqual(texts(user, 'user'), ['My name is Kc'])
-  assert.match(raw.readFile(`${MEM}/my-name-is-kc.md`)!, /\n {2}type: user\n/)
+  const user = storeOver(fs).add('user', 'My name is Riley') as any
+  assert.deepEqual(texts(user, 'user'), ['My name is Riley'])
+  assert.match(raw.readFile(`${MEM}/my-name-is-riley.md`)!, /\n {2}type: user\n/)
   // An index without a final line break still gets the new line on a line of its own.
   raw.writeFile(INDEX, '- [a](a.md) - first')
   raw.writeFile(`${MEM}/a.md`, note('a', 'feedback', 'first'))
@@ -625,13 +625,13 @@ function twoOfAKind() {
       '- [Addr](addr.md) - my old address is 5 Main St',
       '- [Tea](tea.md) - likes tea',
       '- [Tea2](tea2.md) - likes tea',
-      '- [Name](name.md) - called Kc',
+      '- [Name](name.md) - called Riley',
       '',
     ].join('\n'),
     [`${MEM}/addr.md`]: note('addr', 'feedback', 'my old address is 5 Main St'),
     [`${MEM}/tea.md`]: note('tea', 'feedback', 'likes tea'),
     [`${MEM}/tea2.md`]: note('tea2', 'feedback', 'likes tea'),
-    [`${MEM}/name.md`]: note('name', 'user', 'called Kc'),
+    [`${MEM}/name.md`]: note('name', 'user', 'called Riley'),
   })
 }
 
@@ -645,7 +645,7 @@ test('replace and remove match one entry exactly, never a part of one', () => {
   assert.equal(code(store.remove('memory', 'likes tea')), 'ambiguous')
   assert.equal(code(store.replace('memory', 'likes tea', 'likes green tea')), 'ambiguous')
   // The right words in the wrong store are not a match either.
-  assert.equal(code(store.remove('memory', 'called Kc')), 'no_match')
+  assert.equal(code(store.remove('memory', 'called Riley')), 'no_match')
   assert.equal(raw.readFile(INDEX), before)
   assert.deepEqual(trashNames(raw), [])
   // The whole entry, exactly, is.
@@ -656,7 +656,7 @@ test('replace and remove match one entry exactly, never a part of one', () => {
 test('remove takes the line first, then the file, and keeps both in the trash outside the memory folder', () => {
   const { fs, raw, log } = twoOfAKind()
   const original = raw.readFile(`${MEM}/name.md`)
-  const answer = storeOver(fs).remove('user', 'called Kc') as any
+  const answer = storeOver(fs).remove('user', 'called Riley') as any
   assert.deepEqual(texts(answer, 'user'), [])
   const indexRename = log.findIndex((l) => l.endsWith(`-> ${INDEX}`))
   const fileRemoval = log.indexOf(`rm ${MEM}/name.md`)
@@ -665,10 +665,10 @@ test('remove takes the line first, then the file, and keeps both in the trash ou
   const saved = JSON.parse(raw.readFile(`${TRASH}/${record}`)!)
   assert.equal(saved.op, 'remove')
   assert.equal(saved.target, 'user')
-  assert.equal(saved.text, 'called Kc')
+  assert.equal(saved.text, 'called Riley')
   assert.equal(saved.fileName, 'name.md')
   assert.equal(saved.fileContent, original)
-  assert.deepEqual(saved.lines, [{ text: '- [Name](name.md) - called Kc', position: 3 }])
+  assert.deepEqual(saved.lines, [{ text: '- [Name](name.md) - called Riley', position: 3 }])
   assert.equal(typeof saved.at, 'string')
   // Nothing new inside the memory folder: the trash would otherwise be read as memory.
   assert.deepEqual(filesUnder(raw, MEM), [INDEX, `${MEM}/addr.md`, `${MEM}/tea.md`, `${MEM}/tea2.md`])
@@ -677,18 +677,18 @@ test('remove takes the line first, then the file, and keeps both in the trash ou
 test('an undo add brings the whole note back where it was', () => {
   const cliNote =
     '---\nname: home\ndescription: lives in Dubai\nmetadata:\n  node_type: memory\n  type: user\n  originSessionId: 62a4\n  modified: 2026-09-20T08:00:00.000Z\n---\n\nLives in Dubai, near the marina.\n'
-  const index = ['- [Tea](tea.md) - likes tea', `- [Home](home.md) ${EM} lives in Dubai`, '- [Name](name.md) - called Kc', ''].join('\n')
+  const index = ['- [Tea](tea.md) - likes tea', `- [Home](home.md) ${EM} lives in Dubai`, '- [Name](name.md) - called Riley', ''].join('\n')
   const { fs, raw } = harness({
     [INDEX]: index,
     [`${MEM}/tea.md`]: note('tea', 'feedback', 'likes tea'),
     [`${MEM}/home.md`]: cliNote,
-    [`${MEM}/name.md`]: note('name', 'user', 'called Kc'),
+    [`${MEM}/name.md`]: note('name', 'user', 'called Riley'),
   })
   const store = storeOver(fs)
   assert.equal((store.remove('user', 'lives in Dubai') as any).ok, true)
   assert.equal(raw.readFile(`${MEM}/home.md`), null)
   const back = store.add('user', 'lives in Dubai') as any
-  assert.deepEqual(texts(back, 'user'), ['lives in Dubai', 'called Kc'])
+  assert.deepEqual(texts(back, 'user'), ['lives in Dubai', 'called Riley'])
   assert.equal(raw.readFile(`${MEM}/home.md`), cliNote)
   assert.equal(raw.readFile(INDEX), index)
   assert.deepEqual(trashNames(raw), [], 'the record used by the restore is gone')
@@ -696,20 +696,20 @@ test('an undo add brings the whole note back where it was', () => {
 
 test('a note the agent removed itself comes back whole while it is remembered', () => {
   const cliNote = note('home', 'user', 'Lives in Dubai, near the marina.')
-  const index = ['- [Tea](tea.md) - likes tea', `- [Home](home.md) ${EM} lives in Dubai`, '- [Name](name.md) - called Kc', ''].join('\n')
+  const index = ['- [Tea](tea.md) - likes tea', `- [Home](home.md) ${EM} lives in Dubai`, '- [Name](name.md) - called Riley', ''].join('\n')
   const { fs, raw } = harness({
     [INDEX]: index,
     [`${MEM}/tea.md`]: note('tea', 'feedback', 'likes tea'),
     [`${MEM}/home.md`]: cliNote,
-    [`${MEM}/name.md`]: note('name', 'user', 'called Kc'),
+    [`${MEM}/name.md`]: note('name', 'user', 'called Riley'),
   })
   const store = storeOver(fs)
   store.list()
   // The model forgets it on its own, outside the store.
   raw.rm(`${MEM}/home.md`)
-  raw.writeFile(INDEX, ['- [Tea](tea.md) - likes tea', '- [Name](name.md) - called Kc', ''].join('\n'))
+  raw.writeFile(INDEX, ['- [Tea](tea.md) - likes tea', '- [Name](name.md) - called Riley', ''].join('\n'))
   const back = store.add('user', 'lives in Dubai') as any
-  assert.deepEqual(texts(back, 'user'), ['lives in Dubai', 'called Kc'])
+  assert.deepEqual(texts(back, 'user'), ['lives in Dubai', 'called Riley'])
   assert.equal(raw.readFile(`${MEM}/home.md`), cliNote)
   assert.equal(raw.readFile(INDEX), index)
 })

@@ -5,7 +5,7 @@
  * voice_rpc consult frame and the agent answers with voice_consult_reply.
  * Since the private-turn gate (0.67.x) every private tool (schedule, boards,
  * the Agent Browser) called while answering it was refused: the card never
- * went through privateTurns.deliver and named nobody (Ares, 2026-10-13
+ * went through privateTurns.deliver and named nobody (2026-10-13
  * 04:30Z). The backend now stamps the owner on the frame ONLY when it proved,
  * server side, that the owner is live on that call and has spoken on it (BGOS
  * backend/src/voice/voice-consult-actor.ts), as

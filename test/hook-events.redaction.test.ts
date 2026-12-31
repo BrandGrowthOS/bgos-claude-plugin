@@ -42,14 +42,14 @@ import {
 import { RESULT_MAX, clipResultHead } from '../lib/helpers.ts'
 import { clipOutputTail } from '../lib/tool-outcome.ts'
 
-const CWD = '/home/karim/work/bgos'
+const CWD = '/home/person/work/bgos'
 
 /** The row a Bash call leaves on the card when it printed this. */
 const rowForStdout = (stdout: string) => {
   const payload = (name: string, extra: Record<string, unknown>) => {
     const event = parseHookEvent({
       session_id: 'sess-redact',
-      transcript_path: '/home/kc/.claude/projects/-work/sess-redact.jsonl',
+      transcript_path: '/home/user/.claude/projects/-work/sess-redact.jsonl',
       cwd: CWD,
       prompt_id: 'p-1',
       hook_event_name: name,
@@ -80,7 +80,7 @@ const helperRowFor = (lastMessage: string) => {
   const payload = (name: string, extra: Record<string, unknown>) => {
     const event = parseHookEvent({
       session_id: 'sess-redact',
-      transcript_path: '/home/kc/.claude/projects/-work/sess-redact.jsonl',
+      transcript_path: '/home/user/.claude/projects/-work/sess-redact.jsonl',
       cwd: CWD,
       prompt_id: 'p-1',
       hook_event_name: name,
@@ -205,11 +205,11 @@ test('REDACT THEN CLIP: a secret at the 2048 character output boundary is still 
 })
 
 test('a home directory path is reduced before it can name the user', () => {
-  assert.equal(shortenPath('/home/karim/.aws/credentials', CWD), '.aws/credentials')
-  assert.equal(shortenPath('/Users/kc/Documents/taxes.pdf', CWD), 'Documents/taxes.pdf')
-  const args = summarizeToolArgs('Read', { file_path: '/home/karim/.ssh/id_rsa' }, CWD)
+  assert.equal(shortenPath('/home/person/.aws/credentials', CWD), '.aws/credentials')
+  assert.equal(shortenPath('/Users/user/Documents/taxes.pdf', CWD), 'Documents/taxes.pdf')
+  const args = summarizeToolArgs('Read', { file_path: '/home/person/.ssh/id_rsa' }, CWD)
   assert.equal(args, '.ssh/id_rsa')
-  assert.ok(!args.includes('karim'))
+  assert.ok(!args.includes('person'))
 })
 
 test('a secret in a file path is masked too', () => {
@@ -299,14 +299,14 @@ test('a line full of secrets is redacted to the last one, not to the first few',
 
 test('a Bash row shortens the paths inside the command, not only the path slot', () => {
   // The path SLOT was shortened from the start; the command itself shipped raw,
-  // so the row read `cat /home/karim/.bgos-agent/credentials-901.json` and put
+  // so the row read `cat /home/person/.bgos-agent/credentials-901.json` and put
   // the machine layout and the account name on the wire.
   const args = summarizeToolArgs(
     'Bash',
-    { command: 'cat /home/karim/.bgos-agent/credentials-901.json && ls /home/karim/work/bgos/backend/src' },
+    { command: 'cat /home/person/.bgos-agent/credentials-901.json && ls /home/person/work/bgos/backend/src' },
     CWD,
   )
-  assert.ok(!args.includes('/home/karim'), `a home directory reached the wire: ${args}`)
+  assert.ok(!args.includes('/home/person'), `a home directory reached the wire: ${args}`)
   assert.ok(args.includes('~/.bgos-agent/credentials-901.json'), args)
   assert.ok(args.includes('backend/src'), 'the workspace prefix became a relative path')
   assert.ok(!args.includes(CWD), args)
@@ -327,10 +327,10 @@ test('the shortening happens BEFORE the 120 character clip', () => {
 test('shortenPathsInText leaves everything that is not a path alone', () => {
   assert.equal(shortenPathsInText('', CWD), '')
   assert.equal(shortenPathsInText('echo hello', CWD), 'echo hello')
-  assert.equal(shortenPathsInText('cd /home/karim', CWD), 'cd ~')
-  assert.equal(shortenPathsInText('cd /Users/kc/notes', CWD), 'cd ~/notes')
+  assert.equal(shortenPathsInText('cd /home/person', CWD), 'cd ~')
+  assert.equal(shortenPathsInText('cd /Users/user/notes', CWD), 'cd ~/notes')
   assert.equal(
-    shortenPathsInText('type C:\\Users\\kc\\agent\\log.txt', CWD),
+    shortenPathsInText('type C:\\Users\\user\\agent\\log.txt', CWD),
     'type ~\\agent\\log.txt',
     'a Windows home is a home too',
   )

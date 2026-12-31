@@ -11,7 +11,7 @@
  *   - a daemon pinned to this agent (a folder pin or an env pin) takes the
  *     lock from a live holder that came by ELIMINATION;
  *   - it never takes it from a holder that is pinned to this same agent, so
- *     two pinned sessions never take it from each other (Data's guard);
+ *     two pinned sessions never take it from each other (the reviewer's guard);
  *   - a daemon that came by elimination never takes it from a pinned holder,
  *     not even through the channel rule, so the two cannot flap;
  *   - a record with no route (written by 0.64.x) is unknown: never taken over,

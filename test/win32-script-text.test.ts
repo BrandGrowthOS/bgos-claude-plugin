@@ -17,7 +17,7 @@ import { psString, vbsString } from '../lib/win32-script-text.mjs'
 import * as agentTask from '../lib/agent-task-win32.mjs'
 
 test('vbsString: an ASCII path is the plain literal it always was (a quote doubled); other units are ChrW(n), joined by &', () => {
-  assert.equal(vbsString('C:\\Users\\kc'), '"C:\\Users\\kc"')
+  assert.equal(vbsString('C:\\Users\\user'), '"C:\\Users\\user"')
   assert.equal(vbsString('a"b'), '"a""b"')
   assert.equal(vbsString(''), '""')
   assert.equal(vbsString('Jos\u00e9\\x'), '"Jos" & ChrW(233) & "\\x"')
@@ -26,7 +26,7 @@ test('vbsString: an ASCII path is the plain literal it always was (a quote doubl
 })
 
 test('psString: an ASCII path is the plain literal; a [char] is never FIRST, because PowerShell adds a leading [char] to the next part as a number', () => {
-  assert.equal(psString('C:\\Users\\kc'), "'C:\\Users\\kc'")
+  assert.equal(psString('C:\\Users\\user'), "'C:\\Users\\user'")
   assert.equal(psString("a'b"), "'a''b'")
   assert.equal(psString(''), "''")
   assert.equal(psString('Jos\u00e9\\x'), "('Jos' + [char]0x00E9 + '\\x')")

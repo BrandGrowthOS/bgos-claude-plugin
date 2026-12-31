@@ -151,10 +151,10 @@ test('lastError order: refused BGOS credential, then Claude account, then deafne
 })
 
 test('the account key is stable, 12 hex, and differs per credential store', () => {
-  const a = claudeAccountKey('/Users/kc/.claude')
+  const a = claudeAccountKey('/Users/user/.claude')
   assert.match(a, /^[a-f0-9]{12}$/)
-  assert.equal(claudeAccountKey('/Users/kc/.claude'), a)
-  assert.notEqual(claudeAccountKey('/Users/kc/.claude-workhorse'), a)
+  assert.equal(claudeAccountKey('/Users/user/.claude'), a)
+  assert.notEqual(claudeAccountKey('/Users/user/.claude-workhorse'), a)
 })
 
 test('the account file is ~/.claude.json by default and inside CLAUDE_CONFIG_DIR when set', () => {
@@ -168,7 +168,7 @@ test('the account file is ~/.claude.json by default and inside CLAUDE_CONFIG_DIR
 
 test('the account label is the email, bounded, and never a throw', () => {
   const read = (body: string) => () => body
-  assert.equal(readClaudeAccountLabel('x', read(JSON.stringify({ oauthAccount: { emailAddress: 'kc@example.com' } }))), 'kc@example.com')
+  assert.equal(readClaudeAccountLabel('x', read(JSON.stringify({ oauthAccount: { emailAddress: 'owner@example.com' } }))), 'owner@example.com')
   assert.equal(readClaudeAccountLabel('x', read(JSON.stringify({ oauthAccount: {} }))), null)
   assert.equal(readClaudeAccountLabel('x', read('not json')), null)
   assert.equal(readClaudeAccountLabel('x', () => { throw new Error('ENOENT') }), null)
@@ -177,10 +177,10 @@ test('the account label is the email, bounded, and never a throw', () => {
 
 test('heartbeatEnv carries the account only in the shapes the backend accepts', () => {
   const proc = { cwd: () => '/a', platform: 'darwin' }
-  const env = heartbeatEnv(proc, { claudeAccount: () => ({ key: 'abcdef012345', label: 'kc@example.com' }) })
+  const env = heartbeatEnv(proc, { claudeAccount: () => ({ key: 'abcdef012345', label: 'owner@example.com' }) })
   assert.equal(env.claudeAccountKey, 'abcdef012345')
-  assert.equal(env.claudeAccountLabel, 'kc@example.com')
-  const bad = heartbeatEnv(proc, { claudeAccount: () => ({ key: '/Users/kc', label: 'kc@example.com' }) })
+  assert.equal(env.claudeAccountLabel, 'owner@example.com')
+  const bad = heartbeatEnv(proc, { claudeAccount: () => ({ key: '/Users/user', label: 'owner@example.com' }) })
   assert.equal(bad.claudeAccountKey, undefined)
   assert.equal(bad.claudeAccountLabel, undefined, 'no label without a key to group it under')
   const throws = heartbeatEnv(proc, { claudeAccount: () => { throw new Error('x') } })
@@ -190,7 +190,7 @@ test('heartbeatEnv carries the account only in the shapes the backend accepts', 
 
 test('ClaudeLoginWatcher reads only appended bytes, from a fresh startup tail', () => {
   const home = scratchDir('claude-login-')
-  const cwd = '/Users/kc/agents/athena'
+  const cwd = '/Users/user/agents/agent-k'
   const dir = join(home, 'projects', mungeCwd(cwd))
   mkdirSync(dir, { recursive: true })
   const file = join(dir, 's1.jsonl')

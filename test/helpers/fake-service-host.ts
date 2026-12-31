@@ -151,7 +151,7 @@ function unitAssignments(content: string): string[] {
 export function fakeServiceHost(options: FakeHostOptions) {
   const { platform, fs } = options
   const uid = options.uid ?? 501
-  const managerHome = options.managerHome ?? '/home/kc'
+  const managerHome = options.managerHome ?? '/home/user'
   const failures = (options.fail ?? []).map((f) => ({ ...f, left: f.times ?? Infinity }))
   /** darwin: booted out jobs still unloading, with the launchctl calls they have left. */
   const lingering = new Map<string, { job: LaunchdJob; left: number }>()

@@ -1,10 +1,10 @@
 /**
  * The private turn hook writes its marker only under a key whose live daemon serves its session (plugin 0.68.4).
  *
- * THE REPORT (Mark, 2026-10-13 01:50Z, Vera's Windows PC). floor\attached\354c5ab3...json names pid 31068, Mark's
- * daemon (agent 888); 9eab32b6...json names Vera's (909). private-turn\354c5ab3...json, written 06:24:56Z and still
- * live, carries VERA's session 4d6691bc: Vera's private turn hook wrote her turn under Mark's key. Mark's daemon never
- * adopts it (another session) and Vera's never reads it (another key), so her turn was lost, and the file Mark's own
+ * THE REPORT (AgentC, 2026-10-13 01:50Z, AgentD's Windows PC). floor\attached\354c5ab3...json names pid 31068, AgentC's
+ * daemon (agent 888); 9eab32b6...json names AgentD's (909). private-turn\354c5ab3...json, written 06:24:56Z and still
+ * live, carries AgentD's session 4d6691bc: AgentD's private turn hook wrote her turn under AgentC's key. AgentC's daemon never
+ * adopts it (another session) and AgentD's never reads it (another key), so her turn was lost, and the file AgentC's own
  * turns live in was overwritten.
  *
  * HOW. The hook took the first of its session's folders (CLAUDE_PROJECT_DIR, BGOS_LAUNCH_CWD, the payload's cwd and
@@ -39,7 +39,7 @@ const HOOK = fileURLToPath(new URL('../bin/hoai-private-turn-hook.mjs', import.m
 const DEAD_PID = 2_147_483_646
 
 /** One computer's home shared by two agents, each with its own folder, transcripts and floor key. */
-function twoAgents(t: any, layout: { markFolder?: (base: string) => string, veraFolder?: (base: string) => string } = {}) {
+function twoAgents(t: any, layout: { agentCFolder?: (base: string) => string, agentDFolder?: (base: string) => string } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-cross-agent-')))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'home', '.bgos-plugin-state')
@@ -81,20 +81,20 @@ function twoAgents(t: any, layout: { markFolder?: (base: string) => string, vera
       },
     }
   }
-  const mark = agent('mark', (layout.markFolder ?? ((b) => join(b, 'agents', 'mark')))(base))
-  const vera = agent('vera', (layout.veraFolder ?? ((b) => join(b, 'agents', 'vera')))(base))
-  // Mark is mid turn: his daemon attached, his live marker under his key.
-  mark.attach()
-  writePrivateJson(mark.markerPath, { schemaVersion: 1, turnId: 'mark-turn-0001', sessionId: mark.session, promptHash: 'a'.repeat(64), live: true })
-  const markBytes = readFileSync(mark.markerPath, 'utf8')
+  const agentC = agent('agentC', (layout.agentCFolder ?? ((b) => join(b, 'agents', 'agentC')))(base))
+  const agentD = agent('agentD', (layout.agentDFolder ?? ((b) => join(b, 'agents', 'agentD')))(base))
+  // AgentC is mid turn: its daemon attached, its live marker under its key.
+  agentC.attach()
+  writePrivateJson(agentC.markerPath, { schemaVersion: 1, turnId: 'agentC-turn-0001', sessionId: agentC.session, promptHash: 'a'.repeat(64), live: true })
+  const markBytes = readFileSync(agentC.markerPath, 'utf8')
 
-  /** Mark's marker is untouched and no file anywhere carries Vera's session except under her own key. */
-  function assertNothingOfMarksTouched(label: string) {
-    assert.equal(readFileSync(mark.markerPath, 'utf8'), markBytes, `${label}: Mark's marker is byte for byte his own`)
+  /** AgentC's marker is untouched and no file anywhere carries AgentD's session except under her own key. */
+  function assertNothingOfAgentCTouched(label: string) {
+    assert.equal(readFileSync(agentC.markerPath, 'utf8'), markBytes, `${label}: AgentC's marker is byte for byte his own`)
     for (const name of readdirSync(join(root, 'private-turn'))) {
-      if (!name.endsWith('.json') || name === `${vera.key}.json`) continue
+      if (!name.endsWith('.json') || name === `${agentD.key}.json`) continue
       const marker = readPrivateJson(join(root, 'private-turn', name), 2048)
-      assert.notEqual(marker?.sessionId, vera.session, `${label}: ${name} does not carry Vera's session`)
+      assert.notEqual(marker?.sessionId, agentD.session, `${label}: ${name} does not carry AgentD's session`)
     }
   }
   /** The real hook, as the CLI runs it: stdin payload, its own environment. */
@@ -102,206 +102,206 @@ function twoAgents(t: any, layout: { markFolder?: (base: string) => string, vera
     const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(BGOS_|CLAUDE_PROJECT_DIR$)/.test(k)))
     return spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), env: { ...clean, ...env }, encoding: 'utf8', timeout: 20_000 })
   }
-  return { base, root, mark, vera, assertNothingOfMarksTouched, runHook }
+  return { base, root, agentC, agentD, assertNothingOfAgentCTouched, runHook }
 }
 
-// ── Red: every way the old hook reached Mark's key ──────────────────────────
+// ── Red: every way the old hook reached AgentC's key ──────────────────────────
 
-test('Vera\'s cwd moved into Mark\'s folder before her daemon attached: no marker under Mark\'s key', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { cwd: mark.folder }), vera.env())
-  assert.equal(wrote, false, 'nothing is written: no attached daemon serves Vera\'s session')
-  assertNothingOfMarksTouched('cwd in Mark\'s folder')
+test('AgentD\'s cwd moved into AgentC\'s folder before her daemon attached: no marker under AgentC\'s key', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), agentD.env())
+  assert.equal(wrote, false, 'nothing is written: no attached daemon serves AgentD\'s session')
+  assertNothingOfAgentCTouched('cwd in AgentC\'s folder')
 })
 
-test('a launch folder inherited from Mark\'s process, Vera\'s daemon gone: no marker under Mark\'s key', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  vera.attach({ pid: DEAD_PID })
-  const wrote = recordPrivateBoundary(vera.payload(), vera.env({ BGOS_LAUNCH_CWD: mark.folder }))
+test('a launch folder inherited from AgentC\'s process, AgentD\'s daemon gone: no marker under AgentC\'s key', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  agentD.attach({ pid: DEAD_PID })
+  const wrote = recordPrivateBoundary(agentD.payload(), agentD.env({ BGOS_LAUNCH_CWD: agentC.folder }))
   assert.equal(wrote, false)
-  assertNothingOfMarksTouched('inherited BGOS_LAUNCH_CWD')
+  assertNothingOfAgentCTouched('inherited BGOS_LAUNCH_CWD')
 })
 
-test('Mark\'s folder above Vera\'s, Vera\'s daemon not attached yet: no marker under Mark\'s key', (t) => {
-  const { vera, assertNothingOfMarksTouched } = twoAgents(t, {
-    markFolder: (b) => join(b, 'agents'),
-    veraFolder: (b) => join(b, 'agents', 'vera'),
+test('AgentC\'s folder above AgentD\'s, AgentD\'s daemon not attached yet: no marker under AgentC\'s key', (t) => {
+  const { agentD, assertNothingOfAgentCTouched } = twoAgents(t, {
+    agentCFolder: (b) => join(b, 'agents'),
+    agentDFolder: (b) => join(b, 'agents', 'agentD'),
   })
-  const wrote = recordPrivateBoundary(vera.payload(), vera.env())
+  const wrote = recordPrivateBoundary(agentD.payload(), agentD.env())
   assert.equal(wrote, false)
-  assertNothingOfMarksTouched('Mark\'s folder is an ancestor')
+  assertNothingOfAgentCTouched('AgentC\'s folder is an ancestor')
 })
 
-test('the old fallback: no live entry anywhere and Mark\'s marker in Vera\'s folder list: no marker under Mark\'s key', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  mark.attach({ pid: DEAD_PID }) // Mark's daemon is restarting: his entry names a pid that is gone
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { cwd: mark.folder }), vera.env())
+test('the old fallback: no live entry anywhere and AgentC\'s marker in AgentD\'s folder list: no marker under AgentC\'s key', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  agentC.attach({ pid: DEAD_PID }) // AgentC's daemon is restarting: his entry names a pid that is gone
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), agentD.env())
   assert.equal(wrote, false)
-  assertNothingOfMarksTouched('fallback to an existing marker')
+  assertNothingOfAgentCTouched('fallback to an existing marker')
 })
 
-test('Vera\'s own daemon attached but CLAUDE_PROJECT_DIR lost and her cwd in Mark\'s folder: no marker under Mark\'s key', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  vera.attach()
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { cwd: mark.folder }), vera.env({ CLAUDE_PROJECT_DIR: undefined }))
+test('AgentD\'s own daemon attached but CLAUDE_PROJECT_DIR lost and her cwd in AgentC\'s folder: no marker under AgentC\'s key', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  agentD.attach()
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), agentD.env({ CLAUDE_PROJECT_DIR: undefined }))
   assert.equal(wrote, false)
-  assertNothingOfMarksTouched('only Mark\'s folder in the list')
+  assertNothingOfAgentCTouched('only AgentC\'s folder in the list')
 })
 
-test('an older Mark daemon (no projectDir) is trusted only at Vera\'s own project folder: no marker under Mark\'s key', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  mark.attach({ legacy: true })
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { cwd: mark.folder }), vera.env())
+test('an older AgentC daemon (no projectDir) is trusted only at AgentD\'s own project folder: no marker under AgentC\'s key', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  agentC.attach({ legacy: true })
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), agentD.env())
   assert.equal(wrote, false)
-  assertNothingOfMarksTouched('legacy entry at the cwd')
+  assertNothingOfAgentCTouched('legacy entry at the cwd')
 })
 
-test('Mark\'s live entry first in the folder order, Vera\'s after it: Vera\'s marker lands under her own key', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  vera.attach()
-  const wrote = recordPrivateBoundary(vera.payload(), vera.env({ CLAUDE_PROJECT_DIR: undefined, BGOS_LAUNCH_CWD: mark.folder }))
-  assert.ok(wrote, 'Vera\'s own daemon serves her session')
-  assert.equal(wrote.path, vera.markerPath)
-  assertNothingOfMarksTouched('Mark listed first')
+test('AgentC\'s live entry first in the folder order, AgentD\'s after it: AgentD\'s marker lands under her own key', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  agentD.attach()
+  const wrote = recordPrivateBoundary(agentD.payload(), agentD.env({ CLAUDE_PROJECT_DIR: undefined, BGOS_LAUNCH_CWD: agentC.folder }))
+  assert.ok(wrote, 'AgentD\'s own daemon serves her session')
+  assert.equal(wrote.path, agentD.markerPath)
+  assertNothingOfAgentCTouched('AgentClisted first')
 })
 
-test('a Stop and a failed Stop with no daemon of Vera\'s close nothing of Mark\'s', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  // Mark's folder is in Vera's list (her cwd) and her daemon has not attached.
-  assert.equal(recordPrivateBoundary(vera.payload('Stop', { cwd: mark.folder }), vera.env()), false)
-  invalidatePrivateBoundary(vera.payload('Stop', { cwd: mark.folder }), vera.env())
-  assertNothingOfMarksTouched('Stop')
+test('a Stop and a failed Stop with no daemon of AgentD\'s close nothing of AgentC\'s', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  // AgentC's folder is in AgentD's list (her cwd) and her daemon has not attached.
+  assert.equal(recordPrivateBoundary(agentD.payload('Stop', { cwd: agentC.folder }), agentD.env()), false)
+  invalidatePrivateBoundary(agentD.payload('Stop', { cwd: agentC.folder }), agentD.env())
+  assertNothingOfAgentCTouched('Stop')
 })
 
-test('a helper started in Vera\'s session records nothing beside Mark\'s marker', (t) => {
-  const { mark, vera } = twoAgents(t)
-  assert.equal(recordSubagentTurn(vera.payload('SubagentStart', { cwd: mark.folder, agent_id: 'helper-1' }), vera.env()), false)
-  assert.equal(existsSync(privateAgentsPath(mark.markerPath)), false)
+test('a helper started in AgentD\'s session records nothing beside AgentC\'s marker', (t) => {
+  const { agentC, agentD } = twoAgents(t)
+  assert.equal(recordSubagentTurn(agentD.payload('SubagentStart', { cwd: agentC.folder, agent_id: 'helper-1' }), agentD.env()), false)
+  assert.equal(existsSync(privateAgentsPath(agentC.markerPath)), false)
 })
 
 test('the hook says why it wrote nothing, on stderr, without blocking the prompt', (t) => {
-  const { mark, vera, runHook, assertNothingOfMarksTouched } = twoAgents(t)
-  const run = runHook(vera.payload('UserPromptSubmit', { cwd: mark.folder }), vera.env())
+  const { agentC, agentD, runHook, assertNothingOfAgentCTouched } = twoAgents(t)
+  const run = runHook(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), agentD.env())
   assert.equal(run.status, 1, `exit 1: a non blocking error the CLI records (stderr: ${run.stderr})`)
   assert.equal(run.stdout, '', 'nothing on stdout: a UserPromptSubmit hook\'s stdout would reach the model')
   const lines = run.stderr.trim().split('\n')
   assert.equal(lines.length, 1, run.stderr)
-  assert.ok(lines[0]!.startsWith(`HOAI wrote no private turn marker: no live daemon attached to this session's folders serves its transcript ${vera.transcript} (`), lines[0])
-  assert.ok(lines[0]!.includes(`${mark.key}: pid ${process.pid} serves the transcripts in ${mark.projectDir}`), lines[0])
+  assert.ok(lines[0]!.startsWith(`HOAI wrote no private turn marker: no live daemon attached to this session's folders serves its transcript ${agentD.transcript} (`), lines[0])
+  assert.ok(lines[0]!.includes(`${agentC.key}: pid ${process.pid} serves the transcripts in ${agentC.projectDir}`), lines[0])
   assert.match(lines[0]!, /Private tools refuse this turn\.$/)
-  assertNothingOfMarksTouched('the real hook')
+  assertNothingOfAgentCTouched('the real hook')
 })
 
 test('the daemon\'s refusal line quotes why the hook wrote no marker, and a later marker clears it', (t) => {
-  const { root, mark, vera, runHook } = twoAgents(t)
+  const { root, agentC, agentD, runHook } = twoAgents(t)
   const tracker = createPrivateTurnTracker()
   const prompt = tracker.deliver({ content: 'Owner: list the boards', actingUserId: 'user_owner909', chatId: '1132' })
-  const payload = vera.payload('UserPromptSubmit', { cwd: mark.folder, prompt })
-  assert.equal(runHook(payload, vera.env()).status, 1)
-  assert.equal(tracker.begin({ prompt, sessionId: vera.session, promptId: payload.prompt_id }), 'opened')
-  const why = tracker.explain({ markerPaths: [vera.markerPath] })
+  const payload = agentD.payload('UserPromptSubmit', { cwd: agentC.folder, prompt })
+  assert.equal(runHook(payload, agentD.env()).status, 1)
+  assert.equal(tracker.begin({ prompt, sessionId: agentD.session, promptId: payload.prompt_id }), 'opened')
+  const why = tracker.explain({ markerPaths: [agentD.markerPath] })
   assert.match(why, /waiting for its marker/)
-  assert.match(why, new RegExp(`; the private turn hook of session ${vera.session} wrote no marker at \\d\\d:\\d\\d:\\d\\dZ: no live daemon attached`))
+  assert.match(why, new RegExp(`; the private turn hook of session ${agentD.session} wrote no marker at \\d\\d:\\d\\d:\\d\\dZ: no live daemon attached`))
   assert.ok(!why.includes('\n'))
-  assert.equal(readPrivateJson(privateUnservedPath(root, vera.session), 2048)?.promptId, payload.prompt_id, 'the note names its own submission')
+  assert.equal(readPrivateJson(privateUnservedPath(root, agentD.session), 2048)?.promptId, payload.prompt_id, 'the note names its own submission')
   // A note of another submission of the session is not this prompt's.
   const other = tracker.deliver({ content: 'Owner: once more', actingUserId: 'user_owner909', chatId: '1132' })
-  assert.equal(tracker.begin({ prompt: other, sessionId: vera.session, promptId: randomUUID() }), 'opened')
-  assert.doesNotMatch(tracker.explain({ markerPaths: [vera.markerPath] }), /wrote no marker/)
-  // Vera's daemon attaches; the next prompt's marker lands under her key and the note goes.
-  vera.attach()
+  assert.equal(tracker.begin({ prompt: other, sessionId: agentD.session, promptId: randomUUID() }), 'opened')
+  assert.doesNotMatch(tracker.explain({ markerPaths: [agentD.markerPath] }), /wrote no marker/)
+  // AgentD's daemon attaches; the next prompt's marker lands under her key and the note goes.
+  agentD.attach()
   const next = tracker.deliver({ content: 'Owner: again', actingUserId: 'user_owner909', chatId: '1132' })
-  const second = vera.payload('UserPromptSubmit', { prompt: next })
-  assert.equal(runHook(second, vera.env()).status, 0)
-  assert.equal(tracker.begin({ prompt: next, sessionId: vera.session, promptId: second.prompt_id }), 'opened')
-  assert.equal(tracker.current({ markerPaths: [vera.markerPath] })?.actingUserId, 'user_owner909')
-  assert.equal(existsSync(privateUnservedPath(root, vera.session)), false, 'a marker written removes the note')
+  const second = agentD.payload('UserPromptSubmit', { prompt: next })
+  assert.equal(runHook(second, agentD.env()).status, 0)
+  assert.equal(tracker.begin({ prompt: next, sessionId: agentD.session, promptId: second.prompt_id }), 'opened')
+  assert.equal(tracker.current({ markerPaths: [agentD.markerPath] })?.actingUserId, 'user_owner909')
+  assert.equal(existsSync(privateUnservedPath(root, agentD.session)), false, 'a marker written removes the note')
 })
 
-test('Vera\'s daemon stands down mid turn: the next prompt and Stop close her own live marker, and nothing of Mark\'s', (t) => {
-  const { mark, vera } = twoAgents(t)
-  vera.attach()
-  const first = recordPrivateBoundary(vera.payload(), vera.env())
+test('AgentD\'s daemon stands down mid turn: the next prompt and Stop close her own live marker, and nothing of AgentC\'s', (t) => {
+  const { agentC, agentD } = twoAgents(t)
+  agentD.attach()
+  const first = recordPrivateBoundary(agentD.payload(), agentD.env())
   assert.ok(first)
-  assert.equal(readPrivateJson(vera.markerPath, 2048)?.live, true)
-  // A live marker of Vera's session sits under Mark's live key (the 06:24 file): his key, so it is never written.
-  writePrivateJson(mark.markerPath, { schemaVersion: 1, turnId: 't', sessionId: vera.session, promptHash: 'b'.repeat(64), live: true })
-  const marksFile = readFileSync(mark.markerPath, 'utf8')
-  vera.detach()
+  assert.equal(readPrivateJson(agentD.markerPath, 2048)?.live, true)
+  // A live marker of AgentD's session sits under AgentC's live key (the 06:24 file): his key, so it is never written.
+  writePrivateJson(agentC.markerPath, { schemaVersion: 1, turnId: 't', sessionId: agentD.session, promptHash: 'b'.repeat(64), live: true })
+  const marksFile = readFileSync(agentC.markerPath, 'utf8')
+  agentD.detach()
   // Her signed browser context lives up to 60 s: the next boundary must close the marker it names.
-  const inMarks = { cwd: join(mark.folder, 'x') }
-  assert.equal(recordPrivateBoundary(vera.payload('UserPromptSubmit', inMarks), vera.env()), false)
-  assert.equal(readPrivateJson(vera.markerPath, 2048)?.live, false, 'her own marker is closed')
+  const inAgentC = { cwd: join(agentC.folder, 'x') }
+  assert.equal(recordPrivateBoundary(agentD.payload('UserPromptSubmit', inAgentC), agentD.env()), false)
+  assert.equal(readPrivateJson(agentD.markerPath, 2048)?.live, false, 'her own marker is closed')
   // The same through a Stop, and through the failure path.
-  writePrivateJson(vera.markerPath, { ...first.marker, live: true })
-  assert.equal(recordPrivateBoundary(vera.payload('Stop', inMarks), vera.env()), false)
-  assert.equal(readPrivateJson(vera.markerPath, 2048)?.live, false)
-  writePrivateJson(vera.markerPath, { ...first.marker, live: true })
-  invalidatePrivateBoundary(vera.payload('Stop', inMarks), vera.env())
-  assert.equal(readPrivateJson(vera.markerPath, 2048)?.live, false)
-  assert.equal(readFileSync(mark.markerPath, 'utf8'), marksFile, 'the file under Mark\'s key is never written')
+  writePrivateJson(agentD.markerPath, { ...first.marker, live: true })
+  assert.equal(recordPrivateBoundary(agentD.payload('Stop', inAgentC), agentD.env()), false)
+  assert.equal(readPrivateJson(agentD.markerPath, 2048)?.live, false)
+  writePrivateJson(agentD.markerPath, { ...first.marker, live: true })
+  invalidatePrivateBoundary(agentD.payload('Stop', inAgentC), agentD.env())
+  assert.equal(readPrivateJson(agentD.markerPath, 2048)?.live, false)
+  assert.equal(readFileSync(agentC.markerPath, 'utf8'), marksFile, 'the file under AgentC\'s key is never written')
 })
 
 test('a helper\'s private call in a session whose own daemon is not attached is refused; a standalone session\'s is not', (t) => {
-  const { base, root, mark, vera } = twoAgents(t)
+  const { base, root, agentC, agentD } = twoAgents(t)
   const call = (payload: Record<string, unknown>, env: Record<string, string>) =>
     privateToolRefusal({ ...payload, hook_event_name: 'PreToolUse', tool_name: 'mcp__bgos__boards_query', agent_id: 'helper-1' }, env)
-  assert.match(String(call(vera.payload('PreToolUse', { cwd: mark.folder }), vera.env())), /no HOAI daemon of this agent is attached/)
+  assert.match(String(call(agentD.payload('PreToolUse', { cwd: agentC.folder }), agentD.env())), /no HOAI daemon of this agent is attached/)
   const own = join(base, 'elsewhere')
   mkdirSync(own, { recursive: true })
   assert.equal(call({ session_id: randomUUID(), transcript_path: join(base, 'x.jsonl'), cwd: own }, { BGOS_PLUGIN_STATE_DIR: root, CLAUDE_PROJECT_DIR: own }), null)
 })
 
 test('a relative transcript path is read against the daemon\'s launch folder, as its intake reads it', (t) => {
-  const { vera } = twoAgents(t)
-  vera.attach()
-  const relative = relativePath(vera.folder, vera.transcript)
+  const { agentD } = twoAgents(t)
+  agentD.attach()
+  const relative = relativePath(agentD.folder, agentD.transcript)
   assert.ok(!isAbsolute(relative), relative)
   // No CLAUDE_PROJECT_DIR and the cwd one folder down: read against the cwd it misses; the entry's baseDir finds it.
-  const sub = join(vera.folder, 'sub')
+  const sub = join(agentD.folder, 'sub')
   mkdirSync(sub, { recursive: true })
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { transcript_path: relative, cwd: sub }), vera.env({ CLAUDE_PROJECT_DIR: undefined }))
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { transcript_path: relative, cwd: sub }), agentD.env({ CLAUDE_PROJECT_DIR: undefined }))
   assert.ok(wrote)
-  assert.equal(wrote.path, vera.markerPath)
+  assert.equal(wrote.path, agentD.markerPath)
 })
 
 // ── Controls: what kept working keeps working ───────────────────────────────
 
-test('control: Vera\'s own daemon attached, Mark\'s folder also in her list: her marker lands under her key', (t) => {
-  const { mark, vera, assertNothingOfMarksTouched } = twoAgents(t)
-  vera.attach()
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { cwd: mark.folder }), vera.env())
+test('control: AgentD\'s own daemon attached, AgentC\'s folder also in her list: her marker lands under her key', (t) => {
+  const { agentC, agentD, assertNothingOfAgentCTouched } = twoAgents(t)
+  agentD.attach()
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), agentD.env())
   assert.ok(wrote)
-  assert.equal(wrote.path, vera.markerPath)
-  assert.equal(readPrivateJson(vera.markerPath, 2048)?.sessionId, vera.session)
-  assertNothingOfMarksTouched('own daemon')
+  assert.equal(wrote.path, agentD.markerPath)
+  assert.equal(readPrivateJson(agentD.markerPath, 2048)?.sessionId, agentD.session)
+  assertNothingOfAgentCTouched('own daemon')
 })
 
-test('control: CLAUDE_PROJECT_DIR lost (the WSL hop) and the cwd below Vera\'s folder: her entry above the cwd is found', (t) => {
-  const { vera } = twoAgents(t)
-  vera.attach()
-  const below = join(vera.folder, 'work', 'notes')
+test('control: CLAUDE_PROJECT_DIR lost (the WSL hop) and the cwd below AgentD\'s folder: her entry above the cwd is found', (t) => {
+  const { agentD } = twoAgents(t)
+  agentD.attach()
+  const below = join(agentD.folder, 'work', 'notes')
   mkdirSync(below, { recursive: true })
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { cwd: below }), vera.env({ CLAUDE_PROJECT_DIR: undefined }))
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { cwd: below }), agentD.env({ CLAUDE_PROJECT_DIR: undefined }))
   assert.ok(wrote)
-  assert.equal(wrote.path, vera.markerPath)
+  assert.equal(wrote.path, agentD.markerPath)
 })
 
-test('control: an older Vera daemon (no projectDir) at her own project folder is still written to', (t) => {
-  const { vera } = twoAgents(t)
-  vera.attach({ legacy: true })
-  const wrote = recordPrivateBoundary(vera.payload(), vera.env())
+test('control: an older AgentD daemon (no projectDir) at her own project folder is still written to', (t) => {
+  const { agentD } = twoAgents(t)
+  agentD.attach({ legacy: true })
+  const wrote = recordPrivateBoundary(agentD.payload(), agentD.env())
   assert.ok(wrote)
-  assert.equal(wrote.path, vera.markerPath)
+  assert.equal(wrote.path, agentD.markerPath)
 })
 
 test('control: a transcript spelled with dot segments, doubled and other slashes still matches its daemon', (t) => {
-  const { vera } = twoAgents(t)
-  vera.attach()
-  const spelled = vera.transcript.replace(/[\\/]\.claude[\\/]/, '/./.claude//').replace(/\//g, process.platform === 'win32' ? '\\' : '/')
-  const wrote = recordPrivateBoundary(vera.payload('UserPromptSubmit', { transcript_path: spelled }), vera.env())
+  const { agentD } = twoAgents(t)
+  agentD.attach()
+  const spelled = agentD.transcript.replace(/[\\/]\.claude[\\/]/, '/./.claude//').replace(/\//g, process.platform === 'win32' ? '\\' : '/')
+  const wrote = recordPrivateBoundary(agentD.payload('UserPromptSubmit', { transcript_path: spelled }), agentD.env())
   assert.ok(wrote)
-  assert.equal(wrote.path, vera.markerPath)
+  assert.equal(wrote.path, agentD.markerPath)
 })
 
 test('control: a standalone session (nothing attached, no marker) writes nothing and says nothing', (t) => {
@@ -315,31 +315,31 @@ test('control: a standalone session (nothing attached, no marker) writes nothing
   assert.equal(existsSync(privateMarkerPath(root, floorKey(own))), false)
 })
 
-test('control: Mark\'s own hook still writes under his key', (t) => {
-  const { mark } = twoAgents(t)
-  const wrote = recordPrivateBoundary(mark.payload(), mark.env())
+test('control: AgentC\'s own hook still writes under his key', (t) => {
+  const { agentC } = twoAgents(t)
+  const wrote = recordPrivateBoundary(agentC.payload(), agentC.env())
   assert.ok(wrote)
-  assert.equal(wrote.path, mark.markerPath)
-  assert.equal(readPrivateJson(mark.markerPath, 2048)?.sessionId, mark.session)
+  assert.equal(wrote.path, agentC.markerPath)
+  assert.equal(readPrivateJson(agentC.markerPath, 2048)?.sessionId, agentC.session)
 })
 
 test('a group lane (HOAI_GROUP_LANE) writes no marker and reports nothing: no error line on a normal turn', (t) => {
   // A group lane is a headless session of the agent for one group, run by its daemon in the agent's folder with no
   // MCP server and so no private tool (lib/group-lanes.ts). No daemon is attached to its session, by design.
-  const { root, mark, vera, runHook, assertNothingOfMarksTouched } = twoAgents(t)
-  const lane = vera.env({ HOAI_GROUP_LANE: '123' })
-  const run = runHook(vera.payload('UserPromptSubmit', { cwd: mark.folder }), lane)
+  const { root, agentC, agentD, runHook, assertNothingOfAgentCTouched } = twoAgents(t)
+  const lane = agentD.env({ HOAI_GROUP_LANE: '123' })
+  const run = runHook(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), lane)
   assert.equal(run.status, 0, `no error (stderr: ${run.stderr})`)
   assert.equal(run.stderr, '')
   assert.equal(run.stdout, '')
-  assert.equal(existsSync(privateUnservedPath(root, vera.session)), false, 'no note for a refusal line either')
-  assertNothingOfMarksTouched('a group lane')
+  assert.equal(existsSync(privateUnservedPath(root, agentD.session)), false, 'no note for a refusal line either')
+  assertNothingOfAgentCTouched('a group lane')
   // Still fail closed: no marker anywhere, so a private tool would refuse.
   let reported = ''
-  assert.equal(recordPrivateBoundary(vera.payload('UserPromptSubmit', { cwd: mark.folder }), lane, (why) => { reported = why }), false)
+  assert.equal(recordPrivateBoundary(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), lane, (why) => { reported = why }), false)
   assert.equal(reported, '')
   // Only a chat id counts: any other value is an ordinary session, which still says why.
   for (const value of ['', 'yes', '0', '12a']) {
-    assert.equal(runHook(vera.payload('UserPromptSubmit', { cwd: mark.folder }), vera.env({ HOAI_GROUP_LANE: value })).status, 1, value)
+    assert.equal(runHook(agentD.payload('UserPromptSubmit', { cwd: agentC.folder }), agentD.env({ HOAI_GROUP_LANE: value })).status, 1, value)
   }
 })
