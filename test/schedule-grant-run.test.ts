@@ -319,7 +319,7 @@ test('server: the real channelNotify hands a granted wake\'s grant to the hold, 
   const fn = source.slice(source.indexOf('function channelNotify('), source.indexOf('\n}\n', source.indexOf('function channelNotify(')) + 3)
   const sent: string[] = []
   const mcp = { notification: holdChannelCardsDuringGrantedRun(runs, async (n: { params: { content: string } }) => { sent.push(n.params.content) }) }
-  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp, ...brain, process: { env: {} } })
+  const channelNotify = execute(fn + '\nreturn channelNotify;', { mcp, ...brain, process: { env: {} }, stillHoldsPairingLock: () => true })
   const grant = grantAt(FIRED + 60_000)
   await channelNotify(() => ({ content: `wake ${tag(TOKEN)}` }), { scheduleGrant: grant })
   assert.equal(runs.live()?.fireId, grant!.fireId, 'the wake opened its run')
@@ -348,7 +348,7 @@ function providerRig(bgosPeerGet = async (): Promise<unknown> => ({ peers: [{ as
       replies.push(`${chat} ${text}` + (replyToId ? ` (reply to ${replyToId})` : ''))
     },
     deliveryProof: { noteSettled: (id: number) => settled.push(id) },
-    pendingInbounds: new Map(), log: () => {},
+    pendingInbounds: new Map(), log: () => {}, stillHoldsPairingLock: () => true,
   })
   const switchToProvider = () => brain.applyBrainEnv(env, { source: 'provider', modelId: 'model' }, {
     local: { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' },
@@ -471,6 +471,9 @@ test('provider gate: every channel builder delivers its card or sends one refusa
   await discoverProviderPeers()
   const chatId = '900'
   const system = message(1, { senderType: 'system', eventMeta: wakeMeta(), userId: MEMBER }, false)
+  // The meeting broadcast names its message before the card, so build it from that real line.
+  const meetingLine = /const meetingMessage: ChannelMessage = (\{.*\})\n/.exec(source)![1]
+  const meetingMessage = (payload: unknown) => execute(`return (${meetingLine})`, { chatId, messageId: 1, senderId: null, payload })
   const bindings = {
     USER_ID: OWNER, chatId, messageId: 1, senderId: null, payload: {}, p: { ownerInbound: false },
     pollMessage: system, pollActor: null, pollGrant: null, pollSenderType: 'system',
@@ -481,7 +484,8 @@ test('provider gate: every channel builder delivers its card or sends one refusa
     ask: { chatId }, askTracker: { otherAnswerer: () => null }, ownerAnswered: false,
     card: { meta: { chat_id: chatId, user_id: OWNER, sender_relationship: 'owner' } },
     consult: { chatId, actor: null }, dispatch: null, dispatchActor: null, meta: {},
-    quietCardOf, voiceQuietCard, privateActor, privateSenderUserId,
+    quietCardOf, voiceQuietCard, privateActor, privateSenderUserId, opts: { toAsker: false },
+    meetingMessage: meetingMessage({}),
   }
   const failures: string[] = []
   async function check(name: string, options: unknown, refuse = false) {
@@ -499,6 +503,7 @@ test('provider gate: every channel builder delivers its card or sends one refusa
   const otherSender = {
     ...bindings,
     payload: { answeredByUserId: MEMBER, senderUserId: MEMBER },
+    meetingMessage: meetingMessage({ answeredByUserId: MEMBER, senderUserId: MEMBER }),
     answer: { tapperUserId: MEMBER }, askTracker: { otherAnswerer: () => MEMBER },
     pollMessage: guest, pollSenderType: 'user', streamMessage: peer(43), wsMessage: guest, editMessage: guest,
   }

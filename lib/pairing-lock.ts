@@ -595,9 +595,12 @@ export function acquirePairingLock(input: {
  *  carries an `ioError` when the heartbeat could not actually be written: we
  *  keep the channel (a hiccup is not proof of reclaim) but the caller must be
  *  able to SAY so, because a holder whose writes keep failing goes stale after
- *  three intervals and is reclaimed while still believing it is the holder. */
+ *  three intervals and is reclaimed while still believing it is the holder.
+ *  `recreated` says our record was not there and was written anew: a rival may
+ *  have taken the lock, delivered to the session and released it since our last
+ *  look, so the caller starts a new spell and does not go on with the old one. */
 export type RefreshOutcome =
-  | { held: true; ioError?: string }
+  | { held: true; ioError?: string; recreated?: true }
   | {
       held: false
       holderPid: number | undefined
@@ -653,7 +656,7 @@ export function refreshPairingLockDetailed(input: {
         ...(isLockRoute(input.route) ? { route: input.route } : {}),
       }),
     )
-    return { held: true }
+    return existing ? { held: true } : { held: true, recreated: true }
   } catch (err) {
     // A filesystem hiccup is not proof we were reclaimed. Claim we still hold
     // it: a false stand-down costs a live channel, a delayed stand-down costs

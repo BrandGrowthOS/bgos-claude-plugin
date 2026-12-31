@@ -213,6 +213,7 @@ function holder() {
       counts.armed++
     },
     emailDownloadHeartbeat: () => {},
+    refreshPairingLockNow: () => {},
     // The tick's world: a full cycle every tick on a healthy socket, no meeting,
     // no pending card, the home step already done. pollAllChats is the await
     // a test can hold.
@@ -492,6 +493,10 @@ test('shutdown stops the beat before it releases the lock, so no beat writes it 
     assert.equal(existsSync(h.lockPath), false, 'released')
     await h.timers.advance(30_000)
     assert.equal(existsSync(h.lockPath), false, 'and not written back while the process waits for its thread lanes')
+    // A late card, frame or tool call asks for the lock as it is now (stillHoldsPairingLock).
+    ;(h.scope.refreshPairingLockNow as () => void)()
+    assert.equal(existsSync(h.lockPath), false, 'nor by one that asks for the lock now')
+    assert.equal(h.scope.lockHeld, false, 'which is told that this daemon gave it up')
     assert.deepEqual(h.exits, [])
     threadsDown()
     await settle()

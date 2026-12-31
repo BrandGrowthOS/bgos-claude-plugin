@@ -1765,7 +1765,7 @@ function noteAuthOutcome(status: number): void {
   // module evaluation would hit the temporal dead zone. A diagnostic that can
   // fail a request is worse than no diagnostic.
   try {
-    void channelNotify(() => ({ content: notice.content, meta: notice.meta }))
+    void channelNotify(() => ({ content: notice.content, meta: notice.meta }), { toOwnSession: true })
       .catch((err) => log(`Failed to deliver auth-rejection notice: ${err}`))
   } catch (err) {
     log(`auth-rejection notice could not be dispatched (ignored): ${err}`)
@@ -3165,6 +3165,8 @@ type ChannelMessage = {
   fromHuman: boolean
   agentOrigin?: AgentOriginLike | null
   refused?: boolean
+  /** Refused because this daemon no longer holds the pairing lock: its lane leaves the message to the holder. */
+  unsent?: boolean
 }
 
 let providerPeerIds: ReadonlySet<string> | null = null
@@ -3177,6 +3179,10 @@ let providerPeerIds: ReadonlySet<string> | null = null
  * is spelled here and nowhere else (test/schedule-grant-run.test.ts fails a card sent any other way).
  * `quiet` names what the card is to the quiet turn hold (lib/quiet-turn.mjs, 2026-11-11): a card the server stamped for the
  * owner, one that holds nobody's words, or a Stop. A card that names nothing waits while the owner's trusted turn runs.
+ * A daemon that no longer holds the pairing lock sends nothing (stillHoldsPairingLock, asked after every hold): the
+ * holder may serve this same claude (the plugin registered twice), and it would answer the owner's next private call
+ * without knowing whose words arrived. The promise rejects, so the lane leaves the message to the holder.
+ * `toOwnSession` marks the few cards in the daemon's own words that any daemon may say to its own session.
  */
 function channelNotify(
   makeCard: () => ChannelCardParams | null,
@@ -3185,6 +3191,7 @@ function channelNotify(
     quiet?: ReturnType<typeof quietCardOf> | { carried: true } | { stop: true } | { within: number } | null
     message?: ChannelMessage
     action?: { chatId: string; userId: string | null }
+    toOwnSession?: boolean
   } = {},
 ): Promise<void> {
   // Capture attribution at intake. Quiet turn and private tool checks decide
@@ -3194,7 +3201,17 @@ function channelNotify(
   const sourceAssistantId = message?.agentOrigin?.sourceAssistantId
   const otherAction = action?.userId && action.userId !== USER_ID
   let refusal: Promise<void> | undefined
+  let unsent = false
   const build = () => {
+    // Before anything is recorded or taken for the card. From here to the session nothing waits.
+    if (!options.toOwnSession && !stillHoldsPairingLock()) {
+      unsent = true
+      if (message) {
+        message.refused = message.unsent = true
+        if (pendingInbounds.get(message.chatId)?.messageId === message.messageId) clearInbound(message.chatId)
+      }
+      return null
+    }
     // Check the running brain and the current peer list after every hold.
     if (!hasProviderBridge(process.env)) return makeCard()
     const otherSender = stampedSender ?? (isOtherProviderPeer(sourceAssistantId, providerPeerIds) ? 'peer' : null)
@@ -3218,7 +3235,10 @@ function channelNotify(
     params: build,
     ...(options.scheduleGrant ? { scheduleGrant: options.scheduleGrant } : {}),
     ...(options.quiet ? { quiet: options.quiet } : {}),
-  } as unknown as Parameters<typeof mcp.notification>[0]).then(() => refusal)
+  } as unknown as Parameters<typeof mcp.notification>[0]).then(() => {
+    if (unsent) throw new Error("not sent: another daemon now holds this agent's connection")
+    return refusal
+  })
 }
 
 // ── Owner model and effort control (2026-10-23) ──────────────────
@@ -7461,6 +7481,9 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       isError: true,
     })
   }
+  // Every check of lockHeld below reads it as it is now: the private tools answer from this daemon's own account of the
+  // turn, which is out of date from the moment another daemon takes the lock.
+  stillHoldsPairingLock()
   // make_assigned_image follows its assignment in both modes: no card or tap per use. Who it acts for is frozen here,
   // before any awaited work: the owner only for a verified owner turn nobody else reached, or between turns while a goal
   // set in such a turn goes on (ownerOnlyTurn); nobody for anything else, which the tool refuses before anything is
@@ -10474,6 +10497,19 @@ function reportStandDownBeforeExit(reason: StandDownReason): void {
 // until the next tick's refresh noticed. Heartbeat on lockHeld, delivery on
 // channelArmed: the lock stays fresh from the moment it is ours.
 let lockHeld = false
+/** The heartbeat's own refresh, made now and not at its next beat. main() sets it once that refresh exists. */
+let refreshPairingLockNow = (): void => {}
+/**
+ * Whether this daemon holds the pairing lock, asked at the moment it is about to act for somebody. lockHeld alone is as
+ * old as the last refresh, and a daemon whose refresh stopped (a sleeping computer, a frozen process) went on as the
+ * holder after another one had taken the lock. When the file does not name this process the refresh runs at once: a
+ * rival's name stands this daemon down, a missing file is taken as a new spell (privateLockGained). A file that cannot
+ * be read keeps lockHeld, as every refresh does: a rival cannot take a lock it cannot read either.
+ */
+function stillHoldsPairingLock(): boolean {
+  if (lockHeld && !pairingLockNamesThisDaemon()) refreshPairingLockNow()
+  return lockHeld
+}
 /**
  * When this daemon last took the connection (lockHeld or channelArmed turned
  * on): a retire counts how long a card has been seen aside from no earlier
@@ -10499,7 +10535,9 @@ const standDownIgnoredFrames = new Set<string>()
 const whenArmed =
   <T>(frame: string, handle: (payload: T) => void) =>
   (payload: T): void => {
-    if (!channelArmed) {
+    // The lock as it is now: a frame handled here claims its message or its tap, and one this daemon can no longer hand
+    // over would be lost to the holder.
+    if (!channelArmed || !stillHoldsPairingLock()) {
       if (!standDownIgnoredFrames.has(frame)) {
         standDownIgnoredFrames.add(frame)
         log(`${frame} ignored: standing down, another daemon holds the pairing lock`)
@@ -12124,6 +12162,7 @@ mcp.notification = ((notification: Parameters<typeof mcp.notification>[0]) => {
 // chain (resend), so it waits for the lock again and the lock stamps when it really went out.
 mcp.notification = holdChannelCardsDuringGrantedRun(scheduleGrantRuns, mcp.notification.bind(mcp), {
   log,
+  mayOpen: () => stillHoldsPairingLock(),
   resend: (notification: Parameters<typeof mcp.notification>[0]) => mcp.notification(notification),
 }) as typeof mcp.notification
 // The quiet turn hold (lib/quiet-turn.mjs, 2026-11-11), outside the scheduled run hold (which builds a card) and inside the
@@ -12152,7 +12191,8 @@ function privateLockGained(): void {
   publishBrowserPrivateTurn()
 }
 function publishBrowserPrivateTurn(): void {
-  if (!lockHeld) return
+  // The file too: the holder's context is never written over by a daemon that has not noticed yet that it lost the lock.
+  if (!lockHeld || !pairingLockNamesThisDaemon()) return
   try {
     const turn = privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS })
     // The hook's own marker read for a turn proves it runs in this session (privateHook below).
@@ -14471,6 +14511,10 @@ async function pollChat(chatId: string): Promise<void> {
         await meetingHandoff.catch((err) => {
           log(`Failed to deliver meeting poll inbound to Claude: ${err}`)
         })
+        if (pollMessage.unsent) {
+          forwardedMessageIds.delete(msg.message.id)
+          throw new Error('stood down before a meeting message was handed over')
+        }
         continue
       }
 
@@ -14667,6 +14711,12 @@ async function pollChat(chatId: string): Promise<void> {
       await humanHandoff.catch((err) => {
         log(`Failed to deliver inbound to Claude: ${err}`)
       })
+      // Another daemon took the lock while the card waited. Un-claimed and
+      // thrown, so the cursor stays below it and the holder delivers it.
+      if (pollMessage.unsent) {
+        forwardedMessageIds.delete(msg.message.id)
+        throw new Error('stood down before a message was handed over')
+      }
       if (humanMessageEdits.isDeleted({ chatId, messageId: msg.message.id })) continue
       // Skip overdue tracking for backlog messages: they were forwarded
       // because the daemon was offline, not because they're new live
@@ -15279,7 +15329,7 @@ function sendAskWithdrawn(ask: PendingAsk, withdrawn: number, opts: AskWithdrawn
   const event = askWithdrawnContent(ask, withdrawn, opts)
   if (!event) return Promise.resolve()
   return trackMessageOperation(() =>
-    channelNotify(() => ({ content: event.content, meta: event.meta })),
+    channelNotify(() => ({ content: event.content, meta: event.meta }), { toOwnSession: opts.toAsker }),
   )
     .then(() => log(`ask_withdrawn: retired group ${ask.askId} in chat ${ask.chatId} and told this session${opts.toAsker ? ', which asked it' : ''}, via ${opts.via}`))
     .catch((err) => {
@@ -16758,7 +16808,7 @@ async function refreshIdentityWhileRunning(): Promise<void> {
     log(`identity: renamed while running; telling the live session its name (${JSON.stringify(cleanIdentityName(identity.name))})`)
     await trackMessageOperation(() => {
       const notice = buildIdentityNotice({ assistantName: identity.name, ownerFirstName: identity.ownerFirstName })
-      return channelNotify(() => ({ content: notice.content, meta: notice.meta }))
+      return channelNotify(() => ({ content: notice.content, meta: notice.meta }), { toOwnSession: true })
     })
   } catch (err) {
     log(`identity: the refresh while running failed (${err})`)
@@ -20812,7 +20862,11 @@ function connectWebsocket(): void {
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
         )
-        void meetingHandoff.catch((err) => log(`meeting twin mcp.notification error: ${err}`))
+        void meetingHandoff.catch((err) => {
+          // Un-claimed, as below.
+          if (wsMessage.unsent) forwardedMessageIds.delete(messageId)
+          log(`meeting twin mcp.notification error: ${err}`)
+        })
         return
       }
       const wsChannel = buildInboundChannel({
@@ -20940,7 +20994,12 @@ function connectWebsocket(): void {
         viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
         humanHandoff,
       )
-      void humanHandoff.catch((err) => log(`WS forward error: ${err}`))
+      void humanHandoff.catch((err) => {
+        // Un-claimed, so a replay here can still deliver it. This lane's cursor moved before the card waited: the holder
+        // finds the message by its own look for unanswered ones as it takes over.
+        if (wsMessage.unsent) forwardedMessageIds.delete(messageId)
+        log(`WS forward error: ${err}`)
+      })
       // If this inbound carries a peer_conversation_id, remember which
       // side-thread chat hosts it so peer_conversation_closed can clear
       // the overdue tracker without needing chatId in its own payload.
@@ -21271,15 +21330,20 @@ function connectWebsocket(): void {
           emailFileSaves,
         })
         // Its untracked tag is recorded when the card really goes out (the scheduled run hold, 0.86.20).
+        const meetingMessage: ChannelMessage = { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }
         const meetingHandoff = trackMessageOperation(() => channelNotify(() => {
           card.content += privateTurns.noteUntracked({ chatId })
           return card
-        }, { message: { chatId, messageId, payload, fromHuman: senderId == null && payload?.senderType !== 'agent' }, quiet: { within: 150_000 } }))
+        }, { message: meetingMessage, quiet: { within: 150_000 } }))
         if (senderId == null) humanMessageEdits.rememberOriginal(
           viewStreamMessage({ seq: 0, kind: 'message_new', chatId: null, messageId, payload }, ASSISTANT_ID),
           meetingHandoff, card.meta,
         )
-        void meetingHandoff.catch((err) => log(`meeting_message mcp.notification error: ${err}`))
+        void meetingHandoff.catch((err) => {
+          // Un-claimed, as in the inbound_message lane.
+          if (meetingMessage.unsent) forwardedMessageIds.delete(messageId)
+          log(`meeting_message mcp.notification error: ${err}`)
+        })
       }
       // An email the server marks on this broadcast (none today) whose files
       // the owner lets the agent read: saved first, then sent, as on the
@@ -22244,6 +22308,8 @@ async function main(): Promise<void> {
       flushChatCursors()
       // The lock's beat stops first, so no beat writes the lock back while thread lanes stop below.
       lockHeartbeat?.stop()
+      // Nor does a late card, frame or tool call (stillHoldsPairingLock): the lock is given up here for good.
+      refreshPairingLockNow = () => { lockHeld = false }
       // No-op unless this daemon still owns the lock.
       releasePairingLock({ lockPath: PAIRING_LOCK_PATH, selfPid: process.pid })
       // Never leave a sign-in child behind (lib/auth-login.ts).
@@ -22780,6 +22846,8 @@ async function main(): Promise<void> {
       // report each ignored frame kind once again, instead of inheriting the
       // "already said it" set from the previous passive spell.
       standDownIgnoredFrames.clear()
+      // As in the tick's refresh: the lock was gone, so this is a new spell.
+      if (gateRefresh.recreated) privateLockGained()
       // The open card file as the holder left it, before delivery resumes: a
       // card it settled is settled here, one it posted is watched (#417 F1).
       rehydrateOpenCards('rearm')
@@ -22881,9 +22949,20 @@ async function main(): Promise<void> {
           }
         } else {
           lockIoErrorWarned = false
+          // Our record was gone, so a rival of the same claude may have held the
+          // lock and ended since the last refresh: what it gave the session is
+          // doubted again, as on every other way of taking the lock.
+          if (refreshed.recreated) {
+            log(`pid ${process.pid}: the pairing lock file was gone; taken again as a new spell`)
+            privateLockGained()
+          }
         }
       }
       return heartbeatThisTick
+    }
+    refreshPairingLockNow = (): void => {
+      lastDeliveryHeartbeatAt = null
+      heartbeatPairingLock(Date.now())
     }
     // The keepalive's beat: the tick's refresh, then the beacon, on the same
     // throttle and only while armed, as the tick touches it. A download in
@@ -23040,7 +23119,7 @@ async function main(): Promise<void> {
         log(`identity: telling the live session its name (${JSON.stringify(cleanIdentityName(identity.name))})`)
         return trackMessageOperation(() => {
           const notice = buildIdentityNotice({ assistantName: identity.name, ownerFirstName: identity.ownerFirstName })
-          return channelNotify(() => ({ content: notice.content, meta: notice.meta }))
+          return channelNotify(() => ({ content: notice.content, meta: notice.meta }), { toOwnSession: true })
         })
       })
       .catch((err) => log(`identity notice delivery failed: ${err}`))
@@ -23125,7 +23204,7 @@ async function main(): Promise<void> {
         const probe = buildLivenessProbeNotification({ chatId: monitoredChatIds[0], afterRestart: saysAfterRestart })
         log('liveness probe: probe-requested.json seen, asking the session to call channel_ack')
         void trackMessageOperation(() =>
-          channelNotify(() => ({ content: probe.content, meta: probe.meta })),
+          channelNotify(() => ({ content: probe.content, meta: probe.meta }), { toOwnSession: true }),
         ).catch((err) => log(`liveness probe delivery failed: ${err}`))
       }, LIVENESS_PROBE_POLL_MS).unref()
     }
@@ -23765,6 +23844,8 @@ async function main(): Promise<void> {
       void reportStandDown('lock_lost')
       return
     }
+    // As in the tick's refresh: the lock was gone, so this is a new spell.
+    if (gateRefresh.recreated) privateLockGained()
     channelArmed = true
     connectedSince = Date.now()
     channelEverArmed = true

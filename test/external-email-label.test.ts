@@ -1575,6 +1575,51 @@ test('read attachments, the poll lane: a lock lost while the files downloaded de
   })
 })
 
+/** channelNotify of a daemon that lost the pairing lock while the card waited (test/pairing-lock-lost-holder.test.ts runs the real one). */
+const refusedForTheLock = (_build: unknown, options: { message?: Record<string, unknown> } = {}) => {
+  if (options.message) options.message.refused = options.message.unsent = true
+  return Promise.reject(new Error('not sent: another daemon now holds this agent\'s connection'))
+}
+
+for (const meeting of [false, true]) {
+  const kind = meeting ? 'a meeting message' : 'a message'
+  test(`the poll lane: ${kind} refused because the lock went while its card waited is un-claimed and moves no cursor`, async () => {
+    await withLaneState({}, async (h) => {
+      const forwarded = new Set<number>()
+      const poll = compile(POLL_SRC(), 'pollChat', {
+        ...h.shared,
+        bgosGet: async () => ({ messages: [OWNER_ROW(9001), OWNER_ROW(9002)] }),
+        emailFileSavesFor: h.saver,
+        createEmailBatchBudget: ef.createEmailBatchBudget,
+        forwardedMessageIds: forwarded,
+        rememberForwarded: (id: number) => forwarded.add(id),
+        lockHeld: true,
+        ...(meeting ? { meetingIdByChatId: new Map([[CHAT, 5]]), meetingContexts: new Map([[5, { participants: [], currentSpeakerId: null }]]) } : {}),
+        channelNotify: refusedForTheLock,
+      })
+      await poll.fn(CHAT)
+      assert.deepEqual([...forwarded], [], `nothing stays claimed (log: ${poll.run.logs.join(' | ')})`)
+      assert.equal(h.chatLastSeen.get(CHAT), 9000, 'the cursor did not move, so the holder (or this daemon re-armed) delivers both')
+      assert.deepEqual(poll.run.recorded, [], 'no reply is owed here')
+      assert.equal(poll.run.logs.filter((l) => /not sent: another daemon/.test(l)).length, 1, `the batch stops at the first one (${poll.run.logs.join(' | ')})`)
+    })
+  })
+
+  test(`the socket lane: ${kind} refused because the lock went while its card waited is un-claimed`, async () => {
+    const forwarded = new Set<number>()
+    const ws = wsLane({
+      forwardedMessageIds: forwarded,
+      rememberForwarded: (id: number) => forwarded.add(id),
+      channelNotify: refusedForTheLock,
+      ...(meeting ? { readMeetingContext: () => ({ meetingId: 5, yourTurn: false, currentSpeakerId: null, senderName: 'Kc', senderType: 'user' }), noteMeetingTwin: () => ({ participants: [] }) } : {}),
+    })
+    ws.fn(OWNER_WS(9002))
+    await sleep(5)
+    assert.deepEqual([...forwarded], [], ws.run.logs.join(' | '))
+    assert.ok(ws.run.logs.some((l) => new RegExp(`${meeting ? 'meeting twin' : 'WS forward'}.*error: .*not sent`).test(l)), ws.run.logs.join(' | '))
+  })
+}
+
 test('read attachments, the poll lane: a batch spends at most its budget on downloads, in order, and the cursor covers the batch', async () => {
   await withLaneState({}, async (h) => {
     // Each download takes 21 s of this clock: past the batch budget at once.
@@ -2015,6 +2060,30 @@ test('read attachments, the meeting lane: stood down while the files downloaded,
     assert.equal(meeting.run.notifications.length, 0)
     assert.equal(forwarded.has(9001), false, 'un-claimed: the holder, or this daemon re-armed, delivers it')
   })
+})
+
+test('the meeting lane: a message refused because the lock went while its card waited is un-claimed', async () => {
+  const forwarded = new Set<number>()
+  const box: { handler?: (p: unknown) => void } = {}
+  const start = SRC.indexOf("  realtimeSocket.on('meeting_message', whenArmed('meeting_message', (payload: any) => {")
+  const source = SRC.slice(start, SRC.indexOf('\n  }))\n', start) + '\n  }))\n'.length)
+  const meeting = compile(source, 'undefined', {
+    realtimeSocket: { on: (_name: string, fn: (p: unknown) => void) => (box.handler = fn) },
+    whenArmed: (_frame: string, fn: unknown) => fn,
+    emailFilesWanted: () => false,
+    forwardedMessageIds: forwarded,
+    rememberForwarded: (id: number) => forwarded.add(id),
+    meetingContexts: new Map(),
+    meetingChatIds: new Set<string>(),
+    meetingIdByChatId: new Map(),
+    buildMeetingCard: meetingCard.buildMeetingCard,
+    humanMessageEdits: { isDeleted: () => false, requiresOriginalRead: () => false, latest: () => null, rememberOriginal: () => undefined },
+    channelNotify: refusedForTheLock,
+  })
+  box.handler!({ ...OWNER_WS(9002), meetingId: 31, senderAssistantId: null })
+  await sleep(5)
+  assert.ok(meeting.run.logs.some((l) => /mcp\.notification error: .*not sent/.test(l)), meeting.run.logs.join(' | '))
+  assert.deepEqual([...forwarded], [])
 })
 
 test('read attachments: every stream catch up (boot, reconnect, WS down) gives its email downloads one batch budget', async () => {
