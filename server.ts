@@ -546,6 +546,7 @@ import {
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
 import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
+import { applyRestartLine, createRestartLineSlot, leaveRestartNotice, restartLine, takeRestartNotice } from './lib/restart-notice.mjs'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
   acquirePairingLock,
@@ -574,7 +575,7 @@ import {
   launchCommandFor,
   marketplaceChannelSpec,
 } from './bin/bgos-install-method.mjs'
-import { resolveChannelSpec } from './bin/hoai-core.mjs'
+import { RESTART_MARKER_FILE_NAME, resolveChannelSpec } from './bin/hoai-core.mjs'
 import { writeCredentialsFile } from './bin/bgos-pair.mjs'
 import { threadOptionsWarning } from './bin/bgos-launch.mjs'
 import {
@@ -12060,6 +12061,11 @@ const groupSummaries = createGroupSummaryQueue({
   },
   log,
 })
+// The restart line (lib/restart-notice.mjs): when somebody restarted this agent on purpose, the first arm takes their
+// notice and the next channel card, whoever it is for, carries one line saying so in front of its text. Once; a card
+// that does not go out puts it back. Nothing is posted to chat.
+const restartLineSlot = createRestartLineSlot()
+let takenRestartNotice: ReturnType<typeof takeRestartNotice> = null
 /**
  * The permission prompts group lanes raised, by request id: their verdict goes
  * to the lane, and only while the prompt's own reservation still holds the id.
@@ -12107,15 +12113,25 @@ const sendMcpNotification = mcp.notification.bind(mcp)
 mcp.notification = ((notification: Parameters<typeof mcp.notification>[0]) => {
   const group = groupNotificationStep(notification)
   if (group?.swallow) return Promise.resolve()
+  let restart: ReturnType<typeof applyRestartLine> = null
   if (notification?.method === 'notifications/claude/channel') {
     const params = notification.params as { content?: unknown; meta?: unknown } | undefined
-    // At delivery, after every hold: any card but the owner's own tap card closes the teach windows.
+    // At delivery, after every hold: any card but the owner's own tap card closes the teach windows. It knows that card
+    // by its text, so it reads it before the restart line below.
     teachCards.delivered(params?.content)
+    // The text only: the meta goes out exactly as its builder made it.
+    restart = applyRestartLine(params, restartLineSlot)
+    if (restart) {
+      // The same delivery: its private turn still finds it by its text.
+      privateTurns.rekeyCard(restart.before, restart.after)
+      log('restart line: told the session who restarted it, on its first card')
+    }
     if (params) params.content = privateTurns.tagRawCard(params.content ?? '', params.meta)
     privateTurns.rawCard(String(params?.content ?? ''), params?.meta)
   }
   const sent = sendMcpNotification(notification)
   if (group?.restore) sent.catch(group.restore)
+  if (restart) sent.catch(restart.restore)
   return sent
 }) as typeof mcp.notification
 // The scheduled run hold (lib/schedule-grant-run.mjs, 0.86.20): while a granted run is live every channel card but the
@@ -18034,6 +18050,14 @@ const updateRpc = new UpdateRpcHandler({
       return false
     }
   },
+  // The restart line (lib/restart-notice.mjs) for the session this restart brings up. A hook registration's restart is
+  // nobody's order: it only hands on the notice this session took and no card has told yet.
+  leaveRestartNotice: (why) => {
+    const stateDir = agentStateDir(homedir(), ASSISTANT_ID)
+    if (!stateDir) return () => {}
+    const notice = why ? { by: 'hoai', why } : restartLineSlot.pending() ? takenRestartNotice : null
+    return leaveRestartNotice({ stateDir, notice, atMs: Date.now(), markerPath: pathJoin(stateDir, RESTART_MARKER_FILE_NAME) })
+  },
   setDrainMode: setUpdateDrainMode,
   requestHeartbeat: () => versionHeartbeat?.sendNow(),
   // Ownership readings for a service authority (the 2026-09-11 mute): this
@@ -22813,6 +22837,23 @@ async function main(): Promise<void> {
     }
     deliveryLoopsStarted = true
     firstArmInFlight = true
+    // The restart line (lib/restart-notice.mjs): whoever restarted this agent on purpose left a notice beside its
+    // state. Taken once, by the pairing lock holder on its first arm, before the boot sweep can send the first card.
+    const restartNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
+    takenRestartNotice = restartNoticeDir
+      ? takeRestartNotice({
+          stateDir: restartNoticeDir,
+          bootedAtMs: DAEMON_START_MS,
+          claudeStartedAtMs: () => {
+            if (process.platform !== 'win32') return agentClaudeStartedAtMs(Date.now())
+            return agentClaudePid() === null ? null : claudeAncestorStartedAtMs
+          },
+        })
+      : null
+    if (takenRestartNotice) {
+      restartLineSlot.set(restartLine(takenRestartNotice))
+      log(`restart line: ${takenRestartNotice.by} restarted this agent at ${new Date(takenRestartNotice.atMs).toISOString()}; the first card says so`)
+    }
     // The pairing lock refresh, the poll tick's FIRST step (see the tick), as
     // its own step so the email download keepalive (emailFilesKeepalive) runs
     // the very same refresh, throttle and stand-down while a download holds

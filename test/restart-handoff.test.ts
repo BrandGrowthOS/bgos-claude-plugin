@@ -471,6 +471,23 @@ test('the loop guard is checked again under the lock: 3 takeovers this hour refu
   assert.equal(w.files.get(REFUSED)?.text, MARKER_TEXT)
 })
 
+test('restart line: the restart it makes keeps the notice of whoever asked, by the moment claude is ended; one it refuses for good leaves none', async () => {
+  const NOTICE = `${STATE}\\restart-notice.json`
+  const notice = JSON.stringify({ by: 'owner', at: new Date(T0 - 40 * 60_000).toISOString() })
+  const made = world()
+  made.put(NOTICE, notice)
+  assert.equal((await run(made)).outcome, 'restarted')
+  assert.deepEqual(JSON.parse(made.files.get(NOTICE)!.text), { by: 'owner', at: new Date(T0).toISOString() })
+  const refused = world()
+  refused.put(NOTICE, notice)
+  refused.put(LEDGER, JSON.stringify({ schemaVersion: 1, takeovers: [1, 2, 3].map((i) => ({ at: new Date(T0 - i * 60_000).toISOString(), kind: 'stranded', markerMtimeMs: i })) }))
+  assert.equal((await run(refused)).outcome, 'cap')
+  assert.equal(refused.files.has(NOTICE), false)
+  const none = world()
+  assert.equal((await run(none)).outcome, 'restarted')
+  assert.equal(none.files.has(NOTICE), false, 'a marker nobody signed: no line')
+})
+
 test('the same marker twice (already in the ledger) is refused; a stale marker (written before the daemon) is never claimed', async () => {
   const twice = world()
   twice.put(LEDGER, JSON.stringify({ schemaVersion: 1, takeovers: [{ at: new Date(T0 - 60_000).toISOString(), kind: 'stranded', markerMtimeMs: T0 - 20_000 }] }))

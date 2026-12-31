@@ -36,6 +36,8 @@ function harness(opts: { authority?: RestartAuthority; ownership?: ServiceOwners
   const spawned: Array<{ file: string; args: string[] }> = []
   const markers: string[] = []
   const signals: number[] = []
+  /** What was done to restart the session, in order, with the notice left for it. */
+  const acts: string[] = []
   const drains: boolean[] = []
   const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = []
   let heartbeats = 0
@@ -53,16 +55,25 @@ function harness(opts: { authority?: RestartAuthority; ownership?: ServiceOwners
     marketplaceUpdate: async () => ({ kind: 'installed', targetVersion: '0.81.0' }) as any,
     drainSnapshot: () => ({ activeOperations: 0, pendingMessages: 0, pendingPermissions: 0 }),
     restartAuthority: () => opts.authority ?? LAUNCHD_GEN2,
-    spawnDetached: (file, args) => spawned.push({ file, args }),
+    spawnDetached: (file, args) => {
+      acts.push('spawn')
+      spawned.push({ file, args })
+    },
     writeMarker: (path) => {
       if (opts.markerOk === false) return false
+      acts.push('marker')
       markers.push(path)
       return true
     },
     signalProcess: (pid) => {
       if (opts.signalOk === false) return false
+      acts.push('signal')
       signals.push(pid)
       return true
+    },
+    leaveRestartNotice: (why) => {
+      acts.push(`leave:${why}`)
+      return () => acts.push('withdraw')
     },
     setDrainMode: (on) => drains.push(on),
     requestHeartbeat: () => {
@@ -79,7 +90,7 @@ function harness(opts: { authority?: RestartAuthority; ownership?: ServiceOwners
     sleep: async () => {},
   })
   const h: any = handler
-  return { handler: h, progress, logs, spawned, markers, signals, drains, timers, heartbeats: () => heartbeats }
+  return { handler: h, progress, logs, spawned, markers, signals, acts, drains, timers, heartbeats: () => heartbeats }
 }
 
 function needEntry(h: any, name: string): (...args: any[]) => Promise<boolean> {
@@ -184,6 +195,42 @@ test('the scheduled update and the hook restart keep today\'s ladder: a job that
   assert.equal(await h.handler.restartAfterHookRegistration(), false)
   assert.deepEqual(h.markers, [])
   assert.deepEqual(h.spawned, [])
+})
+
+// -- the restart line (lib/restart-notice.mjs): the session an update's restart brings up is told of it -------------
+
+const KEEPALIVE = { kind: 'keepalive', sessionPid: 700, keepalivePid: 600 } as unknown as RestartAuthority
+const LAUNCHER = { kind: 'launcher', markerPath: MARKER } as RestartAuthority
+
+test('restart line: every update restart leaves its notice before it acts, on every rung; the hook restart only hands an untold one on', async () => {
+  const click = (h: any) => h.handle({ rpcId: 'rpc-1', op: 'update_now' })
+  const nightly = (h: any) => h.restartAfterScheduledUpdate('0.81.0')
+  for (const [name, opts, go, why, act] of [
+    ['a click, the launcher', { authority: LAUNCHER }, click, 'update', 'marker'],
+    ['the nightly update, the keepalive', { authority: KEEPALIVE }, nightly, 'update', 'signal'],
+    ['the nightly update, the service', { ownership: OWNED }, nightly, 'update', 'spawn'],
+    ['the idle update, the own launcher', {}, (h: any) => h.restartForStagedUpdate('0.81.0', PROOF), 'update', 'marker'],
+    ['the way back from a bad build', {}, (h: any) => h.restartForRollback('0.80.0', PROOF), 'rollback', 'marker'],
+    ['the hook registration', { authority: LAUNCHER }, (h: any) => h.restartAfterHookRegistration(), null, 'marker'],
+  ] as const) {
+    const t = harness(opts)
+    await go(t.handler)
+    assert.deepEqual(t.acts, [`leave:${why}`, act], name)
+  }
+})
+
+test('restart line: a restart that was only staged, and one that never came, take the notice back', async () => {
+  const staged = harness({ authority: LAUNCHER, markerOk: false })
+  assert.equal(await staged.handler.restartAfterScheduledUpdate('0.81.0'), false)
+  assert.deepEqual(staged.acts, ['leave:update', 'withdraw'])
+  const nobody = harness()
+  assert.equal(await nobody.handler.restartAfterScheduledUpdate('0.81.0'), false)
+  assert.deepEqual(nobody.acts, [], 'nothing here can restart it: none is left')
+  const lost = harness({ authority: LAUNCHER })
+  await lost.handler.restartAfterScheduledUpdate('0.81.0')
+  lost.timers.at(-1)!.fn()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.deepEqual(lost.acts, ['leave:update', 'marker', 'withdraw'])
 })
 
 test('a click keeps today\'s pre-flight: a job that does not own the daemon is no restart authority', async () => {

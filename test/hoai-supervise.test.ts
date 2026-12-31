@@ -560,6 +560,52 @@ test('superviseClaude: a spent relaunch budget comes back when the hour frees', 
   assert.equal(await done, 0)
 })
 
+// The restart line (lib/restart-notice.mjs): whoever writes the marker leaves restart-notice.json for the session the
+// restart brings up. The launcher is what knows whether, and when, that restart was really made.
+const NOTICE_PATH = `${STATE_DIR}/restart-notice.json`
+const noticeAt = (atMs: number) => JSON.stringify({ by: 'owner', at: new Date(atMs).toISOString() })
+
+test('superviseClaude: a marker that waited names the restart by the moment it is made, so the new session does not read a stale notice', async () => {
+  const t0 = Date.parse('2026-12-08T10:00:00Z')
+  const h = loopHarness({ now: () => t0 })
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  h.files.set(NOTICE_PATH, noticeAt(t0 - 40 * 60_000))
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
+  assert.deepEqual(JSON.parse(h.files.get(NOTICE_PATH)!), { by: 'owner', at: new Date(t0).toISOString() })
+  h.spawns[1]!.exit(0)
+  assert.equal(await done, 0)
+})
+
+test('superviseClaude: a restart the launcher does not make leaves no notice behind for a crash to speak', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  for (let round = 0; round < MAX_RELAUNCHES_PER_WINDOW; round += 1) {
+    await waitUntil(() => h.spawns.length === round + 1, `spawn ${round + 1}`)
+    h.files.set(MARKER_PATH, '{}')
+    await waitUntil(() => h.spawns.length === round + 2, `relaunch ${round + 1}`)
+  }
+  h.files.set(NOTICE_PATH, noticeAt(Date.now()))
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.prints.some((line) => line.includes('Not relaunching again')), 'the cap')
+  assert.equal(h.files.has(NOTICE_PATH), false)
+  h.spawns.at(-1)!.exit(0)
+  assert.equal(await done, 0)
+})
+
+test('superviseClaude: a saved brain starts a fresh chat, so no notice says the conversation continued', async () => {
+  const h = loopHarness()
+  const done = h.run(BASE_ARGS)
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  h.files.set(NOTICE_PATH, noticeAt(Date.now()))
+  h.files.set(MARKER_PATH, JSON.stringify({ reason: 'brain_changed' }))
+  await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
+  assert.equal(h.files.has(NOTICE_PATH), false)
+  h.spawns[1]!.exit(0)
+  assert.equal(await done, 0)
+})
+
 test('superviseClaude: a stale marker from a dead launcher is swept, never acted on', async () => {
   const h = loopHarness()
   h.files.set(MARKER_PATH, '{}')
