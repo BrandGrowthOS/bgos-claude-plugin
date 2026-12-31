@@ -149,7 +149,7 @@ function setup(over: Record<string, any> = {}) {
     key: 'owner',
     gates,
     gateKey: join(agentRoot, '900', 'browser', 'owner'),
-    context: () => ({ agentName: 'agentName' in over ? over.agentName : 'Data', purpose: 'Create an App Store Connect key', ownerTurn: over.ownerTurn ?? true }),
+    context: () => ({ agentName: 'agentName' in over ? over.agentName : 'Agent-O', purpose: 'Create an App Store Connect key', ownerTurn: over.ownerTurn ?? true }),
     decide: () => verdict,
     remember: (origin: string | null, choice: string) => remembered.push({ origin, choice }),
     ownerControl: () => owner,
@@ -576,23 +576,23 @@ test('with the folder guard not ready, a download is refused and nothing is kept
 })
 
 test('the folder guard refuses a synced or roaming folder, on its path and on what it really points at', async () => {
-  const home = 'C:\\Users\\kc'
-  assert.equal(syncedFolderOf('C:\\Users\\kc\\OneDrive\\.bgos-agent\\900\\browser-downloads', { platform: 'win32', env: {}, home }), 'OneDrive')
+  const home = 'C:\\Users\\user'
+  assert.equal(syncedFolderOf('C:\\Users\\user\\OneDrive\\.bgos-agent\\900\\browser-downloads', { platform: 'win32', env: {}, home }), 'OneDrive')
   assert.equal(syncedFolderOf('D:\\Org\\OneDrive - Org\\x', { platform: 'win32', env: { OneDriveCommercial: 'D:\\Org\\OneDrive - Org' }, home }), 'OneDrive')
-  assert.equal(syncedFolderOf('C:\\Users\\kc\\.bgos-agent\\900\\browser-downloads', { platform: 'win32', env: { APPDATA: 'C:\\Users\\kc\\AppData\\Roaming' }, home }), null)
-  assert.equal(syncedFolderOf('/Users/kc/Library/Mobile Documents/x', { platform: 'darwin', env: {}, home: '/Users/kc' }), 'iCloud Drive')
-  assert.equal(syncedFolderOf('/home/kc/Dropbox/.bgos-agent/9', { platform: 'linux', env: {}, home: '/home/kc' }), 'Dropbox')
+  assert.equal(syncedFolderOf('C:\\Users\\user\\.bgos-agent\\900\\browser-downloads', { platform: 'win32', env: { APPDATA: 'C:\\Users\\user\\AppData\\Roaming' }, home }), null)
+  assert.equal(syncedFolderOf('/Users/user/Library/Mobile Documents/x', { platform: 'darwin', env: {}, home: '/Users/user' }), 'iCloud Drive')
+  assert.equal(syncedFolderOf('/home/user/Dropbox/.bgos-agent/9', { platform: 'linux', env: {}, home: '/home/user' }), 'Dropbox')
   // A roaming profile copies the whole profile root, ~/.bgos-agent included.
   const runs: string[][] = []
   const guard = new KeptFolderGuard({
-    dir: 'C:\\Users\\kc\\.bgos-agent\\900\\browser-downloads',
+    dir: 'C:\\Users\\user\\.bgos-agent\\900\\browser-downloads',
     platform: 'win32',
     env: { SystemRoot: 'C:\\Windows' },
     home,
     run: async (file: string, args: string[]) => {
       runs.push([file, ...args])
-      if (/whoami/i.test(file)) return { stdout: '"kc\\\\kc","S-1-5-21-1-2-3-1001"\r\n' }
-      if (/reg/i.test(file)) return { stdout: '    CentralProfile    REG_SZ    \\\\server\\profiles\\kc\r\n' }
+      if (/whoami/i.test(file)) return { stdout: '"user\\\\user","S-1-5-21-1-2-3-1001"\r\n' }
+      if (/reg/i.test(file)) return { stdout: '    CentralProfile    REG_SZ    \\\\server\\profiles\\user\r\n' }
       throw new Error('not expected')
     },
     fsImpl: { mkdirSync: () => {}, lstatSync: () => ({ isDirectory: () => true, isSymbolicLink: () => false, dev: 1, ino: 2 }), realpathSync: { native: (p: string) => p } },
@@ -806,7 +806,7 @@ test('the ask card carries its facts for the app: the file, the folder, the devi
       device: 'box-1',
       keepsIfUnanswered: true,
     })
-    assert.equal(s.downloadCards()[0]!.agentName, 'Data')
+    assert.equal(s.downloadCards()[0]!.agentName, 'Agent-O')
     s.srv.answer(String(s.downloadCards()[0]!.gateId), 'deny')
     s.slot.onDownload(fakeDownload(s.paths.held, { name: 'big.bin', bytes: 5000 }))
     await until(() => s.downloadCards().length === 2, () => 'asked again')
@@ -831,7 +831,7 @@ test('the kept notice carries its facts and why it was kept, and names the agent
       device: 'box-1',
       reason: 'no_answer',
     })
-    assert.equal(notice.agentName, 'Data')
+    assert.equal(notice.agentName, 'Agent-O')
   } finally {
     s.done()
   }

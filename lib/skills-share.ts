@@ -3,7 +3,7 @@
  * two skills_rpc ops that move a skill between agents.
  *
  *   export_skill    reads ONE skill folder of this agent (scope agent) or of
- *                   this computer (scope computer, KC decision 4), symlink
+ *                   this computer (scope computer, owner decision 4), symlink
  *                   safe, applies the shared content rules
  *                   (lib/skill-share-content-rules.ts) and answers the files
  *                   the rules send, with their sha256 and the bundle's.

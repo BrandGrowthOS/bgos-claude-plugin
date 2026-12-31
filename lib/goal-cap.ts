@@ -31,7 +31,7 @@
  * The two rules are gated SEPARATELY, and that is the point of the split. The
  * turn cap needs a number, so it runs only when the owner chose one. The stall
  * rule needs no number, so it runs whenever the owner's Keep working armed the
- * goal, cap or no cap. Keep working runs with no cap by default (KC,
+ * goal, cap or no cap. Keep working runs with no cap by default (the owner,
  * 2026-09-28), and a stall rule that also waited for a cap would leave every
  * such goal free to loop forever on the same finding: it is the one stop that
  * still holds when there is no number to stop at.

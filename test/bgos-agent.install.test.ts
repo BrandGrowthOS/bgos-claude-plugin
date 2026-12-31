@@ -148,7 +148,7 @@ function machine({ fromClone = false, fromCache = false, pluginInstalled = true,
   if (withNode) shim('node', realNode ? `exec "${process.execPath}" "$@"` : 'exit 0')
 
   const agentBin = join(pluginRoot, 'bin', 'bgos-agent')
-  const envFor = (extraEnv: Record<string, string | undefined>) => ({ HOME: home, USER: 'kc', LOGNAME: 'kc', NO_COLOR: '1', PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, ...extraEnv })
+  const envFor = (extraEnv: Record<string, string | undefined>) => ({ HOME: home, USER: 'user', LOGNAME: 'user', NO_COLOR: '1', PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, ...extraEnv })
   const run = (args: string[], extraEnv: Record<string, string | undefined> = {}) => {
     const result = spawnSync(BASH!, [agentBin, 'install', ...args], {
       cwd: home,
@@ -283,7 +283,7 @@ test('the service carries CLAUDE_CONFIG_DIR and a valid HOAI_SERVICE_NAMESPACE f
 
 for (const os of ['Darwin', 'Linux'] as const) {
   for (const { name, user, expected } of [
-    { name: 'set', user: 'fitecho', expected: 'fitecho' },
+    { name: 'set', user: 'person', expected: 'person' },
     { name: 'unset', user: undefined, expected: 'bgos' },
     { name: 'empty', user: '', expected: 'bgos' },
   ]) {
@@ -632,7 +632,7 @@ test('a paired folder whose plugin is installed ONLY under the custom CLAUDE_CON
   assert.ok(service.includes(custom), 'the service looks in the config dir the proof looked in')
 })
 
-// -- which claude gets baked (board row 84296679, kc-server, 2026-10-12) ---------------------------
+// -- which claude gets baked (board row 84296679, server-a, 2026-10-12) ---------------------------
 
 const FLAG = '--dangerously-load-development-channels'
 
@@ -691,7 +691,7 @@ test('run.sh logs which claude the launch found and its version, every launch', 
   assert.match(runSh, /claude: not found on the service PATH/)
 })
 
-test('the PATH an install bakes is correct for its OS: Homebrew on macOS only (board row 84296679, kc-server)', SLOW, (t) => {
+test('the PATH an install bakes is correct for its OS: Homebrew on macOS only (board row 84296679, server-a)', SLOW, (t) => {
   if (!ready(t)) return
   const pathOf = (m: Machine) => {
     const service = readFileSync(m.serviceFiles()[0]!, 'utf8')

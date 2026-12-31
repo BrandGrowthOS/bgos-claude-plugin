@@ -1438,7 +1438,7 @@ test('closing or deleting a thread after a daemon crash stops its old lane proce
   }
 })
 
-// -- follow up (Data, item 1): a summary or answer that landed is never reopened after a restart --
+// -- follow up (the review, item 1): a summary or answer that landed is never reopened after a restart --
 
 test('after a restart a listed row naming a summary that already landed leaves the thread alone', async () => {
   const r1 = rig()
@@ -1532,7 +1532,7 @@ test('a lane state saved before lastDelivered existed still gets the notice (nev
   assert.deepEqual(statePosts(r), ['101:open'])
 })
 
-// -- follow up (Data, item 4): on Linux the stash paths exist before the lane starts --
+// -- follow up (the review, item 4): on Linux the stash paths exist before the lane starts --
 
 test('on Linux with no stash yet, refs/stash is made an empty folder and logs/refs/stash an empty file, so both can be bound read only', POSIX_SANDBOX, async () => {
   const SHA = 'a'.repeat(40)
@@ -1617,7 +1617,7 @@ test('a workspace inside the credential tree and its attachments reopen only the
   assert.deepEqual(filesystem.allowRead, [workspace, ownFiles])
 })
 
-// -- follow up (Data, item 3): the pid is kept even when no start stamp can be read at spawn --
+// -- follow up (the review, item 3): the pid is kept even when no start stamp can be read at spawn --
 
 test('a lane whose start stamp cannot be read at spawn still has its pid saved, and its stamp once it can be read', async () => {
   const r = rig()

@@ -1,6 +1,6 @@
 /**
  * The daemon's boot registration of a clone workspace's hooks (board row f83db4b7): whatever `hoai run` writes before a
- * launch, the daemon writes itself at EVERY boot, however the session was started. KC's Windows agents are started by
+ * launch, the daemon writes itself at EVERY boot, however the session was started. The owner's Windows agents are started by
  * hoai-switch.ps1, which runs claude without `hoai run`, so this boot step was all they had, and it ran only while the
  * private turn hook was MISSING (server.ts `if (!PRIVATE_HOOK.registered ...)`): once a folder held that one entry,
  * no later hook change ever reached it.
@@ -212,7 +212,7 @@ test('a workspace that starts the daemon through the stable wrapper (bgos-claim,
   assert.equal(typeof atBoot, 'function', NO_BOOT)
   // bin/bgos-claim.mjs buildMcpJson and bin/bgos-agent write_mcp_json: no server.ts in the args, the checkout is --plugin-dir.
   const dir = realpathSync(scratchDir('clone-hooks-boot-wrapper-'))
-  const wrapper = { mcpServers: { bgos: { command: 'bun', args: ['/home/kc/.bgos-agent/runtime/bgos-daemon-wrapper.mjs', '--plugin-dir', repoRoot], env: { BGOS_ASSISTANT_ID: '7' } } } }
+  const wrapper = { mcpServers: { bgos: { command: 'bun', args: ['/home/user/.bgos-agent/runtime/bgos-daemon-wrapper.mjs', '--plugin-dir', repoRoot], env: { BGOS_ASSISTANT_ID: '7' } } } }
   writeFileSync(join(dir, '.mcp.json'), JSON.stringify(wrapper))
   assert.equal(cloneHooks.workspaceNamesThisClone({ workdir: dir, pluginDir: repoRoot }), true)
   const boot = atBoot({ folders: [dir], pluginDir: repoRoot, installMethod: 'clone', privateHookRegistered: false })

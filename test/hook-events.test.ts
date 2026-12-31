@@ -78,8 +78,8 @@ import {
 
 const SESSION = '1d52be32-ee6f-4288-ae3b-361f27f63e00'
 const PROMPT = '83084291-a919-4a83-b203-1d9326942469'
-const CWD = '/home/karim/work/bgos'
-const TRANSCRIPT = `/home/karim/.claude/projects/-home-karim-work-bgos/${SESSION}.jsonl`
+const CWD = '/home/user/work/bgos'
+const TRANSCRIPT = `/home/user/.claude/projects/-home-user-work-bgos/${SESSION}.jsonl`
 
 const base = (name: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   session_id: SESSION,
@@ -945,7 +945,7 @@ test('args are clipped to 120 without leaving a lone surrogate at the cut', () =
 test('paths are relative to the cwd, or a basename plus one parent', () => {
   assert.equal(shortenPath(`${CWD}/frontend/expo-app/app.json`, CWD), 'frontend/expo-app/app.json')
   assert.equal(shortenPath('/home/someone/.ssh/config', CWD), '.ssh/config', 'no home directory, no username')
-  assert.equal(shortenPath('C:\\Users\\kc\\work\\repo\\a.ts', 'C:\\Users\\kc\\work\\repo'), 'a.ts')
+  assert.equal(shortenPath('C:\\Users\\user\\work\\repo\\a.ts', 'C:\\Users\\user\\work\\repo'), 'a.ts')
   assert.deepEqual(pathForTool('Grep', { pattern: 'TODO' }, CWD), {}, 'no path field, no path')
   assert.equal(pathForTool('NotebookEdit', { notebook_path: `${CWD}/nb.ipynb` }, CWD).path, 'nb.ipynb')
   const many = pathForTool('Read', { file_paths: [`${CWD}/a.ts`, `${CWD}/b.ts`, `${CWD}/c.ts`] }, CWD)

@@ -48,7 +48,7 @@ import {
 } from '../bin/hoai-core.mjs'
 import { decideKeepaliveMarkerWrite } from '../bin/hoai-keepalive-marker.mjs'
 
-const HOME = '/home/kc'
+const HOME = '/home/user'
 
 describe('the launcher file-name mirror', () => {
   test('lib and bin agree on the supervisor and marker file names', () => {
@@ -81,14 +81,14 @@ describe('service and state paths', () => {
     expect(serviceLabel('871')).toBe('ai.bgos.agent.871')
     expect(serviceUnit('871')).toBe('bgos-agent-871')
     expect(serviceFilePath('darwin', HOME, '871')).toBe(
-      '/home/kc/Library/LaunchAgents/ai.bgos.agent.871.plist',
+      '/home/user/Library/LaunchAgents/ai.bgos.agent.871.plist',
     )
     expect(serviceFilePath('linux', HOME, '871')).toBe(
-      '/home/kc/.config/systemd/user/bgos-agent-871.service',
+      '/home/user/.config/systemd/user/bgos-agent-871.service',
     )
-    expect(agentStateDir(HOME, '871')).toBe('/home/kc/.bgos-agent/871')
-    expect(supervisorFilePath(HOME, '871')).toBe('/home/kc/.bgos-agent/871/supervisor.json')
-    expect(restartMarkerPath(HOME, '871')).toBe('/home/kc/.bgos-agent/871/restart-requested.json')
+    expect(agentStateDir(HOME, '871')).toBe('/home/user/.bgos-agent/871')
+    expect(supervisorFilePath(HOME, '871')).toBe('/home/user/.bgos-agent/871/supervisor.json')
+    expect(restartMarkerPath(HOME, '871')).toBe('/home/user/.bgos-agent/871/restart-requested.json')
   })
 
   test('a path keeps the separator of the home it is given, on every host, as the watcher does', () => {
@@ -96,30 +96,30 @@ describe('service and state paths', () => {
     // them with joinDir. With the host's path.join a '/' home came back with
     // '\' on Windows and a 'C:\' home came back mixed on posix, so handed the
     // same home the two named different files. Literals, so it fails both ways.
-    const WIN_HOME = 'C:\\Users\\kc'
-    expect(agentStateDir(WIN_HOME, '871')).toBe('C:\\Users\\kc\\.bgos-agent\\871')
+    const WIN_HOME = 'C:\\Users\\user'
+    expect(agentStateDir(WIN_HOME, '871')).toBe('C:\\Users\\user\\.bgos-agent\\871')
     expect(supervisorFilePath(WIN_HOME, '871')).toBe(
-      'C:\\Users\\kc\\.bgos-agent\\871\\supervisor.json',
+      'C:\\Users\\user\\.bgos-agent\\871\\supervisor.json',
     )
     expect(restartMarkerPath(WIN_HOME, '871')).toBe(
-      'C:\\Users\\kc\\.bgos-agent\\871\\restart-requested.json',
+      'C:\\Users\\user\\.bgos-agent\\871\\restart-requested.json',
     )
     expect(keepaliveMarkerPath(WIN_HOME, '871')).toBe(
-      'C:\\Users\\kc\\.bgos-agent\\871\\keepalive.json',
+      'C:\\Users\\user\\.bgos-agent\\871\\keepalive.json',
     )
-    expect(keepaliveMarkerPath(HOME, '871')).toBe('/home/kc/.bgos-agent/871/keepalive.json')
-    expect(agentStateDir(`${HOME}/`, '871')).toBe('/home/kc/.bgos-agent/871')
+    expect(keepaliveMarkerPath(HOME, '871')).toBe('/home/user/.bgos-agent/871/keepalive.json')
+    expect(agentStateDir(`${HOME}/`, '871')).toBe('/home/user/.bgos-agent/871')
     expect(serviceFilePath('darwin', WIN_HOME, '871')).toBe(
-      'C:\\Users\\kc\\Library\\LaunchAgents\\ai.bgos.agent.871.plist',
+      'C:\\Users\\user\\Library\\LaunchAgents\\ai.bgos.agent.871.plist',
     )
     expect(serviceFilePath('linux', WIN_HOME, '871')).toBe(
-      'C:\\Users\\kc\\.config\\systemd\\user\\bgos-agent-871.service',
+      'C:\\Users\\user\\.config\\systemd\\user\\bgos-agent-871.service',
     )
     expect(serviceFilePath('darwin', `${HOME}/`, '871')).toBe(
-      '/home/kc/Library/LaunchAgents/ai.bgos.agent.871.plist',
+      '/home/user/Library/LaunchAgents/ai.bgos.agent.871.plist',
     )
     expect(serviceFilePath('linux', `${HOME}/`, '871')).toBe(
-      '/home/kc/.config/systemd/user/bgos-agent-871.service',
+      '/home/user/.config/systemd/user/bgos-agent-871.service',
     )
   })
 
@@ -279,7 +279,7 @@ describe('the discovery tier: a supervisor that did not install itself under our
   const JOB = JSON.stringify({
     Label: 'ai.bgos.session.871',
     ProgramArguments: ['/bin/bash', `${HOME}/.bgos-session-871/keepalive.sh`],
-    WorkingDirectory: `${HOME}/Voxor/Vexa`,
+    WorkingDirectory: `${HOME}/Projects/Agent-Q`,
   })
 
   function host(files: Record<string, string>, loaded: string[]) {
@@ -307,7 +307,7 @@ describe('the discovery tier: a supervisor that did not install itself under our
     platform: 'darwin',
     home: HOME,
     assistantId: '871',
-    cwd: `${HOME}/Voxor/Vexa`,
+    cwd: `${HOME}/Projects/Agent-Q`,
     pidAlive: () => false,
     ...host({ [PLIST]: JOB }, ['ai.bgos.session.871']),
   }
@@ -548,7 +548,7 @@ describe('resolveSupervision consumes a declared service authority', () => {
 })
 
 describe('service ownership: a job is a restart authority only when it holds this process', () => {
-  // Pids are the live control taken on the dev Mac on 2026-09-12: argus's
+  // Pids are the live control taken on the dev Mac on 2026-09-12: one agent's
   // daemon (240) chains to 99136, the main pid of ai.bgos.agent.1050, so that
   // job owns it; the BGOS daemon (52214) chains through a detached tmux (798)
   // to launchd, and the keepalive job it declared (97998) is nowhere in it.
@@ -609,7 +609,7 @@ describe('service ownership: a job is a restart authority only when it holds thi
     const running = [
       'gui/501/ai.bgos.agent.1050 = {',
       '\tactive count = 1',
-      '\tpath = /Users/kc/Library/LaunchAgents/ai.bgos.agent.1050.plist',
+      '\tpath = /Users/user/Library/LaunchAgents/ai.bgos.agent.1050.plist',
       '\tstate = running',
       '',
       '\tprogram = /bin/bash',
@@ -811,7 +811,7 @@ describe('decideSupervisorWrite: the boot writer decision', () => {
 // ---------------------------------------------------------------------------
 // The keepalive tier (2026-09-13). A keepalive SCRIPT launches claude inside a
 // DETACHED tmux session, so the script's pid is never in the daemon's
-// ancestry: measured live on KC's Mac on 2026-09-13, a session's chain is
+// ancestry: measured live on the owner's Mac on 2026-09-13, a session's chain is
 // claude > expect > tmux server > launchd, and the keepalive pids (33108,
 // 33150, 33154) appear in none of them. The binding that DOES hold is the
 // claude pid the keepalive launched, which is the daemon's own ancestor and
@@ -822,7 +822,7 @@ describe('the keepalive tier: a launcher that starts the session in a detached t
   const KEEPALIVE_PID = 33108
   const CLAUDE_PID = 35759
   const OWN_PID = 63948
-  /** Measured on KC's Mac: the daemon sits under claude > expect > tmux > launchd. */
+  /** Measured on the owner's Mac: the daemon sits under claude > expect > tmux > launchd. */
   const TREE: Record<number, number> = {
     [OWN_PID]: CLAUDE_PID,
     [CLAUDE_PID]: 35755,
@@ -833,7 +833,7 @@ describe('the keepalive tier: a launcher that starts the session in a detached t
    *  (an absolute path for a path-launched binary). */
   const COMM: Record<number, string> = {
     [OWN_PID]: '/opt/homebrew/bin/bun',
-    [CLAUDE_PID]: '/Users/fitecho/.local/bin/claude',
+    [CLAUDE_PID]: '/Users/person/.local/bin/claude',
     35755: '/usr/bin/expect',
     798: '/opt/homebrew/bin/tmux',
   }
@@ -867,7 +867,7 @@ describe('the keepalive tier: a launcher that starts the session in a detached t
     // only through this file; a rename or a field drop on one side is a
     // silently dead restart authority.
     expect(KEEPALIVE_MARKER_FILE).toBe(KEEPALIVE_MARKER_FILE_NAME)
-    expect(markerPath).toBe('/home/kc/.bgos-agent/910/keepalive.json')
+    expect(markerPath).toBe('/home/user/.bgos-agent/910/keepalive.json')
     expect(parseKeepaliveMarker(body)).toEqual({
       pid: KEEPALIVE_PID,
       claudePid: CLAUDE_PID,
@@ -1013,7 +1013,7 @@ describe('the keepalive tier: a launcher that starts the session in a detached t
   // caller that forgets the anchor gets no keepalive tier) and not one line.
   // The ancestry check itself is pinned by the foreign-marker test above.
   test('a shared ancestor is not our session: the tmux server is refused', () => {
-    // Measured on KC's Mac 2026-09-13: ONE tmux server (798) is a strict
+    // Measured on the owner's Mac 2026-09-13: ONE tmux server (798) is a strict
     // ancestor of EVERY session on the host, so an ancestry test alone lets a
     // marker naming 798 bind to all nine daemons at once, and the restart would
     // SIGTERM the tmux server and take the whole fleet down mid-turn. Being an
@@ -1036,7 +1036,7 @@ describe('the keepalive tier: a launcher that starts the session in a detached t
   })
 
   test('isKeepaliveSessionProcess: only a claude binary, by basename', () => {
-    expect(isKeepaliveSessionProcess('/Users/fitecho/.local/bin/claude')).toBe(true)
+    expect(isKeepaliveSessionProcess('/Users/person/.local/bin/claude')).toBe(true)
     expect(isKeepaliveSessionProcess('claude')).toBe(true)
     expect(isKeepaliveSessionProcess('/opt/homebrew/bin/tmux')).toBe(false)
     expect(isKeepaliveSessionProcess('/usr/bin/expect')).toBe(false)
@@ -1102,7 +1102,7 @@ describe('the keepalive tier: a launcher that starts the session in a detached t
 })
 
 describe('bin/hoai-keepalive-marker: the writer a keepalive script calls', () => {
-  const HOME_2 = '/home/kc'
+  const HOME_2 = '/home/user'
   const at = '2026-09-13T04:05:06.000Z'
 
   test('a complete invocation writes the file the daemon reads, parseable', () => {
@@ -1118,12 +1118,12 @@ describe('bin/hoai-keepalive-marker: the writer a keepalive script calls', () =>
     // every host, not only on the one whose path.join matches the home.
     const winHome = decideKeepaliveMarkerWrite({
       argv: ['--assistant', '910', '--keepalive-pid', '33108', '--claude-pid', '35759'],
-      home: 'C:\\Users\\kc',
+      home: 'C:\\Users\\user',
       startedAt: at,
     })
     if (winHome.action !== 'write') throw new Error('unreachable')
-    expect(winHome.path).toBe(keepaliveMarkerPath('C:\\Users\\kc', '910')!)
-    expect(winHome.path).toBe('C:\\Users\\kc\\.bgos-agent\\910\\keepalive.json')
+    expect(winHome.path).toBe(keepaliveMarkerPath('C:\\Users\\user', '910')!)
+    expect(winHome.path).toBe('C:\\Users\\user\\.bgos-agent\\910\\keepalive.json')
     // The end-to-end mirror: what bin writes is exactly what lib accepts.
     expect(parseKeepaliveMarker(decision.body)).toEqual({
       pid: 33108,

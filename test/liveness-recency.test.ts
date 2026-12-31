@@ -1,7 +1,7 @@
 /**
  * Liveness recency (0.39.3): a session that was live and then stopped.
  *
- * THE CASE. 2026-09-12, the Data agent (assistant 900). Its session made its
+ * THE CASE. 2026-09-12, one agent (assistant 900). Its session made its
  * last bgos tool call at 07:49Z (a reply), then a queued /exit wedged it. The
  * daemon stayed connected and heartbeating for the next 12h47m: 13 hourly
  * wakes and 2 owner messages queued unanswered, ONE reply-overdue line at

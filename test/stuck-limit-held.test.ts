@@ -1,6 +1,6 @@
 /**
  * A usage limit stop stands until the agent truly answers again (BGOS mission
- * 559 goal 2, lane stuckfix2, Data's ruling R1). The review of stucklimit1
+ * 559 goal 2, lane stuckfix2, the reviewer's ruling R1). The review of stucklimit1
  * (REPORT-RVSTUCKLIMIT1) found three ways the plugin let a stop that was still
  * on the screen read as over:
  *
@@ -868,7 +868,7 @@ function walkedSources(extra: Record<string, string>): Record<string, string> {
  *     and HTTP parser this way. Any other use of either name, a computed
  *     specifier or a relative one included, is still a loader.
  *
- * SCOPE (Data's ruling, lane stuckfix10, after the guard's third round of new
+ * SCOPE (the reviewer's ruling, lane stuckfix10, after the guard's third round of new
  * bypasses): this guard's job is to catch an honest mistake, such as a second
  * plain import of the store or a direct write of the held file (by its name,
  * split or not, in JS and TS or in any other code the plugin ships, its
@@ -1368,7 +1368,7 @@ test('stuckfix10 (c): another lib file that names the file helpers is refused, w
   assert.ok(problems.includes('lib/held-copy.ts: names readHeldLimitFile'), problems.join('\n'))
 })
 
-test("stuckfix10 (Data's ruling 2): the door guard's header states its scope, honest mistakes, not deliberate obfuscation", () => {
+test("stuckfix10 (the reviewer's ruling 2): the door guard's header states its scope, honest mistakes, not deliberate obfuscation", () => {
   const self = readFileSync(new URL(import.meta.url), 'utf8')
   const at = self.indexOf('\nfunction heldStoreModuleProblems(')
   assert.ok(at > 0)
@@ -1386,7 +1386,7 @@ test("stuckfix10 (Data's ruling 2): the door guard's header states its scope, ho
   }
 })
 
-// Lane stuckfix11, REPORT-RVSTUCKLIMIT11 J1, Data's ruling 1: the bash
+// Lane stuckfix11, REPORT-RVSTUCKLIMIT11 J1, the reviewer's ruling 1: the bash
 // supervisor (bin/bgos-agent) works in the agent's state folder
 // (~/.bgos-agent/<id>), which held the held file too, and already removes a
 // stale file there by name on a reinstall. The held file now has a folder of

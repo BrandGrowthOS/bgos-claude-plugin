@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 import { buildInboundChannel } from '../lib/inbound-channel.ts'
 
-// KC 2026-11-05: a reply to a message reached the agent with no quote. The
+// The owner, 2026-11-05: a reply to a message reached the agent with no quote. The
 // backend serves `reply_to` { message_id, text, sender, files } on the agent
 // poll (integrations.controller.ts); buildInboundChannel read none of it.
 
@@ -94,7 +94,7 @@ test('a peer agent message and a system card never gain a quote block', () => {
     senderType: 'agent',
     agentOrigin: {
       sourceAssistantId: 900,
-      sourceName: 'Data',
+      sourceName: 'Agent-O',
       targetAssistantId: 1050,
       peerConversationId: 1,
       messageId: 194400,

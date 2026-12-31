@@ -88,7 +88,7 @@ function startHost(agentRoot: string, choice: string) {
   const core: any = new BrowserHostCore({ pool, browserTools: tools, deviceLabel: 'box-1', gates })
   const call = async (assistantId: unknown, name: string, args: Record<string, unknown> = {}) => {
     try {
-      const r = await core.callTool({ assistantId, principal: OWNER, assistantName: 'Data' }, name, args)
+      const r = await core.callTool({ assistantId, principal: OWNER, assistantName: 'Agent-O' }, name, args)
       return { isError: r.isError === true, text: (r.content ?? []).map((c: any) => c.text ?? '').join('\n') }
     } catch (err: any) {
       // A call with no usable id never gets a browser: refused, not run.

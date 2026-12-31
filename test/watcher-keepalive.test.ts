@@ -55,19 +55,19 @@ import { decideComputerRestart } from '../lib/idle-update.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks, type FakeAgentTaskOptions, type FakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
-const HOME = '/Users/kc'
+const HOME = '/Users/user'
 const CONFIG = `${HOME}/.claude`
 const OLD_ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.62.0`
 const ROOT = `${CONFIG}/plugins/cache/hoai/hoai/0.62.1`
 const T0 = Date.parse('2026-10-06T19:00:00.000Z')
 const MIN = 60_000
-const AVA = `${HOME}/hoai-agents/ava`
-const GURU = `${HOME}/hoai-agents/guru`
+const AGENT_A = `${HOME}/hoai-agents/agent-a`
+const AGENT_B = `${HOME}/hoai-agents/agent-b`
 // The HOME ids the per-agent service names carry (board row d6198bb6): watcherHomeId in
 // lib/watcher-service.mjs, the first 8 hex of sha256 of the canonical HOME, computed once and
-// pinned here so a change to that hashing fails by name. '/Users/kc' (darwin, linux) -> 5156882f;
+// pinned here so a change to that hashing fails by name. '/Users/user' (darwin, linux) -> 1f3f5235;
 // 'C:\Users\user' (win32, hashed as c:\users\user) -> f46cb28a.
-const HID = '5156882f'
+const HID = '1f3f5235'
 const WHID = 'f46cb28a'
 /** The Windows HOME the win32 tests run in (its id is WHID). */
 const WHOME = 'C:\\Users\\user'
@@ -305,7 +305,7 @@ function recorder(opts: { ps?: string | null; lsof?: string; lsofCode?: number |
     if (file === 'powershell.exe' && args.includes('-Command') && opts.win32Ps != null) return { code: 0, stdout: opts.win32Ps, stderr: '', error: null, timedOut: false }
     if (file === 'ps') return opts.ps == null ? { code: 1, stdout: '', stderr: 'ps: denied', error: null, timedOut: false } : { code: 0, stdout: opts.ps, stderr: '', error: null, timedOut: false }
     if (file === 'lsof') return { code: opts.lsofCode === undefined ? 0 : opts.lsofCode, stdout: opts.lsof ?? '', stderr: '', error: null, timedOut: opts.lsofCode === null }
-    if (file === 'bash') return { code: opts.bashCode ?? 0, stdout: '', stderr: opts.bashCode ? `x  no .mcp.json in ${GURU} and no creds given` : '', error: null, timedOut: false }
+    if (file === 'bash') return { code: opts.bashCode ?? 0, stdout: '', stderr: opts.bashCode ? `x  no .mcp.json in ${AGENT_B} and no creds given` : '', error: null, timedOut: false }
     if (file === 'launchctl' && args[0] === 'print') return { code: 0, stdout: ownLaunchdPrint(String(args[1])), stderr: '', error: null, timedOut: false }
     if (file === 'launchctl') return { code: opts.launchctlCode ?? 0, stdout: '', stderr: '', error: null, timedOut: false }
     if (file === 'systemctl' && args.includes('show')) {
@@ -411,7 +411,7 @@ function agentWrites(fs: MemoryFs) {
 // -- consent ---------------------------------------------------------------------------------------
 
 test('disabled: the switch off means NO act at all (no install, no restart, no kill, no spawn, no agent file), even with work to do; the one command it starts is the read only process listing of the deaf watch', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
   const before = agentWrites(fs).sort()
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
@@ -443,7 +443,7 @@ test('saved list, 15 min limit: a stopped agent with no supervisor is installed 
     [14, 1, ['912', 'installing', 'installed']],
     [16, 0, ['912', 'installing', LIST_OLD]],
   ] as const) {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
     saveList(fs, age * MIN)
     const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
     const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { fetchKeepAlive: serverDown() }).ctx as any)
@@ -458,7 +458,7 @@ test('saved list, 15 min limit: a generation 1 supervisor whose agent is stopped
     [14, 1, ['912', 'restarted', 'reinstall']],
     [16, 0, ['912', 'upgrade_pending', LIST_OLD]],
   ] as const) {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }])
     saveList(fs, age * MIN)
     const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
     const clock = fakeClock()
@@ -480,7 +480,7 @@ test('saved list, 1 h limit: an agent that RUNS is restarted from a 59 min old l
     [59, 'cache', KICKSTART_912, [['912', 'restarted', 'service']]],
     [61, 'none', [], []],
   ] as const) {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
     saveList(fs, age * MIN)
     const rec = recorder({ ps: IDLE_PS })
     const clock = fakeClock()
@@ -494,7 +494,7 @@ test('saved list, 1 h limit: an agent that RUNS is restarted from a 59 min old l
 
 test('saved list: its age is read again right before each act, so a sweep that runs long never acts past a limit', async () => {
   // 14 min old when the sweep starts; agent 7's install takes 5 min, so stopped agent 912 is not started after it.
-  const starts = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }, { id: '7', cwd: GURU, service: 'none' }])
+  const starts = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }, { id: '7', cwd: AGENT_B, service: 'none' }])
   saveList(starts, 14 * MIN, { assistantIds: ['7', '912'] })
   const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
   const clock = fakeClock()
@@ -506,7 +506,7 @@ test('saved list: its age is read again right before each act, so a sweep that r
   assert.deepEqual(rowsOf(first), [['7', 'installing', 'installed'], ['912', 'upgrade_pending', LIST_OLD]])
   assert.equal(rec.calls.filter((c) => c.file === 'bash').length, 1)
   // 59.5 min old when the sweep starts; the process listing takes 1 min, so running agent 912 is not restarted after it.
-  const restarts = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const restarts = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   saveList(restarts, 59.5 * MIN)
   const rec2 = recorder({ ps: IDLE_PS })
   const clock2 = fakeClock()
@@ -520,7 +520,7 @@ test('saved list: its age is read again right before each act, so a sweep that r
 })
 
 test('saved list: after 1 h with no good answer the sweep holds and its log says why, once, until a good answer ends the hold', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
   saveList(fs, 59 * MIN)
   const rec = recorder({ ps: psLine(1, 0, '/sbin/launchd') })
   const clock = fakeClock()
@@ -565,7 +565,7 @@ test('saved list: the owner window settings outlive the hold for as long as they
 })
 
 test('consent: a failed fetch with no cache is OFF; with a young enough cache the cached list is acted on', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   const down = consent(null, false, 0)
@@ -585,7 +585,7 @@ test('consent: a failed fetch with no cache is OFF; with a young enough cache th
 
 test('consent: a 401 or 403 (the pairing was revoked) is a definitive OFF, never the cache; the cache is overwritten so a later outage cannot revive it', async () => {
   for (const status of [401, 403]) {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
     saveList(fs, 5 * MIN)
     const rec = recorder({ ps: IDLE_PS })
     const clock = fakeClock()
@@ -689,24 +689,24 @@ test('installProductSupervisor (shared by the sweep and create_agent): win32 reg
   for (const c of calls) assert.equal(c.opts?.timeoutMs, RESTART_EXEC_TIMEOUT_MS, `${actionOf(c)} is bounded (no start)`)
   assert.equal(wrapped, 1, 'the win32 install (no start) runs inside run, once')
   calls.length = 0
-  const posix = await installProductSupervisor({ ...base, platform: 'darwin', home: '/Users/kc', env: { PATH: '/usr/bin' }, nodePath: '/opt/homebrew/bin/node', pluginRoot: '/root', cwd: '/Users/kc/hoai-agents/wolf' } as any)
+  const posix = await installProductSupervisor({ ...base, platform: 'darwin', home: '/Users/user', env: { PATH: '/usr/bin' }, nodePath: '/opt/homebrew/bin/node', pluginRoot: '/root', cwd: '/Users/user/hoai-agents/agent-j' } as any)
   // bgos-agent printed no `service note:` line: no notes ride out.
   assert.deepEqual(posix, { ok: true, message: 'installed', notes: [] })
-  assert.deepEqual(calls.map((c) => [c.file, ...c.args]), [['bash', '/root/bin/bgos-agent', 'install', '--assistant', '55', '--dir', '/Users/kc/hoai-agents/wolf', '--always-on', '--no-clone']])
+  assert.deepEqual(calls.map((c) => [c.file, ...c.args]), [['bash', '/root/bin/bgos-agent', 'install', '--assistant', '55', '--dir', '/Users/user/hoai-agents/agent-j', '--always-on', '--no-clone']])
   assert.equal(calls[0]!.opts.env.PATH, '/opt/homebrew/bin:/usr/bin')
   assert.equal(calls[0]!.opts.timeoutMs, INSTALL_TIMEOUT_MS)
   assert.deepEqual(await installProductSupervisor({ ...base, platform: 'linux', pluginRoot: null } as any), { ok: false, message: 'plugin_root_unknown' })
 })
 
 test('supervise: a cleared agent with no supervisor gets exactly ONE bgos-agent install from the CURRENT plugin root', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }, { id: '300', cwd: GURU, service: 'none' }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }, { id: '300', cwd: AGENT_B, service: 'none' }])
   const rec = recorder({ ps: IDLE_PS })
   const { ctx } = ctxFor(fs, rec, fakeClock())
   const report = await runKeepAliveSweep(ctx as any)
   const bash = rec.calls.filter((c) => c.file === 'bash')
-  assert.deepEqual(bash.map((c) => c.args), [[`${ROOT}/bin/bgos-agent`, 'install', '--assistant', '912', '--dir', AVA, '--always-on', '--no-clone']])
+  assert.deepEqual(bash.map((c) => c.args), [[`${ROOT}/bin/bgos-agent`, 'install', '--assistant', '912', '--dir', AGENT_A, '--always-on', '--no-clone']])
   assert.equal(bash[0]!.opts.timeoutMs, INSTALL_TIMEOUT_MS)
-  assert.deepEqual(supervisorInstallCommand({ pluginRoot: ROOT, assistantId: '912', cwd: AVA }), { file: 'bash', args: bash[0]!.args })
+  assert.deepEqual(supervisorInstallCommand({ pluginRoot: ROOT, assistantId: '912', cwd: AGENT_A }), { file: 'bash', args: bash[0]!.args })
   // 300 is on disk but the backend did not clear it: nothing, not even a report row.
   assert.deepEqual(report.agents.map((a: any) => [a.id, a.state, a.reason ?? null]), [['912', 'installing', 'installed']])
   assert.deepEqual(rec.kills, [])
@@ -714,10 +714,10 @@ test('supervise: a cleared agent with no supervisor gets exactly ONE bgos-agent 
 
 test('supervise (supervisor F3): the install runs with the agent\'s own node dir (its launch recipe) and the watcher\'s node dir FIRST on PATH, so it bakes the node the agent really uses', async () => {
   const NVM = `${HOME}/.nvm/versions/node/v22.1.0/bin`
-  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
   fs.writeFile(
     `${HOME}/.bgos-agent/912/launch.json`,
-    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: `${NVM}/node`, startedAt: 'x', pid: null })),
+    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: `${NVM}/node`, startedAt: 'x', pid: null })),
   )
   fs.writeFile(`${NVM}/node`, '')
   const rec = recorder({ ps: IDLE_PS })
@@ -727,10 +727,10 @@ test('supervise (supervisor F3): the install runs with the agent\'s own node dir
   assert.equal(bash.length, 1)
   assert.equal(bash[0]!.opts.env.PATH, `${NVM}:/opt/watcher-node/bin:/usr/local/bin:/usr/bin:/bin`)
   // A recipe node that is gone is not put on PATH; a dir already there is not repeated.
-  const gone = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  const gone = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
   gone.writeFile(
     `${HOME}/.bgos-agent/912/launch.json`,
-    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: `${NVM}/node`, startedAt: 'x', pid: null })),
+    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: `${NVM}/node`, startedAt: 'x', pid: null })),
   )
   const rec2 = recorder({ ps: IDLE_PS })
   await runKeepAliveSweep(ctxFor(gone, rec2, fakeClock(), { nodePath: '/usr/local/bin/node', env: { PATH: '/usr/local/bin:/usr/bin' } }).ctx as any)
@@ -738,7 +738,7 @@ test('supervise (supervisor F3): the install runs with the agent\'s own node dir
 })
 
 test('supervise: no known folder is needs_first_launch; a verified bespoke keepalive is supervised (never a second supervisor, G11)', async () => {
-  const fs = machine([{ id: '912', cwd: null, service: 'none' }, { id: '7', cwd: GURU, service: 'none', keepalive: { pid: 47, claudePid: 57 } }])
+  const fs = machine([{ id: '912', cwd: null, service: 'none' }, { id: '7', cwd: AGENT_B, service: 'none', keepalive: { pid: 47, claudePid: 57 } }])
   const rec = recorder({ ps: IDLE_PS })
   const { ctx } = ctxFor(fs, rec, fakeClock(), { execSync: execSyncFor({ 57: 'claude' }) })
   const report = await runKeepAliveSweep(ctx as any)
@@ -748,7 +748,7 @@ test('supervise: no known folder is needs_first_launch; a verified bespoke keepa
 
 test('supervise (G11): a keepalive.json whose script is alive but whose claude is between two relaunches is supervised: no install beside it', async () => {
   // 47 (the script) is alive; 58 (the claude it names) has just exited.
-  const fs = machine([{ id: '7', cwd: GURU, service: 'none', keepalive: { pid: 47, claudePid: 58 } }])
+  const fs = machine([{ id: '7', cwd: AGENT_B, service: 'none', keepalive: { pid: 47, claudePid: 58 } }])
   const rec = recorder({ ps: IDLE_PS })
   const { ctx } = ctxFor(fs, rec, fakeClock(), { execSync: execSyncFor({ 57: 'claude' }) })
   const report = await runKeepAliveSweep(ctx as any)
@@ -758,7 +758,7 @@ test('supervise (G11): a keepalive.json whose script is alive but whose claude i
 
 test('restart (G11): an update for a keepalive that is declared but NOT verified waits: no SIGTERM, no service kick, no relaunch of our own', async () => {
   // The bespoke loop has relaunched claude as 57; keepalive.json still names the old 58.
-  const fs = machine([{ id: '7', cwd: GURU, service: 'none', keepalive: { pid: 47, claudePid: 58 }, state: { pid: 4100, claudePid: 57 } }])
+  const fs = machine([{ id: '7', cwd: AGENT_B, service: 'none', keepalive: { pid: 47, claudePid: 58 }, state: { pid: 4100, claudePid: 57 } }])
   const ps = [psLine(1, 0, '/sbin/launchd'), psLine(47, 1, '/bin/bash keepalive.sh'), psLine(57, 47, 'claude --x')].join('\n')
   const rec = recorder({ ps })
   const { ctx } = ctxFor(fs, rec, fakeClock(), { execSync: execSyncFor({ 57: 'claude' }) })
@@ -771,7 +771,7 @@ test('restart (G11): an update for a keepalive that is declared but NOT verified
 })
 
 test('supervise: a failed install is reported (scrubbed, bounded) and retried at most once an hour; one install per sweep', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }, { id: '7', cwd: GURU, service: 'none' }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }, { id: '7', cwd: AGENT_B, service: 'none' }])
   const rec = recorder({ ps: IDLE_PS, bashCode: 1 })
   const clock = fakeClock()
   const { ctx } = ctxFor(fs, rec, clock, { scrub: (l: string) => l.split(HOME).join('~') })
@@ -779,7 +779,7 @@ test('supervise: a failed install is reported (scrubbed, bounded) and retried at
   assert.equal(rec.calls.filter((c) => c.file === 'bash').length, 1, 'one install per sweep')
   const byId = Object.fromEntries(first.agents.map((a: any) => [a.id, a]))
   assert.equal(byId['7'].state, 'failed')
-  assert.match(byId['7'].reason, /^install_failed:bgos-agent install rc 1: x no \.mcp\.json in ~\/hoai-agents\/guru/)
+  assert.match(byId['7'].reason, /^install_failed:bgos-agent install rc 1: x no \.mcp\.json in ~\/hoai-agents\/agent-b/)
   assert.equal(byId['7'].reason.includes(HOME), false, 'the home path never leaves the machine')
   assert.ok(byId['7'].reason.length <= 120)
   assert.equal(byId['912'].reason, 'one_install_per_sweep')
@@ -795,7 +795,7 @@ test('supervise: a failed install is reported (scrubbed, bounded) and retried at
 // -- the safe moment ----------------------------------------------------------------------------
 
 test('safe moment: a background job under claude => waiting_idle background_job and NO restart (finding 9)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: JOB_PS })
   const { ctx } = ctxFor(fs, rec, fakeClock())
   const report = await runKeepAliveSweep(ctx as any)
@@ -806,7 +806,7 @@ test('safe moment: a background job under claude => waiting_idle background_job 
 })
 
 test('safe moment: an unreadable process table never restarts (process_tree_unreadable)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: null })
   const { ctx } = ctxFor(fs, rec, fakeClock())
   const report = await runKeepAliveSweep(ctx as any)
@@ -815,7 +815,7 @@ test('safe moment: an unreadable process table never restarts (process_tree_unre
 })
 
 test('safe moment: a turn in flight waits; after 24 h of waiting the entry carries waitingSince ("or ask")', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { turnInFlight: true } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { turnInFlight: true } }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   const { ctx } = ctxFor(fs, rec, clock)
@@ -834,7 +834,7 @@ test('safe moment: a turn in flight waits; after 24 h of waiting the entry carri
 })
 
 test('safe moment: a running thread turn or By the way fork holds an update, and the restart goes ahead once the work is over', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { threadWork: 1 } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { threadWork: 1 } }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
@@ -850,7 +850,7 @@ test('safe moment: a running thread turn or By the way fork holds an update, and
 })
 
 test('safe moment: a daemon from before thread work publishes no count, and the sweep reads that as none, as it always has', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
@@ -860,7 +860,7 @@ test('safe moment: a daemon from before thread work publishes no count, and the 
 })
 
 test('safe moment: a turn flag that has been quiet for 3 h with no job under claude is stale: the NORMAL restart path, never a kill', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { turnInFlight: true, lastActivityAt: new Date(T0 - 180 * MIN).toISOString() } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { turnInFlight: true, lastActivityAt: new Date(T0 - 180 * MIN).toISOString() } }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
@@ -870,7 +870,7 @@ test('safe moment: a turn flag that has been quiet for 3 h with no job under cla
   assert.deepEqual(rec.kills, [])
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
   // The same flag with a job still running under claude is a live turn.
-  const busy = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { turnInFlight: true, lastActivityAt: new Date(T0 - 180 * MIN).toISOString() } }])
+  const busy = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { turnInFlight: true, lastActivityAt: new Date(T0 - 180 * MIN).toISOString() } }])
   const busyRec = recorder({ ps: JOB_PS })
   const held = await runKeepAliveSweep(ctxFor(busy, busyRec, fakeClock()).ctx as any)
   assert.deepEqual(held.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'turn_in_flight']])
@@ -879,13 +879,13 @@ test('safe moment: a turn flag that has been quiet for 3 h with no job under cla
 
 test('safe moment: a fresh state WITHOUT the hook turn signal is judged by the legacy 30 min window (its turnInFlight=false is unknown, not idle)', async () => {
   const quiet15 = { lastActivityAt: new Date(T0 - 15 * MIN).toISOString() }
-  const unsignalled = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { ...quiet15, turnSignal: 'none' } }])
+  const unsignalled = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { ...quiet15, turnSignal: 'none' } }])
   const held = recorder({ ps: IDLE_PS })
   const report = await runKeepAliveSweep(ctxFor(unsignalled, held, fakeClock()).ctx as any)
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'recent_activity']])
   assert.equal(held.calls.some((c) => c.file === 'launchctl'), false)
   // The same quiet with the signal is idle: the 10 min window.
-  const signalled = machine([{ id: '912', cwd: AVA, service: 'canonical', state: quiet15 }])
+  const signalled = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: quiet15 }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   answerProbes(signalled, clock, ['912'])
@@ -896,7 +896,7 @@ test('safe moment: a fresh state WITHOUT the hook turn signal is judged by the l
 // -- restart -------------------------------------------------------------------------------------
 
 test('restart: idle + update_pending => restart through the canonical service, then verify the channel is live', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
@@ -915,7 +915,7 @@ test('restart: idle + update_pending => restart through the canonical service, t
   assert.deepEqual(rec.kills, [])
   // The job bin/bgos-agent installs now carries this HOME's id (board row d6198bb6): the same
   // restart, read back and kicked under that label.
-  const scoped = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { scoped: true })
+  const scoped = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { scoped: true })
   const scopedRec = recorder({ ps: IDLE_PS })
   const scopedClock = fakeClock()
   answerProbes(scoped, scopedClock, ['912'])
@@ -934,7 +934,7 @@ const runShPath = (id: string) => `${HOME}/.bgos-agent/${id}/run.sh`
 
 for (const platform of ['darwin', 'linux']) {
   test(`start script (${platform}): a kept agent installed with 0.92.53 gets this version's run.sh in place, and nothing is restarted for it`, async () => {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { runningVersion: '0.62.1' } }], { platform, bgosAgent: REAL_BGOS_AGENT, scoped: true })
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { runningVersion: '0.62.1' } }], { platform, bgosAgent: REAL_BGOS_AGENT, scoped: true })
     fs.writeFile(runShPath('912'), runShOf('912', OLD_RUN_SH_BODY))
     const rec = recorder({ ps: IDLE_PS })
     const { ctx } = ctxFor(fs, rec, fakeClock())
@@ -947,7 +947,7 @@ for (const platform of ['darwin', 'linux']) {
 }
 
 test('start script: an update\'s own restart already reads the new run.sh', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { bgosAgent: REAL_BGOS_AGENT, scoped: true })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { bgosAgent: REAL_BGOS_AGENT, scoped: true })
   fs.writeFile(runShPath('912'), runShOf('912', OLD_RUN_SH_BODY))
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
@@ -967,8 +967,8 @@ test('start script: an update\'s own restart already reads the new run.sh', asyn
 test('start script: an agent the owner does not keep running is never touched, and neither is a script changed by hand', async () => {
   const fs = machine(
     [
-      { id: '912', cwd: AVA, service: 'canonical', state: { runningVersion: '0.62.1' } },
-      { id: '913', cwd: GURU, service: 'canonical', state: { runningVersion: '0.62.1' } },
+      { id: '912', cwd: AGENT_A, service: 'canonical', state: { runningVersion: '0.62.1' } },
+      { id: '913', cwd: AGENT_B, service: 'canonical', state: { runningVersion: '0.62.1' } },
     ],
     { bgosAgent: REAL_BGOS_AGENT, scoped: true },
   )
@@ -984,8 +984,8 @@ test('start script: an agent the owner does not keep running is never touched, a
 test('start script: one from an older supervisor, or with no service of ours to start it, is left for the reinstall', async () => {
   const fs = machine(
     [
-      { id: '912', cwd: AVA, service: 'canonical', generation: '1', state: { runningVersion: '0.62.1' } },
-      { id: '913', cwd: GURU, service: 'none', state: { runningVersion: '0.62.1' } },
+      { id: '912', cwd: AGENT_A, service: 'canonical', generation: '1', state: { runningVersion: '0.62.1' } },
+      { id: '913', cwd: AGENT_B, service: 'none', state: { runningVersion: '0.62.1' } },
     ],
     { bgosAgent: REAL_BGOS_AGENT, scoped: true },
   )
@@ -1006,7 +1006,7 @@ function waitingBehind(fs: MemoryFs, id: string, at: number, outcome = 'waiting-
 }
 
 test('restart (D4): a live hoai launcher with the canonical supervisor waiting behind it is restarted through the MARKER, never a kickstart of the waiting run.sh', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   // The person's own `hoai` (pid 4100, claude's parent) holds the folder; run.sh waits.
   fs.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 4100, capabilities: ['relaunch'], startedAt: 'x' }))
   waitingBehind(fs, '912', T0 - 5_000)
@@ -1022,11 +1022,11 @@ test('restart (D4): a live hoai launcher with the canonical supervisor waiting b
 })
 
 test('restart (design): the canonical v2 service\'s OWN live hoai is restarted through the service (hoai itself moves onto the installed code), never only its claude', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   fs.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
   const ps = [
     psLine(1, 0, '/sbin/launchd'),
-    psLine(2900, 1, `tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c ${AVA} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
+    psLine(2900, 1, `tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c ${AGENT_A} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
     psLine(3000, 2900, `node ${OLD_ROOT}/bin/hoai-core.mjs`),
     psLine(5912, 3000, 'claude --resume 8c1f0000-0000-4000-8000-000000000001'),
     psLine(4912, 5912, `node ${OLD_ROOT}/server.ts`),
@@ -1040,15 +1040,15 @@ test('restart (design): the canonical v2 service\'s OWN live hoai is restarted t
   assert.equal(rec.calls.filter((c) => c.file === 'ps').length, 1, 'the sweep hands its own listing to the ladder')
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
   // The job bin/bgos-agent installs now carries this HOME's id, and so does the tmux socket and
-  // session its run.sh starts hoai on (board row d6198bb6). HID is watcherHomeId('/Users/kc',
-  // 'darwin'), pinned as the literal 5156882f: the sweep judges the socket for the ROW's platform
+  // session its run.sh starts hoai on (board row d6198bb6). HID is watcherHomeId('/Users/user',
+  // 'darwin'), pinned as the literal 1f3f5235: the sweep judges the socket for the ROW's platform
   // (launcherIsServiceChild takes it), whatever host runs this file. The same own live hoai is
   // read back and kicked under that label, never only its claude.
-  const scoped = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { scoped: true })
+  const scoped = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { scoped: true })
   scoped.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
   const scopedPs = [
     psLine(1, 0, '/sbin/launchd'),
-    psLine(2900, 1, `tmux -L hoai-912-home-5156882f new-session -d -s hoai-912-home-5156882f -x 200 -y 50 -c ${AVA} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
+    psLine(2900, 1, `tmux -L hoai-912-home-1f3f5235 new-session -d -s hoai-912-home-1f3f5235 -x 200 -y 50 -c ${AGENT_A} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
     psLine(3000, 2900, `node ${OLD_ROOT}/bin/hoai-core.mjs`),
     psLine(5912, 3000, 'claude --resume 8c1f0000-0000-4000-8000-000000000001'),
     psLine(4912, 5912, `node ${OLD_ROOT}/server.ts`),
@@ -1057,7 +1057,7 @@ test('restart (design): the canonical v2 service\'s OWN live hoai is restarted t
   const scopedClock = fakeClock()
   answerProbes(scoped, scopedClock, ['912'])
   const scopedReport = await runKeepAliveSweep(ctxFor(scoped, scopedRec, scopedClock, { pidAlive: (pid: number) => [3000, 4912, 5912].includes(pid) }).ctx as any)
-  assert.deepEqual(scopedRec.calls.filter((c) => c.file === 'launchctl').map((c) => c.args), [['print', 'gui/501/ai.bgos.agent.912.home-5156882f'], ['kickstart', '-k', 'gui/501/ai.bgos.agent.912.home-5156882f']])
+  assert.deepEqual(scopedRec.calls.filter((c) => c.file === 'launchctl').map((c) => c.args), [['print', 'gui/501/ai.bgos.agent.912.home-1f3f5235'], ['kickstart', '-k', 'gui/501/ai.bgos.agent.912.home-1f3f5235']])
   assert.equal(scoped.files.has(`${HOME}/.bgos-agent/912/restart-requested.json`), false, 'scoped: no marker')
   assert.equal(scopedRec.calls.filter((c) => c.file === 'ps').length, 1, 'scoped: the sweep hands its own listing to the ladder')
   assert.deepEqual(scopedReport.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
@@ -1065,11 +1065,11 @@ test('restart (design): the canonical v2 service\'s OWN live hoai is restarted t
 
 test('restart (design): a job the agent started on its OWN tmux server (`tmux new-session -d`, outside claude\'s tree) keeps the marker: the service restart would kill that server, and the job with it', async () => {
   for (const platform of ['darwin', 'linux']) {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform })
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform })
     fs.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
     const ps = [
       psLine(1, 0, platform === 'linux' ? '/sbin/init' : '/sbin/launchd', undefined, 0),
-      psLine(2900, 1, platform === 'linux' ? 'tmux: server (/tmp/tmux-501/hoai-912)' : `tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c ${AVA} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
+      psLine(2900, 1, platform === 'linux' ? 'tmux: server (/tmp/tmux-501/hoai-912)' : `tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c ${AGENT_A} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
       psLine(3000, 2900, `node ${OLD_ROOT}/bin/hoai-core.mjs`),
       psLine(5912, 3000, 'claude --resume 8c1f0000-0000-4000-8000-000000000001'),
       psLine(4912, 5912, `node ${OLD_ROOT}/server.ts`),
@@ -1086,7 +1086,7 @@ test('restart (design): a job the agent started on its OWN tmux server (`tmux ne
 })
 
 test('restart (D4): a plain hand-run claude the canonical supervisor waits behind is waiting_idle manual_session: no restart, no kill, no attempt spent', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   waitingBehind(fs, '912', T0 - 5_000)
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
@@ -1106,7 +1106,7 @@ test('restart (D4): a plain hand-run claude the canonical supervisor waits behin
 })
 
 test('restart (D4): a generation 1 supervisor waiting behind a hand-run claude is still UPGRADED (the reinstall never touches that session, and the takeover then resumes the pin)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }])
   waitingBehind(fs, '912', T0 - 5_000)
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
@@ -1122,7 +1122,7 @@ test('restart (D4): a launch-status that is not a FRESH wait does not hold the r
     ['an old wait', 'waiting-for-incumbent pids=5912 ', 10 * MIN],
     ['a fresh status that is not a wait', 'starting compact=on', 5_000],
   ] as Array<[string, string, number]>) {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
     waitingBehind(fs, '912', T0 - age, outcome)
     const rec = recorder({ ps: IDLE_PS })
     const clock = fakeClock()
@@ -1134,7 +1134,7 @@ test('restart (D4): a launch-status that is not a FRESH wait does not hold the r
 })
 
 test('restart: a verified keepalive is restarted by SIGTERM to its claudePid ONLY', async () => {
-  const fs = machine([{ id: '7', cwd: GURU, service: 'none', keepalive: { pid: 47, claudePid: 57 }, state: { claudePid: 57, pid: 47 } }])
+  const fs = machine([{ id: '7', cwd: AGENT_B, service: 'none', keepalive: { pid: 47, claudePid: 57 }, state: { claudePid: 57, pid: 47 } }])
   const ps = [psLine(1, 0, '/sbin/launchd'), psLine(57, 1, 'claude --x'), psLine(47, 1, '/bin/bash keepalive.sh')].join('\n')
   const rec = recorder({ ps })
   const clock = fakeClock()
@@ -1148,7 +1148,7 @@ test('restart: a verified keepalive is restarted by SIGTERM to its claudePid ONL
 
 test('restart (F6): a keepalive.json whose claudePid is a live claude that is NOT this agent\'s (a reused pid) is never signalled: keepalive_unverified', async () => {
   // The agent's own claude is 60 (its daemon says so); the stale marker still names 57, now a person's claude elsewhere.
-  const fs = machine([{ id: '7', cwd: GURU, service: 'none', keepalive: { pid: 47, claudePid: 57 }, state: { claudePid: 60, pid: 4100 } }])
+  const fs = machine([{ id: '7', cwd: AGENT_B, service: 'none', keepalive: { pid: 47, claudePid: 57 }, state: { claudePid: 60, pid: 4100 } }])
   const ps = [psLine(1, 0, '/sbin/launchd'), psLine(47, 1, '/bin/bash keepalive.sh'), psLine(60, 47, 'claude --x'), psLine(4000, 1, 'zsh'), psLine(57, 4000, 'claude --y')].join('\n')
   const rec = recorder({ ps })
   const procs: Array<[number, number, number, string]> = [[1, 0, 0, '9-00:00:00'], [47, 1, 501, '02:00:00'], [60, 47, 501, '01:00:00'], [4000, 1, 501, '03:00:00'], [57, 4000, 501, '01:30:00']]
@@ -1162,7 +1162,7 @@ test('restart (F6): the keepalive is verified again right before its SIGTERM; a 
   const FIVE = `${HOME}/hoai-agents/five`
   const fs = machine([
     { id: '5', cwd: FIVE, service: 'none' },
-    { id: '7', cwd: GURU, service: 'none', keepalive: { pid: 47, claudePid: 57 }, state: { claudePid: 57, pid: 47 } },
+    { id: '7', cwd: AGENT_B, service: 'none', keepalive: { pid: 47, claudePid: 57 }, state: { claudePid: 57, pid: 47 } },
   ])
   const ps = [psLine(1, 0, '/sbin/launchd'), psLine(57, 1, 'claude --x'), psLine(47, 1, '/bin/bash keepalive.sh')].join('\n')
   const rec = recorder({ ps })
@@ -1178,19 +1178,19 @@ test('restart (F6): the keepalive is verified again right before its SIGTERM; a 
 })
 
 test('restart: a canonical generation 1 supervisor is upgraded by a reinstall at an idle moment, then verified', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
   const { ctx } = ctxFor(fs, rec, clock)
   const report = await runKeepAliveSweep(ctx as any)
-  assert.deepEqual(rec.calls.filter((c) => c.file === 'bash').map((c) => c.args), [[`${ROOT}/bin/bgos-agent`, 'install', '--assistant', '912', '--dir', AVA, '--always-on', '--no-clone']])
+  assert.deepEqual(rec.calls.filter((c) => c.file === 'bash').map((c) => c.args), [[`${ROOT}/bin/bgos-agent`, 'install', '--assistant', '912', '--dir', AGENT_A, '--always-on', '--no-clone']])
   assert.equal(rec.calls.some((c) => c.file === 'launchctl'), false)
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'reinstall']])
 })
 
 test('a v1 bin/bgos-agent at the current root is never used: no install, no upgrade (it would restart onto a FRESH session, finding 7)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }, { id: '7', cwd: GURU, service: 'none' }], { bgosAgent: BGOS_AGENT_V1 })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }, { id: '7', cwd: AGENT_B, service: 'none' }], { bgosAgent: BGOS_AGENT_V1 })
   const rec = recorder({ ps: IDLE_PS })
   const { ctx } = ctxFor(fs, rec, fakeClock())
   const report = await runKeepAliveSweep(ctx as any)
@@ -1202,13 +1202,13 @@ test('a v1 bin/bgos-agent at the current root is never used: no install, no upgr
 })
 
 test('restart: a daemon too old to publish its state is judged by time (claude found by cwd, started before the install landed, 30 min quiet)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: null }], { lastUpdated: '2026-10-06T18:30:00.000Z' })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: null }], { lastUpdated: '2026-10-06T18:30:00.000Z' })
   // claude 5912 started 18:00 local, the install landed 18:30Z: the test pins local
   // time to the same instant as the fixture's lstart so the comparison is exact.
   const startLocal = new Date(Date.parse('2026-10-06T18:00:00.000Z'))
   const lstart = startLocal.toString().replace(/^(\w{3}) (\w{3}) (\d{2}) (\d{4}) (\d{2}:\d{2}:\d{2}).*$/, (_m, wd, mon, d, y, t) => `${wd} ${mon} ${String(Number(d)).padStart(2, ' ')} ${t} ${y}`)
   const ps = [psLine(1, 0, '/sbin/launchd'), psLine(5912, 4100, 'claude --x', lstart)].join('\n')
-  const rec = recorder({ ps, lsof: `p5912\nfcwd\nn${AVA}\n` })
+  const rec = recorder({ ps, lsof: `p5912\nfcwd\nn${AGENT_A}\n` })
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
   const { ctx } = ctxFor(fs, rec, clock)
@@ -1219,7 +1219,7 @@ test('restart: a daemon too old to publish its state is judged by time (claude f
 })
 
 test('restart: a legacy daemon with recent activity and no claude visible is NOT treated as stopped', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }])
   fs.writeFile(`${HOME}/.bgos-agent/912/session-id`, '8c1f0000-0000-4000-8000-000000000001\n')
   const events = `${HOME}/.bgos-plugin-state/hooks/8c1f0000-0000-4000-8000-000000000001/events.jsonl`
   fs.writeFile(events, '{}\n')
@@ -1237,8 +1237,8 @@ test('safe moment (F3): the process table is read again after an install: a job 
   // 7: no supervisor (the install runs here, up to 10 min); 912: fresh state, update pending.
   const fs = machine([
     { id: '5', cwd: FIVE, service: 'canonical', state: null },
-    { id: '7', cwd: GURU, service: 'none' },
-    { id: '912', cwd: AVA, service: 'canonical', state: {} },
+    { id: '7', cwd: AGENT_B, service: 'none' },
+    { id: '912', cwd: AGENT_A, service: 'canonical', state: {} },
   ])
   const rec = recorder({ ps: IDLE_PS })
   let listings = 0
@@ -1263,7 +1263,7 @@ test('safe moment (F3): the process table is read again after an install: a job 
 })
 
 test('state (F8): an act is persisted BEFORE its verify, so a watcher killed mid verify keeps the attempt and the 30 min limit', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   let release: () => void = () => {}
@@ -1292,7 +1292,7 @@ test('state (F8): an act is persisted BEFORE its verify, so a watcher killed mid
 })
 
 test('state (F8): a throw during verify still counts the attempt (counted before the act, never rebuilt from the old record)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: IDLE_PS })
   const { ctx } = ctxFor(fs, rec, fakeClock(), {
     sleep: async () => {
@@ -1308,7 +1308,7 @@ test('state (F8): a throw during verify still counts the attempt (counted before
 })
 
 test('state: a restart is marked as not known to have gone out from before the act, so a throw in it, or a Helper killed in it, never leaves a time that reads as a restart that brought a new session', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: IDLE_PS })
   let during: any = null
   const { ctx } = ctxFor(fs, rec, fakeClock(), {
@@ -1328,7 +1328,7 @@ test('state: a restart is marked as not known to have gone out from before the a
 })
 
 test('state (F8): a supervisor install is on disk BEFORE it runs, so a watcher killed mid install waits out the retry hour instead of installing again at once', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
   const rec = recorder({ ps: IDLE_PS })
   let duringInstall: string | null = null
   const exec = async (file: string, args: readonly string[], o: any = {}) => {
@@ -1342,7 +1342,7 @@ test('state (F8): a supervisor install is on disk BEFORE it runs, so a watcher k
   assert.equal(saved.agents?.['912']?.lastInstallAt, new Date(T0).toISOString(), 'the install is recorded before bgos-agent runs')
   assert.deepEqual([saved.agents?.['912']?.state, saved.agents?.['912']?.reason], ['installing', 'install_in_progress'])
   // The watcher died there: the next start reads that file, and does not install again within the hour.
-  const killed = machine([{ id: '912', cwd: AVA, service: 'none' }])
+  const killed = machine([{ id: '912', cwd: AGENT_A, service: 'none' }])
   killed.writeFile(keepAliveStatePath(HOME), duringInstall!)
   const again = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
@@ -1354,8 +1354,8 @@ test('state (F8): a supervisor install is on disk BEFORE it runs, so a watcher k
 
 test('online (F8): a long sweep keeps the watcher online: keepOnline between agents, through a long install, and through verify', { timeout: 10_000 }, async () => {
   const fs = machine([
-    { id: '7', cwd: GURU, service: 'none' },
-    { id: '912', cwd: AVA, service: 'canonical', state: {} },
+    { id: '7', cwd: AGENT_B, service: 'none' },
+    { id: '912', cwd: AGENT_A, service: 'canonical', state: {} },
   ])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
@@ -1396,7 +1396,7 @@ test('online (F8): a long sweep keeps the watcher online: keepOnline between age
 })
 
 test('online (F8): an install that ends on a later event loop turn (a real child process) still ends the sweep when the sleep resolves at once: the keepOnline ticks are bounded, never a microtask loop that starves it', async () => {
-  const fs = machine([{ id: '7', cwd: GURU, service: 'none' }])
+  const fs = machine([{ id: '7', cwd: AGENT_B, service: 'none' }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   let ticks = 0
@@ -1424,7 +1424,7 @@ test('online (F8): an install that ends on a later event loop turn (a real child
 })
 
 test('online (F8): a service restart that takes long (systemd stopping a slow cgroup, up to 90 s) keeps the watcher online through it, and the bound is the restart\'s own', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   // The read back (launchctl print) and then the kickstart each return 100 s
@@ -1491,7 +1491,7 @@ test('F1: a cwd lookup that FAILED is unknown, never "stopped": a generation 1 s
     ['lsof timed out', { lsofCode: null, lsof: '' }],
     ['lsof answered, but not for our live claude', { lsofCode: 0, lsof: '' }],
   ] as Array<[string, Record<string, unknown>]>) {
-    const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
+    const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }])
     const rec = recorder({ ps: JOB_PS, ...lsof })
     const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock()).ctx as any)
     assert.deepEqual(rec.calls.filter((c) => c.file === 'bash'), [], `${name}: no reinstall over the job`)
@@ -1500,9 +1500,9 @@ test('F1: a cwd lookup that FAILED is unknown, never "stopped": a generation 1 s
 })
 
 test('F1: the folder is compared by its realpath (the kernel reports the physical path): the job under that claude is seen', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
-  const rec = recorder({ ps: JOB_PS, lsof: `p5912\nfcwd\nn/Volumes/Data${AVA}\n` })
-  const realpath = (path: string) => (path === AVA ? `/Volumes/Data${AVA}` : path)
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }])
+  const rec = recorder({ ps: JOB_PS, lsof: `p5912\nfcwd\nn/Volumes/Data${AGENT_A}\n` })
+  const realpath = (path: string) => (path === AGENT_A ? `/Volumes/Data${AGENT_A}` : path)
   const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { realpath }).ctx as any)
   assert.deepEqual(rec.calls.filter((c) => c.file === 'bash'), [])
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'background_job']])
@@ -1511,7 +1511,7 @@ test('F1: the folder is compared by its realpath (the kernel reports the physica
 })
 
 test('F1: another user\'s claude (its cwd is not ours to read) never makes this agent unknown; with no claude of ours it is really stopped', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }])
   const ps = [psLine(1, 0, '/sbin/launchd', undefined, 0), psLine(1618, 1, 'claude --x', undefined, 502)].join('\n')
   const rec = recorder({ ps, lsofCode: 1, lsof: '' })
   const clock = fakeClock()
@@ -1522,7 +1522,7 @@ test('F1: another user\'s claude (its cwd is not ours to read) never makes this 
 })
 
 test('F1: a daemon too old to publish its state still holds the pairing lock: its claude (the one above it) is the agent\'s, no cwd needed', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }])
   fs.writeFile(`${HOME}/.bgos-agent/credentials-912.json.lock`, JSON.stringify({ pid: 4912, heartbeatAt: T0 - 3_000, bootedAt: T0 - 60 * MIN }))
   // lsof cannot help at all, yet the job under the lock holder's claude is found.
   const rec = recorder({ ps: JOB_PS, lsofCode: 1, lsof: '' })
@@ -1539,7 +1539,7 @@ test('F1: a daemon too old to publish its state still holds the pairing lock: it
 })
 
 test('F1 hardening: a LIVE pairing-lock daemon with no recognisable claude above it and none in its folder is UNKNOWN (waits), never stopped: nothing is reinstalled under it', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: null }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: null }])
   fs.writeFile(`${HOME}/.bgos-agent/credentials-912.json.lock`, JSON.stringify({ pid: 4300, heartbeatAt: T0 - 3_000, bootedAt: T0 - 60 * MIN }))
   // The daemon runs under something the watcher does not recognise as claude.
   const ps = [psLine(1, 0, '/sbin/launchd', undefined, 0), psLine(4200, 1, '/opt/tools/agent-wrapper --session'), psLine(4300, 4200, `node ${OLD_ROOT}/server.ts`)].join('\n')
@@ -1584,7 +1584,7 @@ function unitTable(orphan: boolean, tmuxTitle = 'tmux: server (/tmp/tmux-501/hoa
 
 test('F5 (linux): a background job orphaned out of claude\'s tree but still in the unit\'s cgroup holds a service restart (systemd would kill it): background_job', async () => {
   const busy = unitTable(true)
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux' })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux' })
   fs.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, busy.procs)
   const rec = recorder({ ps: busy.ps, systemctlShow: UNIT_SHOW })
   const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { platform: 'linux' }).ctx as any)
@@ -1592,7 +1592,7 @@ test('F5 (linux): a background job orphaned out of claude\'s tree but still in t
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'background_job']])
   // The same unit with nothing outside the supervisor and claude restarts.
   const idle = unitTable(false)
-  const quiet = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux' })
+  const quiet = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux' })
   quiet.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, idle.procs)
   const ok = recorder({ ps: idle.ps, systemctlShow: UNIT_SHOW })
   const clock = fakeClock()
@@ -1610,7 +1610,7 @@ test('F5 (linux): a background job orphaned out of claude\'s tree but still in t
   // the tmux socket its run.sh starts hoai on: the same cgroup read, read back and restart, under that name.
   const SCOPED_CGROUP = `/user.slice/user-501.slice/user@501.service/app.slice/bgos-agent-912-home-${HID}.service`
   const scopedTable = unitTable(false, `tmux: server (/tmp/tmux-501/hoai-912-home-${HID})`)
-  const scopedFs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux', scoped: true })
+  const scopedFs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux', scoped: true })
   scopedFs.writeFile(`/sys/fs/cgroup${SCOPED_CGROUP}/cgroup.procs`, scopedTable.procs)
   const scopedRec = recorder({ ps: scopedTable.ps, systemctlShow: `MainPID=1000\nControlGroup=${SCOPED_CGROUP}\n` })
   const scopedClock = fakeClock()
@@ -1624,7 +1624,7 @@ test('F5 (linux): a background job orphaned out of claude\'s tree but still in t
   assert.deepEqual(scopedDone.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
   // A tmux whose title says nothing about its socket is still claude's ancestor in the group: accounted, not a job.
   const plain = unitTable(false, 'tmux')
-  const plainFs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux' })
+  const plainFs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux' })
   plainFs.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, plain.procs)
   const plainRec = recorder({ ps: plain.ps, systemctlShow: UNIT_SHOW })
   const plainClock = fakeClock()
@@ -1642,13 +1642,13 @@ test('F5 (linux): a generation 1 unit is not reinstalled (its active unit restar
     psLine(5912, 1050, 'claude --x'),
     psLine(7000, 900, 'python monitor.py'),
   ].join('\n')
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }], { platform: 'linux' })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }], { platform: 'linux' })
   fs.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, '1000\n1050\n5912\n7000\n')
   const rec = recorder({ ps: gen1, systemctlShow: UNIT_SHOW })
   const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock(), { platform: 'linux' }).ctx as any)
   assert.deepEqual(rec.calls.filter((c) => c.file === 'bash'), [])
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'background_job']])
-  const blind = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux' })
+  const blind = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux' })
   const noBus = recorder({ ps: unitTable(false).ps, systemctlShow: null })
   const unread = await runKeepAliveSweep(ctxFor(blind, noBus, fakeClock(), { platform: 'linux' }).ctx as any)
   assert.equal(noBus.calls.some((c) => c.file === 'systemctl' && c.args.includes('restart')), false)
@@ -1664,7 +1664,7 @@ test('F5 (linux): a stray in the cgroup of a unit whose OWN hoai is live restart
   // the unit's cgroup, and it may live for ever. The service restart would
   // kill it; the marker SIGTERMs only claude, exactly as for a person's hoai.
   const busy = unitTable(true)
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux' })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux' })
   fs.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, busy.procs)
   fs.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
   const rec = recorder({ ps: busy.ps, systemctlShow: UNIT_SHOW })
@@ -1677,7 +1677,7 @@ test('F5 (linux): a stray in the cgroup of a unit whose OWN hoai is live restart
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'marker']])
   // The same group with nothing outside the supervisor and claude keeps the service restart (hoai itself moves).
   const idle = unitTable(false)
-  const quiet = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux' })
+  const quiet = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux' })
   quiet.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, idle.procs)
   quiet.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
   const ok = recorder({ ps: idle.ps, systemctlShow: UNIT_SHOW })
@@ -1687,14 +1687,14 @@ test('F5 (linux): a stray in the cgroup of a unit whose OWN hoai is live restart
   assert.deepEqual(ok.calls.filter((c) => c.file === 'systemctl' && c.args.includes('restart')).map((c) => c.args), [['--user', 'restart', 'bgos-agent-912']])
   assert.deepEqual(done.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
   // The unit bin/bgos-agent installs now carries this HOME's id, and so does the tmux socket its
-  // run.sh starts hoai on (board row d6198bb6). The hid 5156882f is watcherHomeId('/Users/kc',
+  // run.sh starts hoai on (board row d6198bb6). The hid 1f3f5235 is watcherHomeId('/Users/user',
   // 'linux'), pinned as a literal: the sweep judges the socket for the ROW's platform
   // (launcherIsServiceChild takes it), whatever host runs this file. The same two cases, under that name.
-  const SCOPED_UNIT = 'bgos-agent-912-home-5156882f'
+  const SCOPED_UNIT = 'bgos-agent-912-home-1f3f5235'
   const SCOPED_CGROUP = `/user.slice/user-501.slice/user@501.service/app.slice/${SCOPED_UNIT}.service`
-  const SCOPED_TMUX = 'tmux: server (/tmp/tmux-501/hoai-912-home-5156882f)'
+  const SCOPED_TMUX = 'tmux: server (/tmp/tmux-501/hoai-912-home-1f3f5235)'
   const scopedBusy = unitTable(true, SCOPED_TMUX)
-  const scopedFs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux', scoped: true })
+  const scopedFs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux', scoped: true })
   scopedFs.writeFile(`/sys/fs/cgroup${SCOPED_CGROUP}/cgroup.procs`, scopedBusy.procs)
   scopedFs.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
   const scopedRec = recorder({ ps: scopedBusy.ps, systemctlShow: `MainPID=1000\nControlGroup=${SCOPED_CGROUP}\n` })
@@ -1707,7 +1707,7 @@ test('F5 (linux): a stray in the cgroup of a unit whose OWN hoai is live restart
   assert.deepEqual(scopedRec.kills, [], 'scoped: the stray is never signalled')
   assert.deepEqual(scopedReport.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'marker']])
   const scopedIdle = unitTable(false, SCOPED_TMUX)
-  const scopedQuiet = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux', scoped: true })
+  const scopedQuiet = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux', scoped: true })
   scopedQuiet.writeFile(`/sys/fs/cgroup${SCOPED_CGROUP}/cgroup.procs`, scopedIdle.procs)
   scopedQuiet.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
   const scopedOk = recorder({ ps: scopedIdle.ps, systemctlShow: `MainPID=1000\nControlGroup=${SCOPED_CGROUP}\n` })
@@ -1727,8 +1727,8 @@ test('F5 (linux): a stray in the cgroup of a unit whose OWN hoai is live restart
 
 test('gates: one restart per sweep; the second pending agent waits its turn', async () => {
   const fs = machine([
-    { id: '912', cwd: AVA, service: 'canonical', state: {} },
-    { id: '7', cwd: GURU, service: 'canonical', state: { pid: 47, claudePid: 57 } },
+    { id: '912', cwd: AGENT_A, service: 'canonical', state: {} },
+    { id: '7', cwd: AGENT_B, service: 'canonical', state: { pid: 47, claudePid: 57 } },
   ])
   const ps = [IDLE_PS, psLine(57, 1, 'claude --y')].join('\n')
   const rec = recorder({ ps })
@@ -1742,7 +1742,7 @@ test('gates: one restart per sweep; the second pending agent waits its turn', as
 })
 
 test('gates: at most one restart per agent per 30 min, 3 attempts per target version, then failed (visible)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   // The daemon never comes back on the new version: verify times out every time.
@@ -1773,7 +1773,7 @@ test('gates: at most one restart per agent per 30 min, 3 attempts per target ver
 })
 
 test('gates: once 3 attempts at a target are spent the row is failed attempts_exhausted, busy or idle, and its since holds still', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   const spentAt = new Date(T0 - 5 * 60 * MIN).toISOString()
   fs.writeFile(
     keepAliveStatePath(HOME),
@@ -2333,7 +2333,7 @@ function taskScript0692(id: string) {
 }
 
 /**
- * Agent 1078 on AlienAres, 2026-10-11 07:54:15Z, as agent 912 here: its task is installed (and its
+ * Agent 1078 on windows-pc-b, 2026-10-11 07:54:15Z, as agent 912 here: its task is installed (and its
  * launcher file current), its launcher (a plain hoai, pid 777) exited with claude, and the daemon
  * (pid 4912) died with them. Its last state, its pairing lock and its transcript were all written a
  * minute ago, so by the activity stamps it "was active a minute ago".
@@ -2654,8 +2654,8 @@ test('activity paths mirror their writers: the transcript (bin/hoai-core.mjs) an
   const core = await import('../bin/hoai-core.mjs')
   const hook = await import('../bin/hoai-hook.mjs')
   const sid = '8c1f0000-0000-4000-8000-000000000001'
-  assert.equal(mungeCwd('/Users/kc/hoai agents/ava.x'), core.mungeSessionCwd('/Users/kc/hoai agents/ava.x'))
-  assert.equal(transcriptPathFor({ configDir: CONFIG, cwd: AVA, sessionId: sid }), core.sessionTranscriptPath(HOME, AVA, sid, CONFIG))
+  assert.equal(mungeCwd('/Users/user/hoai agents/agent-a.x'), core.mungeSessionCwd('/Users/user/hoai agents/agent-a.x'))
+  assert.equal(transcriptPathFor({ configDir: CONFIG, cwd: AGENT_A, sessionId: sid }), core.sessionTranscriptPath(HOME, AGENT_A, sid, CONFIG))
   // The hook joins with the HOST's separator and the watcher with the home's own, so a POSIX
   // home on a Windows runner differs only in the separator; the same file either way.
   assert.equal(normalize(hookSpoolPathFor({ env: {}, home: HOME, sessionId: sid })), normalize(hook.spoolPath(sid, {}, HOME)))
@@ -2676,10 +2676,10 @@ test('an agent with its own CLAUDE_CONFIG_DIR is judged against ITS installed pl
   const ALT = `${HOME}/.claude-alt`
   const ALT_ROOT = `${ALT}/plugins/cache/hoai/hoai/0.70.0`
   // The agent's daemon reads ITS config dir, so it is the one that names 0.70.0.
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { runningVersion: '0.62.1', pendingRestartVersion: '0.70.0' } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { runningVersion: '0.62.1', pendingRestartVersion: '0.70.0' } }])
   fs.writeFile(
     `${HOME}/.bgos-agent/912/launch.json`,
-    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot: ALT_ROOT, node: '/usr/local/bin/node', claudeConfigDir: ALT, startedAt: 'x', pid: null } as any)),
+    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: [], installMethod: 'marketplace', pluginRoot: ALT_ROOT, node: '/usr/local/bin/node', claudeConfigDir: ALT, startedAt: 'x', pid: null } as any)),
   )
   fs.writeFile(`${ALT}/plugins/installed_plugins.json`, JSON.stringify({ plugins: { 'hoai@hoai': [{ scope: 'user', version: '0.70.0', installPath: ALT_ROOT, lastUpdated: '2026-10-06T18:40:00.000Z' }] } }))
   const rec = recorder({ ps: IDLE_PS })
@@ -2694,7 +2694,7 @@ test('an agent with its own CLAUDE_CONFIG_DIR is judged against ITS installed pl
 test('daemon F7: a FRESH daemon that reports nothing pending is not restarted, whatever installed version the watcher itself reads', async () => {
   // The daemon runs under another CLAUDE_CONFIG_DIR the watcher knows nothing of
   // (no launch recipe says so), and there its plugin is current: it publishes null.
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { runningVersion: '0.62.0', pendingRestartVersion: null } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { runningVersion: '0.62.0', pendingRestartVersion: null } }])
   const rec = recorder({ ps: IDLE_PS })
   const clock = fakeClock()
   answerProbes(fs, clock, ['912'])
@@ -2702,7 +2702,7 @@ test('daemon F7: a FRESH daemon that reports nothing pending is not restarted, w
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['supervised', 'canonical']])
   assert.deepEqual(rec.calls.filter((c) => c.file === 'launchctl'), [], 'no restart onto the watcher\'s 0.62.1')
   // The same daemon naming its own pending version is restarted onto THAT version.
-  const named = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { runningVersion: '0.62.0', pendingRestartVersion: '0.62.3' } }])
+  const named = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { runningVersion: '0.62.0', pendingRestartVersion: '0.62.3' } }])
   const rec2 = recorder({ ps: IDLE_PS })
   const clock2 = fakeClock()
   answerProbes(named, clock2, ['912'])
@@ -2712,7 +2712,7 @@ test('daemon F7: a FRESH daemon that reports nothing pending is not restarted, w
 })
 
 test("a stale state's claudePid that now belongs to some other process is not the agent's claude (pid reuse)", async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { updatedAt: new Date(T0 - 10 * MIN).toISOString() } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { updatedAt: new Date(T0 - 10 * MIN).toISOString() } }])
   // 5912 was the agent's claude and is now a python worker started before the
   // install landed; the agent's real claude is 7000, started after it.
   const ps = [
@@ -2720,7 +2720,7 @@ test("a stale state's claudePid that now belongs to some other process is not th
     psLine(5912, 1, 'python worker.py', lstartFor('2026-10-06T17:00:00.000Z')),
     psLine(7000, 1, 'claude --x', lstartFor('2026-10-06T18:45:00.000Z')),
   ].join('\n')
-  const rec = recorder({ ps, lsof: `p7000\nfcwd\nn${AVA}\n` })
+  const rec = recorder({ ps, lsof: `p7000\nfcwd\nn${AGENT_A}\n` })
   const { ctx } = ctxFor(fs, rec, fakeClock())
   const report = await runKeepAliveSweep(ctx as any)
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['supervised', 'canonical']])
@@ -2730,14 +2730,14 @@ test("a stale state's claudePid that now belongs to some other process is not th
 // -- a null claudePid (claude run as `node cli.js`, or Windows): the cwd fallback -----------------------
 
 /** claude hosted by node: comm is `node`, so the daemon's ancestor walk publishes claudePid null. */
-const NODE_CLAUDE = 'node /Users/kc/.npm-global/lib/node_modules/@anthropic-ai/claude-code/cli.js --dangerously-skip-permissions'
+const NODE_CLAUDE = 'node /Users/user/.npm-global/lib/node_modules/@anthropic-ai/claude-code/cli.js --dangerously-skip-permissions'
 const SNAPSHOT_JOB = `/bin/zsh -c source ${HOME}/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'python monitor.py'`
 
 test('null claudePid, fresh state: the background job scan walks the claude found by its working directory (a live shell-snapshot child is background_job)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { claudePid: null } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { claudePid: null } }])
   // The daemon is not listed under it (the walk above the daemon finds nothing): the cwd is the evidence.
   const ps = [psLine(1, 0, '/sbin/launchd'), psLine(7000, 4100, NODE_CLAUDE), psLine(4912, 1, `node ${OLD_ROOT}/server.ts`), psLine(7100, 7000, SNAPSHOT_JOB)].join('\n')
-  const rec = recorder({ ps, lsof: `p7000\nfcwd\nn${AVA}\n` })
+  const rec = recorder({ ps, lsof: `p7000\nfcwd\nn${AGENT_A}\n` })
   const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock()).ctx as any)
   assert.deepEqual(rec.calls.filter((c) => c.file === 'lsof').map((c) => c.args), [['-a', '-d', 'cwd', '-p', '7000', '-Fn']])
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'background_job']])
@@ -2746,17 +2746,17 @@ test('null claudePid, fresh state: the background job scan walks the claude foun
 })
 
 test('null claudePid, stale state: the not-running decision also uses the cwd claude (running, with a job: background_job, never not_running)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { claudePid: null, updatedAt: new Date(T0 - 10 * MIN).toISOString() } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { claudePid: null, updatedAt: new Date(T0 - 10 * MIN).toISOString() } }])
   // Started before the install landed (the legacy pending rule), a job running under it.
   const ps = [psLine(1, 0, '/sbin/launchd'), psLine(7000, 4100, NODE_CLAUDE, lstartFor('2026-10-06T17:00:00.000Z')), psLine(7100, 7000, SNAPSHOT_JOB)].join('\n')
-  const rec = recorder({ ps, lsof: `p7000\nfcwd\nn${AVA}\n` })
+  const rec = recorder({ ps, lsof: `p7000\nfcwd\nn${AGENT_A}\n` })
   const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock()).ctx as any)
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'background_job']])
   assert.equal(rec.calls.some((c) => c.file === 'launchctl'), false)
 })
 
 test('null claudePid, fresh state, no claude found by cwd (Windows has no cwd lookup): unreadable, never "not running"', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: { claudePid: null } }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: { claudePid: null } }])
   const rec = recorder({ ps: [psLine(1, 0, '/sbin/launchd'), psLine(4912, 1, `node ${OLD_ROOT}/server.ts`)].join('\n') })
   const report = await runKeepAliveSweep(ctxFor(fs, rec, fakeClock()).ctx as any)
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'process_tree_unreadable']])
@@ -2766,7 +2766,7 @@ test('null claudePid, fresh state, no claude found by cwd (Windows has no cwd lo
 test('an upgrade with no known folder is reported, and spends neither an attempt nor the sweep restart', async () => {
   const fs = machine([
     { id: '7', cwd: null, service: 'canonical', generation: null, state: { pid: 47, claudePid: 57 } },
-    { id: '912', cwd: AVA, service: 'canonical', state: {} },
+    { id: '912', cwd: AGENT_A, service: 'canonical', state: {} },
   ])
   const rec = recorder({ ps: [IDLE_PS, psLine(57, 1, 'claude --y')].join('\n') })
   const clock = fakeClock()
@@ -2793,10 +2793,10 @@ function seedFailed(fs: MemoryFs, id: string, reasonText: string) {
   )
 }
 
-test('fix 4 (kc-server 871, 10:42:33 failed then 10:42:59 supervised): the sweep AFTER a failed verify keeps the agent failed while nothing runs', async () => {
+test('fix 4 (server-a 871, 10:42:33 failed then 10:42:59 supervised): the sweep AFTER a failed verify keeps the agent failed while nothing runs', async () => {
   // Up to date (nothing pending), its unit file present, its launch crash looping: the old code
   // classified it by the unit file alone and wrote `supervised canonical`.
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: null }], { installedVersion: '0.62.0' })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: null }], { installedVersion: '0.62.0' })
   seedFailed(fs, '912', 'agent_deaf_after_restart')
   const rec = recorder({ ps: NO_CLAUDE_PS })
   const clock = fakeClock()
@@ -2814,7 +2814,7 @@ function staleStateOnReusedPid(claudeStart: string, claudeCommand: string) {
   const fs = machine([
     {
       id: '912',
-      cwd: AVA,
+      cwd: AGENT_A,
       service: 'canonical',
       state: { pid: 4999, claudePid: 5300, sessionId: ITEM5_PIN, updatedAt: new Date(T0 - 2 * 24 * 60 * MIN).toISOString(), lastActivityAt: new Date(T0 - 2 * 24 * 60 * MIN).toISOString(), runningVersion: '0.62.1' },
     },
@@ -2844,7 +2844,7 @@ test('item 5 controls: the same process (started before the state) or a claude o
 })
 
 test('fix 4: a launch that is itself failing is failed with no earlier record, and a live daemon ends the hold', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: null }], { installedVersion: '0.62.0' })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: null }], { installedVersion: '0.62.0' })
   const statusPath = `${HOME}/.bgos-agent/912/launch-status`
   fs.writeFile(statusPath, "2026-10-12 10:41:03 outcome=exited-during-startup answered=[] screen=\"error: unknown option\" rc=1\n")
   fs.writeFile(`${HOME}/.bgos-agent/912/failcount`, '9\n')
@@ -2860,7 +2860,7 @@ test('fix 4: a launch that is itself failing is failed with no earlier record, a
   assert.deepEqual(up.agents.map((a: any) => a.state), ['supervised'])
 })
 
-// -- A fresh start is never restarted again (Mark, agent 909, 2026-10-12 17:17:10) ----------------
+// -- A fresh start is never restarted again (agent 909, 2026-10-12 17:17:10) ----------------
 //
 // A marker restart leaves a gap: the old daemon removes agent-state.json on its
 // clean stop and the new one publishes only once it holds the pairing lock, so a
@@ -2990,12 +2990,12 @@ test('a marker stranded longer than anyone takes to act on it does not block the
 })
 
 test('off the marker tier a marker on disk never blocks the restart (a canonical service restarts through the service)', async () => {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }])
   fs.writeFile(`${HOME}/.bgos-agent/912/supervisor.json`, JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }))
   fs.writeFile(`${HOME}/.bgos-agent/912/restart-requested.json`, '{"left":"by an exhausted launcher"}')
   const ps = [
     psLine(1, 0, '/sbin/launchd'),
-    psLine(2900, 1, `tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c ${AVA} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
+    psLine(2900, 1, `tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c ${AGENT_A} /usr/bin/env HOAI_SUPERVISED=1 node ${OLD_ROOT}/bin/hoai-core.mjs`),
     psLine(3000, 2900, `node ${OLD_ROOT}/bin/hoai-core.mjs`),
     psLine(5912, 3000, 'claude --resume 8c1f0000-0000-4000-8000-000000000001'),
     psLine(4912, 5912, `node ${OLD_ROOT}/server.ts`),
@@ -3010,8 +3010,8 @@ test('off the marker tier a marker on disk never blocks the restart (a canonical
 
 // -- deafwatch: a live claude whose channel never came up (mission 298 goal 21) -------------------
 //
-// Ares's Windows PC, 2026-11-13: antivirus removed bin/bgos-launch.mjs (with hoai-core.mjs and the
-// browser host's launch and MCP scripts). Ares relaunched, claude came up, the bgos MCP server died
+// AgentE's Windows PC, 2026-11-13: antivirus removed bin/bgos-launch.mjs (with hoai-core.mjs and the
+// browser host's launch and MCP scripts). AgentE relaunched, claude came up, the bgos MCP server died
 // at once with MODULE_NOT_FOUND, and the session sat deaf for 11 hours: the sweep saw the claude
 // process and wrote `supervised`. The channel's own heartbeat (the daemon's beacon) is now part of
 // the health check: a claude of the agent up past CHANNEL_START_GRACE_MS (5 min) with no live channel
@@ -3034,7 +3034,7 @@ const BEACON_912 = `${HOME}/.bgos-plugin-state/912/channel-beacon.json`
  * Its last daemon's state is 11 hours old (that daemon is gone); `beaconAt` is its channel's last beat.
  */
 function deafMachine(opts: { missing?: string[]; beaconAt?: number | null; freshState?: boolean } = {}) {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: null }], { lastUpdated: '2026-10-06T06:00:00.000Z' })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: null }], { lastUpdated: '2026-10-06T06:00:00.000Z' })
   for (const [path, text] of Object.entries(channelFilesAt(ROOT))) {
     if (!(opts.missing ?? []).some((rel) => path === `${ROOT}/${rel}`)) fs.writeFile(path, text)
   }
@@ -3231,7 +3231,7 @@ test('deafwatch: no false alarm. A healthy agent, a daemon whose beacon is fresh
     { name: 'not proven the agent\'s', fs: deafMachine(), ps: deafPs(T0 - 3 * 60 * MIN, { pin: false }), alive: [5912, 4100] },
   ]
   for (const c of cases) {
-    const rec = recorder({ ps: c.ps, lsof: `p5912\nn${AVA}\n` })
+    const rec = recorder({ ps: c.ps, lsof: `p5912\nn${AGENT_A}\n` })
     const report = await runKeepAliveSweep(ctxFor(c.fs, rec, fakeClock(), { pidAlive: (pid: number) => c.alive.includes(pid) }).ctx as any)
     assert.deepEqual(report.agents.map((a: any) => a.state), ['supervised'], c.name)
     assert.equal(kicks(rec), 0, c.name)
@@ -3255,7 +3255,7 @@ test('deafwatch: a daemon that runs but whose beacon went stale (channel silent)
   assert.match(report.agents[0].reason, /^no-channel-heartbeat: channel silent \(/)
 })
 
-test('deafwatch (win32, Ares): the launcher\'s hoai-core.mjs and the MCP launcher removed, claude up on its pin for 11 h with no daemon: failed no-channel-heartbeat naming the files, never a task start beside it', async () => {
+test('deafwatch (win32, AgentE): the launcher\'s hoai-core.mjs and the MCP launcher removed, claude up on its pin for 11 h with no daemon: failed no-channel-heartbeat naming the files, never a task start beside it', async () => {
   const own = [{ ProcessId: 5912, ParentProcessId: 4100, CreationDate: T0 - 11 * 60 * MIN, CommandLine: `"C:\\Users\\user\\.local\\bin\\claude.exe" --resume ${PIN} --dangerously-load-development-channels server:hoai` }]
   const fs = crashedMachine({}, { activityAt: T0 - 11 * 60 * MIN })
   for (const rel of ['bin\\bgos-launch.mjs', 'bin\\hoai-core.mjs', 'bin\\hoai-browser-launch.mjs', 'bin\\hoai-browser-mcp.mjs']) fs.rm(`${WROOT}\\${rel}`)
@@ -3268,12 +3268,12 @@ test('deafwatch (win32, Ares): the launcher\'s hoai-core.mjs and the MCP launche
   assert.ok(logs.some((l) => l.includes('plugin files missing at the plugin root: bin/bgos-launch.mjs, bin/hoai-core.mjs, bin/hoai-browser-launch.mjs, bin/hoai-browser-mcp.mjs')), logs.join('\n'))
 })
 
-test('deafwatch (Ares 17:29Z): a deaf channel is restarted though its session wrote a minute ago; a job under claude still holds it', async () => {
+test('deafwatch (AgentE 17:29Z): a deaf channel is restarted though its session wrote a minute ago; a job under claude still holds it', async () => {
   for (const job of [false, true]) {
     const clock = fakeClock()
     const fs = deafMachine({ missing: ['bin/bgos-launch.mjs'] })
     // The session's transcript, touched a minute ago.
-    const transcript = transcriptPathFor({ configDir: CONFIG, cwd: AVA, sessionId: DEAF_PIN })
+    const transcript = transcriptPathFor({ configDir: CONFIG, cwd: AGENT_A, sessionId: DEAF_PIN })
     fs.writeFile(transcript, '{"type":"assistant"}\n')
     fs.touch(transcript, T0 - 1 * MIN)
     const ps = deafPs(T0 - 20 * MIN) + (job ? `\n${psLine(6000, 5912, `/bin/zsh -c source ${HOME}/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'python monitor.py'`)}` : '')
@@ -3466,10 +3466,10 @@ function healthyAt(fs: MemoryFs, id: string, at: number) {
 function retestScene() {
   const fs = machine(
     [
-      { id: '7', cwd: GURU, service: 'canonical', state: { runningVersion: '0.62.1' } },
+      { id: '7', cwd: AGENT_B, service: 'canonical', state: { runningVersion: '0.62.1' } },
       { id: '300', cwd: SECOND, service: 'canonical', state: { runningVersion: '0.62.1' } },
       { id: '301', cwd: THIRD, service: 'none' },
-      { id: '913', cwd: AVA, service: 'none' },
+      { id: '913', cwd: AGENT_A, service: 'none' },
     ],
     { lastUpdated: '2026-10-06T06:00:00.000Z' },
   )
@@ -3574,7 +3574,7 @@ test('deafwatch for every agent: only a look that saw the agent fine names it in
     { name: 'no claude of the agent', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: psLine(1, 0, '/sbin/launchd'), alive: [], looked: ['912'] },
     // Round 5: a claude the look cannot prove is the agent's, or anybody else's, may be the agent's.
     { name: 'not proven the agent\'s', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: deafPs(T0 - 3 * 60 * MIN, { pin: false }), alive: [5912, 4100], looked: [] },
-    { name: 'a claude that only names the agent\'s folder', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: [psLine(1, 0, '/sbin/launchd'), psLine(800, 1, `claude --add-dir ${AVA}`, lstartOf(T0 - 10 * MIN))].join('\n'), alive: [800], looked: [] },
+    { name: 'a claude that only names the agent\'s folder', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: [psLine(1, 0, '/sbin/launchd'), psLine(800, 1, `claude --add-dir ${AGENT_A}`, lstartOf(T0 - 10 * MIN))].join('\n'), alive: [800], looked: [] },
     // The daemon its own state names still runs, with no claude visible above it: a claude this watcher cannot see.
     { name: 'a daemon of record running with no claude above it', fs: deafMachine({ freshState: true }), ps: [psLine(1, 0, '/sbin/launchd'), psLine(4912, 1, `node ${ROOT}/bin/bgos-launch.mjs ${ROOT}/server.ts`, lstartOf(T0 - 60 * MIN))].join('\n'), alive: [4912], looked: [] },
     { name: 'no beacon yet', fs: deafMachine({ freshState: true }), ps: deafPs(T0 - 3 * 60 * MIN, { mcp: true }), alive: [4912, 5912, 4100], looked: [] },
@@ -3583,7 +3583,7 @@ test('deafwatch for every agent: only a look that saw the agent fine names it in
     { name: 'deaf, one look', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: deafPs(T0 - 3 * 60 * MIN), alive: [5912, 4100], looked: [] },
   ]
   for (const c of cases) {
-    const rec = recorder({ ps: c.ps, lsof: `p5912\nn${AVA}\n` })
+    const rec = recorder({ ps: c.ps, lsof: `p5912\nn${AGENT_A}\n` })
     const report: any = await runKeepAliveSweep(ctxFor(c.fs, rec, fakeClock(), { fetchKeepAlive: onlyOneKept(), pidAlive: (pid: number) => c.alive.includes(pid) }).ctx as any)
     assert.deepEqual(report.looked ?? [], c.looked, c.name)
   }
@@ -3806,7 +3806,7 @@ test('deafwatch for every agent: no false alarm for an agent that is not cleared
     { name: 'not proven the agent\'s', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: deafPs(T0 - 3 * 60 * MIN, { pin: false }), alive: [5912, 4100] },
     // Somebody's own claude, working elsewhere, that only NAMES the agent's folder (`--add-dir`), while the agent itself
     // is stopped. A folder on a command line is enough to make a restart wait; it is never proof that the agent runs.
-    { name: 'a claude that only names the agent\'s folder', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: [psLine(1, 0, '/sbin/launchd'), psLine(800, 1, `claude --add-dir ${AVA}`, lstartOf(T0 - 10 * MIN))].join('\n'), alive: [800] },
+    { name: 'a claude that only names the agent\'s folder', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: [psLine(1, 0, '/sbin/launchd'), psLine(800, 1, `claude --add-dir ${AGENT_A}`, lstartOf(T0 - 10 * MIN))].join('\n'), alive: [800] },
     // Launched two minutes ago: four minutes old at the last sweep, still inside the start grace.
     { name: 'a slow start', fs: deafMachine({ beaconAt: T0 - 20 * MIN }), ps: deafPs(T0 - 2 * MIN), alive: [5912, 4100] },
     // The process table cannot be read: unknown is not a finding.
@@ -3814,7 +3814,7 @@ test('deafwatch for every agent: no false alarm for an agent that is not cleared
   ]
   for (const c of cases) {
     const clock = fakeClock()
-    const rec = recorder({ ps: c.ps, lsof: `p5912\nn${AVA}\n` })
+    const rec = recorder({ ps: c.ps, lsof: `p5912\nn${AGENT_A}\n` })
     const { ctx, logs } = ctxFor(c.fs, rec, clock, { fetchKeepAlive: onlyOneKept(), pidAlive: (pid: number) => c.alive.includes(pid) })
     let report: any = await runKeepAliveSweep(ctx as any)
     for (let i = 0; i < CHANNEL_DEAF_CONFIRM_MS / MIN; i++) {
@@ -4118,8 +4118,8 @@ test('deafwatch for every agent (F8): the state written BEFORE an act on a clear
   // 912 is cleared and deaf (it will be restarted); 913 is watched and deaf.
   const fs = deafMachine({ beaconAt: T0 - 20 * MIN })
   fs.writeFile(`${HOME}/.bgos-agent/credentials-913.json`, '{"pairingToken":"agent-secret"}')
-  fs.writeFile(`${HOME}/.bgos-agent/913/launch.json`, JSON.stringify(buildLaunchRecipe({ assistantId: '913', cwd: GURU, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null })))
-  fs.writeFile(`${GURU}/.bgos-agent-id`, '913\n')
+  fs.writeFile(`${HOME}/.bgos-agent/913/launch.json`, JSON.stringify(buildLaunchRecipe({ assistantId: '913', cwd: AGENT_B, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null })))
+  fs.writeFile(`${AGENT_B}/.bgos-agent-id`, '913\n')
   fs.writeFile(`${HOME}/.bgos-agent/913/session-id`, `${WATCH_PIN}\n`)
   const up = lstartOf(T0 - 3 * 60 * MIN)
   const ps = [deafPs(T0 - 3 * 60 * MIN), psLine(5913, 4100, `claude --resume ${WATCH_PIN} --dangerously-load-development-channels server:bgos`, up)].join('\n')
@@ -4149,7 +4149,7 @@ test('deafwatch for every agent (F8): the state written BEFORE an act on a clear
 const DEADLINE_CMD = 'python3 inbox_poll.py --every 60'
 const DEADLINE_WRAP = `/bin/zsh -c source ${HOME}/.claude/shell-snapshots/snapshot-zsh-1.sh && eval '${DEADLINE_CMD}' \\< /dev/null && pwd -P >| /var/folders/xy/T/claude-1a2b-cwd`
 const DEADLINE_PS = `${IDLE_PS}\n${psLine(6000, 5912, DEADLINE_WRAP)}\n${psLine(6001, 6000, DEADLINE_CMD)}`
-const JOB_DIR = `${AVA}/inbox`
+const JOB_DIR = `${AGENT_A}/inbox`
 const stoppedJobsAt = (id = '912') => `${HOME}/.bgos-agent/${id}/stopped-jobs.json`
 const agentStateAt = (id = '912') => `${HOME}/.bgos-plugin-state/${id}/agent-state.json`
 
@@ -4168,7 +4168,7 @@ const oldBuildOnDisk = (fs: MemoryFs) => fs.writeFile(`${OLD_ROOT}/.claude-plugi
  * stopped-jobs.json held when the restart command ran. `answer: false` leaves the restarted session silent.
  */
 function neverIdle(opts: { exec?: (file: string, args: readonly string[], o: any) => any; extra?: Record<string, unknown>; answer?: boolean } = {}) {
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { lastUpdated: new Date(T0).toISOString() })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { lastUpdated: new Date(T0).toISOString() })
   oldBuildOnDisk(fs)
   const rec = recorder({ ps: DEADLINE_PS, lsof: `p6000\nfcwd\nn${JOB_DIR}\n` })
   const clock = fakeClock()
@@ -4287,7 +4287,7 @@ test('update deadline: a Helper Restart that lands first is the one restart: the
   // The person's restart just relaunched claude (hoai rewrites launch.json before every launch).
   w.fs.writeFile(
     `${HOME}/.bgos-agent/912/launch.json`,
-    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: new Date(w.clock.now() - MIN).toISOString(), pid: null })),
+    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: new Date(w.clock.now() - MIN).toISOString(), pid: null })),
   )
   assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'fresh_start']])
   assert.equal(kicks(w.rec), 0)
@@ -4296,8 +4296,8 @@ test('update deadline: a Helper Restart that lands first is the one restart: the
 test('update deadline: one restart per sweep on a computer, and the heartbeat carries when the deadline falls', async () => {
   const fs = machine(
     [
-      { id: '912', cwd: AVA, service: 'canonical', state: {} },
-      { id: '7', cwd: GURU, service: 'canonical', state: {} },
+      { id: '912', cwd: AGENT_A, service: 'canonical', state: {} },
+      { id: '7', cwd: AGENT_B, service: 'canonical', state: {} },
     ],
     { lastUpdated: new Date(T0).toISOString() },
   )
@@ -4405,7 +4405,7 @@ test('update deadline: the state, a relaunch and a restart marker are read again
   const relaunch = (w: ReturnType<typeof neverIdle>) =>
     w.fs.writeFile(
       `${HOME}/.bgos-agent/912/launch.json`,
-      JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: new Date(w.clock.now()).toISOString(), pid: null })),
+      JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: [], installMethod: 'marketplace', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: new Date(w.clock.now()).toISOString(), pid: null })),
     )
   const cases: Array<[string, (w: ReturnType<typeof neverIdle>) => void, string]> = [
     // A Helper Restart relaunches claude (hoai rewrites launch.json before every launch) while the jobs are read.
@@ -4476,8 +4476,8 @@ test('update deadline: a watcher deadline restart is the computer\'s canary: it 
 test('update deadline: on a watcher computer the next agent waits for the canary, and a target held bad is never restarted onto', async () => {
   const fs = machine(
     [
-      { id: '912', cwd: AVA, service: 'canonical', state: {} },
-      { id: '7', cwd: GURU, service: 'canonical', state: {} },
+      { id: '912', cwd: AGENT_A, service: 'canonical', state: {} },
+      { id: '7', cwd: AGENT_B, service: 'canonical', state: {} },
     ],
     { lastUpdated: new Date(T0).toISOString() },
   )
@@ -4726,7 +4726,7 @@ test('update deadline: a clone install has no way back the watcher can name, so 
   const w = neverIdle()
   w.fs.writeFile(
     `${HOME}/.bgos-agent/912/launch.json`,
-    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'clone', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null })),
+    JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: [], installMethod: 'clone', pluginRoot: OLD_ROOT, node: '/usr/local/bin/node', startedAt: 'x', pid: null })),
   )
   await pastTheBound(w)
   assert.deepEqual(rowsOf(await runKeepAliveSweep(w.ctx as any)), [['912', 'waiting_idle', 'no_way_back']])
@@ -4736,7 +4736,7 @@ test('update deadline: a clone install has no way back the watcher can name, so 
 test('update deadline: the way back is the build the agent runs, from the recipe\'s folder or the one beside the staged build, and only a folder that holds that version', async () => {
   const KEPT = `${HOME}/kept/hoai-0.62.0`
   const recipeAt = (w: ReturnType<typeof neverIdle>, pluginRoot: string) =>
-    w.fs.writeFile(`${HOME}/.bgos-agent/912/launch.json`, JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: [], installMethod: 'marketplace', pluginRoot, node: '/usr/local/bin/node', startedAt: 'x', pid: null })))
+    w.fs.writeFile(`${HOME}/.bgos-agent/912/launch.json`, JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: [], installMethod: 'marketplace', pluginRoot, node: '/usr/local/bin/node', startedAt: 'x', pid: null })))
   const manifest = (w: ReturnType<typeof neverIdle>, root: string, version: string) => w.fs.writeFile(`${root}/.claude-plugin/plugin.json`, JSON.stringify({ name: 'hoai', version }))
   const cases: Array<[string, (w: ReturnType<typeof neverIdle>) => void]> = [
     // The folder holds another build now: a rollback onto it would not be the build the agent ran.
@@ -4776,7 +4776,7 @@ test('update deadline: the record names the session the restart resumes (its pin
 
 test('update deadline (linux): a job in the unit\'s group outside claude\'s tree waits under the bound, and past it ends with the restart, recorded first', async () => {
   const busy = unitTable(true)
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux', lastUpdated: new Date(T0).toISOString() })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux', lastUpdated: new Date(T0).toISOString() })
   oldBuildOnDisk(fs)
   fs.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, busy.procs)
   const rec = recorder({ ps: busy.ps, systemctlShow: UNIT_SHOW })
@@ -4802,7 +4802,7 @@ test('update deadline (linux): a job in the unit\'s group outside claude\'s tree
 test('update deadline (linux): with a job under claude as well, the stray in the unit\'s group is written down beside it', async () => {
   const table = unitTable(true)
   const ps = `${table.ps}\n${psLine(6000, 5912, DEADLINE_WRAP)}\n${psLine(6001, 6000, DEADLINE_CMD)}`
-  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }], { platform: 'linux', lastUpdated: new Date(T0).toISOString() })
+  const fs = machine([{ id: '912', cwd: AGENT_A, service: 'canonical', state: {} }], { platform: 'linux', lastUpdated: new Date(T0).toISOString() })
   oldBuildOnDisk(fs)
   fs.writeFile(`/sys/fs/cgroup${CGROUP}/cgroup.procs`, `${table.procs}6000\n6001\n`)
   const rec = recorder({ ps, systemctlShow: UNIT_SHOW })

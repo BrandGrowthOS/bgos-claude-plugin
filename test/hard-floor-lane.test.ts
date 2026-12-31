@@ -102,16 +102,16 @@ test('the lane hook DENIES a command longer than the list reads when nothing mat
 })
 
 test('the lane hook DENIES a secret read, another person\'s lane, a v3 action', () => {
-  assert.ok(denied(hook('Read', { file_path: '/Users/kc/.ssh/id_ed25519' })))
-  assert.ok(denied(hook('Read', { file_path: '/Users/kc/.bgos-agent/1076/people/user_ben/work/notes.md' })))
-  assert.ok(denied(hook('Grep', { pattern: 'x', path: '/Users/kc/.bgos-plugin-state' })))
-  assert.ok(denied(hook('Write', { file_path: '/Users/kc/.bgos-agent/1076/people/user_ana/work/.env', content: 'A=1' })))
-  assert.ok(denied(hook('mcp__bgos__reply', { chat_id: '777', text: 'x', files: [{ path: '/Users/kc/.aws/credentials' }] })))
+  assert.ok(denied(hook('Read', { file_path: '/Users/user/.ssh/id_ed25519' })))
+  assert.ok(denied(hook('Read', { file_path: '/Users/user/.bgos-agent/1076/people/user_ben/work/notes.md' })))
+  assert.ok(denied(hook('Grep', { pattern: 'x', path: '/Users/user/.bgos-plugin-state' })))
+  assert.ok(denied(hook('Write', { file_path: '/Users/user/.bgos-agent/1076/people/user_ana/work/.env', content: 'A=1' })))
+  assert.ok(denied(hook('mcp__bgos__reply', { chat_id: '777', text: 'x', files: [{ path: '/Users/user/.aws/credentials' }] })))
 })
 
 test('the lane hook lets the lane\'s own work through', () => {
-  assert.equal(hook('Read', { file_path: '/Users/kc/.bgos-agent/1076/people/user_ana/work/notes.md' }), '')
-  assert.equal(hook('Write', { file_path: '/Users/kc/.bgos-agent/1076/people/user_ana/work/out.txt', content: 'hi' }), '')
+  assert.equal(hook('Read', { file_path: '/Users/user/.bgos-agent/1076/people/user_ana/work/notes.md' }), '')
+  assert.equal(hook('Write', { file_path: '/Users/user/.bgos-agent/1076/people/user_ana/work/out.txt', content: 'hi' }), '')
   assert.equal(hook('mcp__bgos__reply', { chat_id: '777', text: 'hello' }), '')
 })
 

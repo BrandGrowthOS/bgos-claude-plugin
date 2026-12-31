@@ -48,7 +48,7 @@ function paths(home: string, sep: string, id = ID) {
     agentDir,
     stateDir,
     credentials: `${agentDir}${sep}credentials-${id}.json`,
-    folder: `${home}${sep}hoai-agents${sep}ava`,
+    folder: `${home}${sep}hoai-agents${sep}agent-a`,
     pluginState: `${home}${sep}.bgos-plugin-state${sep}${id}`,
     keepAliveState: `${agentDir}${sep}watcher${sep}keepalive-state.json`,
     file: (name: string) => `${stateDir}${sep}${name}`,

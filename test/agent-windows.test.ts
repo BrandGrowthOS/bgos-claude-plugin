@@ -85,7 +85,7 @@ test('windowsHealth: only listed values leave the machine; anything else is none
   assert.deepEqual(windowsHealth({ mode: 'viewer', reason: 'showing' }), { mode: 'viewer', reason: 'showing' })
   assert.deepEqual(windowsHealth({ mode: 'tmux', reason: 'setting_off' }), { mode: 'tmux', reason: 'setting_off' })
   assert.deepEqual(windowsHealth({ mode: 'kitty', reason: 'showing' }), { mode: 'none', reason: 'unsupported' })
-  assert.deepEqual(windowsHealth({ mode: 'viewer', reason: 'could not open C:\\Users\\kc' }), { mode: 'none', reason: 'unsupported' })
+  assert.deepEqual(windowsHealth({ mode: 'viewer', reason: 'could not open C:\\Users\\user' }), { mode: 'none', reason: 'unsupported' })
   assert.deepEqual(windowsHealth(null), { mode: 'none', reason: 'unsupported' })
 })
 
@@ -283,8 +283,8 @@ test('viewerMemoryForState / viewerMemoryFromState: opened, closed, the cool-dow
 
 // -- runWindowsPass, Windows ---------------------------------------------------------------------
 
-const HOME = 'C:\\Users\\kc'
-const VIEWER_DIR = 'C:\\Users\\kc\\.bgos-agent\\watcher\\bin'
+const HOME = 'C:\\Users\\user'
+const VIEWER_DIR = 'C:\\Users\\user\\.bgos-agent\\watcher\\bin'
 const VBS = `${VIEWER_DIR}\\${VIEWER_LAUNCHER_FILE_NAME}`
 const PS1 = `${VIEWER_DIR}\\${VIEWER_SCRIPT_FILE_NAME}`
 
@@ -349,7 +349,7 @@ function assertAgentUntouched(fx: ReturnType<typeof winEffects>, launcherPids: n
 
 test('runWindowsPass win32, setting ON: one viewer per running agent through the bundled vbs (wscript //B, digits only), the agent name in the environment; nothing else is started', async () => {
   const fs = winMachine({ '912': 4242, '7': 4343 })
-  const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf'), winRow('7', 'C:\\Users\\kc\\hoai-agents\\ava'), winRow('8', 'C:\\Users\\kc\\hoai-agents\\down', { launcherLive: false, supervisor: 'none' })]
+  const rows = [winRow('912', 'C:\\Users\\user\\hoai-agents\\Agent-J'), winRow('7', 'C:\\Users\\user\\hoai-agents\\agent-a'), winRow('8', 'C:\\Users\\user\\hoai-agents\\down', { launcherLive: false, supervisor: 'none' })]
   const fx = winEffects([proc(4242, 1, 'node hoai-core.mjs'), proc(4343, 1, 'node hoai-core.mjs')])
   const out = await runWindowsPass(winCtx(fx, fs, rows, true) as any)
   assert.deepEqual(out.report, { mode: 'viewer', reason: 'showing' })
@@ -361,7 +361,7 @@ test('runWindowsPass win32, setting ON: one viewer per running agent through the
     ],
     'oldest launcher first (4343 started before 4242), the stopped agent 8 gets nothing',
   )
-  assert.equal(fx.spawns[1]!.opts.env.HOAI_VIEWER_NAME, 'Wolf')
+  assert.equal(fx.spawns[1]!.opts.env.HOAI_VIEWER_NAME, 'Agent-J')
   assert.equal(fx.spawns[1]!.opts.windowsHide, true)
   for (const spawn of fx.spawns) {
     assert.equal(spawn.opts.cwd, HOME, 'each viewer starts at home')
@@ -375,7 +375,7 @@ test('runWindowsPass win32, setting ON: one viewer per running agent through the
 
 test('runWindowsPass win32, setting OFF leaves unverified viewers and other processes alone', async () => {
   const fs = winMachine({ '912': 4242 })
-  const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf')]
+  const rows = [winRow('912', 'C:\\Users\\user\\hoai-agents\\Agent-J')]
   const table = [
     proc(4242, 1, 'node hoai-core.mjs'),
     proc(6001, 1, viewerCommand(4242, '912')),
@@ -394,7 +394,7 @@ test('runWindowsPass win32, setting OFF leaves unverified viewers and other proc
 
 test('runWindowsPass win32: the setting off and already handled is a no-op (no process listing every minute); the first pass still scans once', async () => {
   const fs = winMachine({ '912': 4242 })
-  const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf')]
+  const rows = [winRow('912', 'C:\\Users\\user\\hoai-agents\\Agent-J')]
   const idle = winEffects([proc(4242, 1, 'node hoai-core.mjs')])
   const quiet = await runWindowsPass(winCtx(idle, fs, rows, false, { ...emptyViewerMemory(), lastShow: false, scanned: true, consolesChecked: [4242] }) as any)
   assert.deepEqual(quiet.report, { mode: 'viewer', reason: 'setting_off' })
@@ -408,7 +408,7 @@ test('runWindowsPass win32: the setting off and already handled is a no-op (no p
 
 test('runWindowsPass win32 per agent: with the computer value off, an agent set On still gets its viewer and the agent set Off does not; the report says showing', async () => {
   const fs = winMachine({ '912': 4242, '7': 4343 })
-  const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf'), winRow('7', 'C:\\Users\\kc\\hoai-agents\\ava')]
+  const rows = [winRow('912', 'C:\\Users\\user\\hoai-agents\\Agent-J'), winRow('7', 'C:\\Users\\user\\hoai-agents\\agent-a')]
   const fx = winEffects([proc(4242, 1, 'node hoai-core.mjs'), proc(4343, 1, 'node hoai-core.mjs')])
   const memory = { ...emptyViewerMemory(), lastShow: false, scanned: true, consolesChecked: [4242, 4343] }
   const out = await runWindowsPass({ ...winCtx(fx, fs, rows, false, memory), agentWindows: { '912': true, '7': false } } as any)
@@ -419,7 +419,7 @@ test('runWindowsPass win32 per agent: with the computer value off, an agent set 
 
 test('runWindowsPass win32 per agent: a map with no agent On is off even with the computer value on: no process listing once handled, and setting_off', async () => {
   const fs = winMachine({ '912': 4242 })
-  const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf')]
+  const rows = [winRow('912', 'C:\\Users\\user\\hoai-agents\\Agent-J')]
   const idle = winEffects([proc(4242, 1, 'node hoai-core.mjs')])
   const memory = { ...emptyViewerMemory(), lastShow: false, scanned: true, consolesChecked: [4242] }
   const out = await runWindowsPass({ ...winCtx(idle, fs, rows, true, memory), agentWindows: { '912': false } } as any)
@@ -431,7 +431,7 @@ test('runWindowsPass win32 per agent: a map with no agent On is off even with th
 test('runWindowsPass win32 (review): a supervisor.json whose pid now belongs to something else is looked at once; with the setting off nothing is listed again', async () => {
   const fs = winMachine({ '912': 4242 })
   // The row says no live launcher (pid 4242 was reused by another program).
-  const rows = [winRow('912', 'C:\\a\\Wolf', { launcherLive: false, supervisor: 'none' })]
+  const rows = [winRow('912', 'C:\\a\\Agent-J', { launcherLive: false, supervisor: 'none' })]
   const first = winEffects([proc(4242, 1, 'notepad.exe')])
   const out = await runWindowsPass(winCtx(first, fs, rows, false) as any)
   assert.equal(first.execs.length, 1, 'the first pass lists once')
@@ -442,7 +442,7 @@ test('runWindowsPass win32 (review): a supervisor.json whose pid now belongs to 
 
 test('runWindowsPass win32: a viewer the owner closed restarts nothing, kills nothing, opens nothing for the rest of that agent session', async () => {
   const fs = winMachine({ '912': 4242 })
-  const rows = [winRow('912', 'C:\\Users\\kc\\hoai-agents\\Wolf')]
+  const rows = [winRow('912', 'C:\\Users\\user\\hoai-agents\\Agent-J')]
   const opening = winEffects([proc(4242, 1, 'node hoai-core.mjs')])
   const first = await runWindowsPass(winCtx(opening, fs, rows, true) as any)
   assert.equal(opening.spawns.length, 1)
@@ -519,7 +519,7 @@ test('runWindowsPass win32: an unreadable process table opens nothing (a second 
     fx.execs.push({ file, args: [...args] })
     return { code: 1, stdout: '', stderr: 'Access denied', error: null, timedOut: false }
   }
-  const out = await runWindowsPass(winCtx(fx, fs, [winRow('912', 'C:\\a\\Wolf')], true) as any)
+  const out = await runWindowsPass(winCtx(fx, fs, [winRow('912', 'C:\\a\\Agent-J')], true) as any)
   assert.deepEqual(fx.spawns, [])
   assert.deepEqual(out.report, { mode: 'viewer', reason: 'open_failed' })
 })
@@ -836,7 +836,7 @@ const NO_TMUX_KILL = (fx: ReturnType<typeof tmuxEffects>) =>
 
 test('runWindowsPass darwin, setting ON: a read only Terminal per agent session (own socket, or the default server for a one shot), opened with open -a Terminal; no Automation prompt, nothing typed', async () => {
   const fs = memoryFs()
-  const rows = [posixRow('912', '/Users/person/hoai-agents/Wolf'), posixRow('55', '/Users/person/hoai-agents/Nova', { supervisor: 'launcher-live' })]
+  const rows = [posixRow('912', '/Users/person/hoai-agents/Agent-J'), posixRow('55', '/Users/person/hoai-agents/Nova', { supervisor: 'launcher-live' })]
   const fx = tmuxEffects({ 'hoai-912': { sessions: [['hoai-912', 1000]], clients: [] }, '': { sessions: [['hoai-55', 900], ['scratch', 10]], clients: [] } })
   const out = await runWindowsPass(posixCtx('darwin', fx, fs, rows, true) as any)
   assert.deepEqual(out.report, { mode: 'tmux', reason: 'showing' })
@@ -857,7 +857,7 @@ test('runWindowsPass darwin, setting ON: a read only Terminal per agent session 
 
 test('runWindowsPass darwin, setting OFF: each READ ONLY client (a viewer) is detached; a person\'s own read-write attach is left alone; the agent session is never touched', async () => {
   const fs = memoryFs()
-  const rows = [posixRow('912', '/Users/person/hoai-agents/Wolf')]
+  const rows = [posixRow('912', '/Users/person/hoai-agents/Agent-J')]
   const fx = tmuxEffects({ 'hoai-912': { sessions: [['hoai-912', 1000]], clients: [['/dev/ttys003', 3003, 1, 'hoai-912'], ['/dev/ttys004', 3004, 0, 'hoai-912']] } })
   const out = await runWindowsPass(posixCtx('darwin', fx, fs, rows, false, { ...emptyViewerMemory(), lastShow: true, scanned: true }) as any)
   assert.deepEqual(out.report, { mode: 'tmux', reason: 'setting_off' })
@@ -870,7 +870,7 @@ test('runWindowsPass darwin, setting OFF: each READ ONLY client (a viewer) is de
 
 test('runWindowsPass darwin per agent: with the computer value off, only the agent set On gets a Terminal; the one not listed gets nothing', async () => {
   const fs = memoryFs()
-  const rows = [posixRow('912', '/Users/person/hoai-agents/Wolf'), posixRow('55', '/Users/person/hoai-agents/Nova', { supervisor: 'launcher-live' })]
+  const rows = [posixRow('912', '/Users/person/hoai-agents/Agent-J'), posixRow('55', '/Users/person/hoai-agents/Nova', { supervisor: 'launcher-live' })]
   const fx = tmuxEffects({ 'hoai-912': { sessions: [['hoai-912', 1000]], clients: [] }, '': { sessions: [['hoai-55', 900]], clients: [] } })
   const memory = { ...emptyViewerMemory(), lastShow: false, scanned: true }
   const out = await runWindowsPass({ ...posixCtx('darwin', fx, fs, rows, false, memory), agentWindows: { '912': true } } as any)
@@ -880,7 +880,7 @@ test('runWindowsPass darwin per agent: with the computer value off, only the age
 })
 
 test('runWindowsPass darwin: Terminal could not be opened is said as open_failed; a Mac without tmux opens nothing and says no_tmux', async () => {
-  const rows = [posixRow('912', '/Users/person/hoai-agents/Wolf')]
+  const rows = [posixRow('912', '/Users/person/hoai-agents/Agent-J')]
   const failing = tmuxEffects({ 'hoai-912': { sessions: [['hoai-912', 1000]], clients: [] } }, { openCode: 1 })
   const out = await runWindowsPass(posixCtx('darwin', failing, memoryFs(), rows, true) as any)
   assert.deepEqual(out.report, { mode: 'tmux', reason: 'open_failed' })
@@ -891,7 +891,7 @@ test('runWindowsPass darwin: Terminal could not be opened is said as open_failed
 })
 
 test('runWindowsPass linux: with a screen, the first terminal on PATH runs a read only tmux attach (no wrapper shell); with no screen nothing runs and it says no_screen', async () => {
-  const rows = [posixRow('912', '/home/person/hoai-agents/Wolf', { stateDir: '/home/person/.bgos-agent/912' })]
+  const rows = [posixRow('912', '/home/person/hoai-agents/Agent-J', { stateDir: '/home/person/.bgos-agent/912' })]
   const fx = tmuxEffects({ 'hoai-912': { sessions: [['hoai-912', 1000]], clients: [] } })
   const ctx = { ...posixCtx('linux', fx, memoryFs(), rows, true, emptyViewerMemory(), { DISPLAY: ':0' }), home: '/home/person', hasCommand: (n: string) => n === 'gnome-terminal' }
   const out = await runWindowsPass(ctx as any)

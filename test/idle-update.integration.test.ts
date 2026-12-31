@@ -444,7 +444,7 @@ test('the watcher sweeping this HOME owns its updates: the idle update stands do
   }
 })
 
-// -- Thread lanes and By the way forks: an update must never stop one (Data's ruling, 4 Nov) ----------------------
+// -- Thread lanes and By the way forks: an update must never stop one (the reviewer's ruling, 4 Nov) ----------------------
 
 class StandInChild implements StreamJsonChild {
   pid?: number

@@ -35,8 +35,8 @@ const hookRestart: any = await import('../lib/hook-restart.mjs').catch((err) => 
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const T0 = 1_800_000_000_000
-const HOME = 'C:\\Users\\kc'
-const CWD = 'C:\\agents\\vera'
+const HOME = 'C:\\Users\\user'
+const CWD = 'C:\\agents\\agent-d'
 const STATE = `${HOME}\\.bgos-agent\\909`
 const MARKER = `${STATE}\\restart-requested.json`
 const RECORD = `${STATE}\\hook-restart.json`
@@ -74,7 +74,7 @@ function workspace() {
 }
 
 /**
- * `claudeKnown: false` is Vera's Windows daemon (2026-10-13): its PowerShell parent walk missed, so it does not know
+ * `claudeKnown: false` is agent 909's Windows daemon (2026-10-13): its PowerShell parent walk missed, so it does not know
  * its claude pid. `unreadable` is a process table that cannot be read at all.
  */
 function harness({ forceOutcomes, claudeKnown = true, unreadable = false }: { forceOutcomes?: (boot: number) => string[] | null; claudeKnown?: boolean; unreadable?: boolean } = {}) {
@@ -253,7 +253,7 @@ test('a daemon that registered the hook itself gets ONE restart: the 0.67.x laun
     )
   }
   await until(() => h.gens.length === 2, 'the launcher relaunch')
-  assert.deepEqual(h.markersWritten, [`${'C:\\Users\\kc\\.bgos-agent\\909'}\\restart-requested.json`], 'one marker, through the ladder')
+  assert.deepEqual(h.markersWritten, [`${'C:\\Users\\user\\.bgos-agent\\909'}\\restart-requested.json`], 'one marker, through the ladder')
   assert.deepEqual(h.gens[1].child.args.slice(-2), ['--resume', PIN], 'the 0.67.x launcher resumes the agent\'s own pinned session')
   assert.ok(h.prints.some((l) => l.startsWith('[hoai] relaunching')), h.prints.join('\n'))
   // The restarted daemon: the hook is on disk, so nothing is registered and nothing is asked.
@@ -285,7 +285,7 @@ test('the restarted daemon writes the hook AGAIN (its detection disagreed): the 
   assert.equal(await run, 0)
 })
 
-test('Vera: a Windows daemon that cannot name its claude still gets its ONE restart, the table names claude (0.68.4)', async () => {
+test('agent 909: a Windows daemon that cannot name its claude still gets its ONE restart, the table names claude (0.68.4)', async () => {
   // Armed at 07:46:00, "waiting: process_tree_unreadable" at 07:47:00, then nothing: a fresh install still needed a
   // manual second restart. The whole table names claude when the daemon's own parent walk did not.
   const h = harness({ claudeKnown: false })
@@ -302,7 +302,7 @@ test('Vera: a Windows daemon that cannot name its claude still gets its ONE rest
   assert.equal(await run, 0)
 })
 
-test('Vera: a process table that cannot be read at all never restarts the agent, and the daemon says so within the bound', async () => {
+test('agent 909: a process table that cannot be read at all never restarts the agent, and the daemon says so within the bound', async () => {
   const h = harness({ claudeKnown: false, unreadable: true })
   const run = h.launch()
   await until(() => h.gens.length === 1, 'the first claude')

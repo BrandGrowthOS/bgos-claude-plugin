@@ -1,7 +1,7 @@
 /**
  * Two deliveries submitted together run as one turn, and that turn opens its private turn (ptpending).
  *
- * THE REPORT (Mark, agent 888, plugin 0.68.4, 2026-10-14 08:00:15Z, bgos-plugin-888.log lines 37243 to 37245).
+ * THE REPORT (agent 888, plugin 0.68.4, 2026-10-14 08:00:15Z, bgos-plugin-888.log lines 37243 to 37245).
  * Wakes 1460 and 1658 fired in the same second. Both prompts logged "admitted its sender; the turn is usable once
  * its marker matches", then boards_update refused: "admitted user_369z... (prompt 5ca60a030597), waiting for its
  * marker; none of the files this daemon reads matches". A retry a minute later still refused. A single wake earlier
@@ -74,14 +74,14 @@ function wakeFrame(chatId: number, scheduledTaskId: number, actingUserId = OWNER
       source: 'scheduler', title: `Task ${scheduledTaskId}`, peek: `Update the board card for task ${scheduledTaskId}.`,
       payload: { scheduledTaskId, fireId: randomUUID(), actingUserId, ack: 'Delivery ACK is automatic.', dueAt: new Date().toISOString(), missedCount: 1 },
     },
-    sender: { userId: actingUserId, displayName: 'Mark', relationship: 'owner' },
+    sender: { userId: actingUserId, displayName: 'Riley', relationship: 'owner' },
     sessionHandle: `sh_${messageId}`,
   }
 }
 function ownerFrame(chatId: number, text: string) {
   return {
     chatId, messageId: ++messageId, userId: OWNER, text, files: [], messageType: 'text', senderType: 'user',
-    sender: { userId: OWNER, displayName: 'Mark', relationship: 'owner' }, sessionHandle: `sh_${messageId}`,
+    sender: { userId: OWNER, displayName: 'Riley', relationship: 'owner' }, sessionHandle: `sh_${messageId}`,
   }
 }
 
@@ -104,7 +104,7 @@ function agentHost(t: any) {
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = join(base, 'home', '.bgos-plugin-state')
   const claudeHome = join(base, 'home', '.claude')
-  const folder = join(base, 'agents', 'mark')
+  const folder = join(base, 'agents', 'agent-c')
   mkdirSync(folder, { recursive: true })
   const projectDir = new SessionTranscriptBinder(folder, { claudeHome }).projectDirectory
   mkdirSync(projectDir, { recursive: true })
@@ -260,8 +260,8 @@ function assertRecordedOnce(host: ReturnType<typeof agentHost>, keys: string[], 
 const ORDERS: Record<string, (a: Submission, b: Submission, pump: () => void) => void> = {
   'in order, drained one by one': (a, b, pump) => { a.mark(); a.spool(); pump(); b.mark(); b.spool(); pump() },
   'in order, drained together': (a, b, pump) => { a.mark(); a.spool(); b.mark(); b.spool(); pump() },
-  // Mark's PC: wake 1460's forwarder started slowly, so 1658's line was drained first.
-  'second line first, drained one by one (Mark)': (a, b, pump) => { a.mark(); b.mark(); b.spool(); pump(); a.spool(); pump() },
+  // Agent 888's PC: wake 1460's forwarder started slowly, so 1658's line was drained first.
+  'second line first, drained one by one (agent 888)': (a, b, pump) => { a.mark(); b.mark(); b.spool(); pump(); a.spool(); pump() },
   'second line first, drained together': (a, b, pump) => { a.mark(); b.mark(); b.spool(); a.spool(); pump() },
   'second line drained before its own marker': (a, b, pump) => { a.mark(); b.spool(); pump(); b.mark(); a.spool(); pump() },
 }
@@ -270,10 +270,10 @@ for (const [order, run] of Object.entries(ORDERS)) {
   test(`two wakes in one turn (${order}): the turn opens as the owner and each fire is recorded once`, (t) => {
     const { host, cardA, cardB, keys } = twoWakes(t)
     run(host.prompt(cardA), host.prompt(cardB), () => host.pump())
-    assert.deepEqual(host.begins, [ADMITTED(host.session), ADMITTED(host.session)], 'both prompts admitted their sender, as on Mark\'s PC')
+    assert.deepEqual(host.begins, [ADMITTED(host.session), ADMITTED(host.session)], 'both prompts admitted their sender, as on agent 888\'s PC')
     assertOwnerTurn(host, order)
     assertRecordedOnce(host, keys, order)
-    // Mark's retry a minute later passes too, and Stop still ends the turn.
+    // Agent 888's retry a minute later passes too, and Stop still ends the turn.
     assert.equal(host.privateCall()?.actingUserId, OWNER, `${order}: the retry passes`)
     host.stop()
     assert.equal(host.privateCall(), null, `${order}: Stop ends the turn`)
@@ -333,7 +333,7 @@ test('two owner messages sent together, the second one\'s line spooled first: th
     ownerFrame(chatId, 'Now update the board card with what the report says.'),
   ])
   assert.deepEqual(keys.map((key) => key.split(':')[0]), ['owner', 'owner'])
-  ORDERS['second line first, drained one by one (Mark)']!(host.prompt(cardA), host.prompt(cardB), () => host.pump())
+  ORDERS['second line first, drained one by one (agent 888)']!(host.prompt(cardA), host.prompt(cardB), () => host.pump())
   assertOwnerTurn(host, 'two owner messages')
   assertRecordedOnce(host, keys, 'two owner messages')
 })

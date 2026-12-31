@@ -447,12 +447,12 @@ export const MAX_GROUP_HISTORY_FORWARD = 10
  * NO CAP (0.71.10), except `historyCap`. This used to stop after the newest
  * 10 rows, and the cursor then moved to the newest row of the read, so every
  * older unanswered row in the same read was skipped for good, without a word:
- * 4 of 14 in a chat that was empty at boot (Data's D04 probes, 2026-10-19).
+ * 4 of 14 in a chat that was empty at boot (the reviewer's D04 probes, 2026-10-19).
  * Everything the walk-back collects from the read is returned; the reply stop
  * above and the first-run gate below are what keep answered and dormant
  * history out. The one cap left is `historyCap`, which pollChat passes for a
  * group chat only: of the rows sent before `beforeMs` (or of unknown age),
- * only the newest `max` are returned (Data's gate of #265).
+ * only the newest `max` are returned (the reviewer's gate of #265).
  *
  * The gate: with `recentCutoffMs` set (genuine first run, no cursor file),
  * only collected rows sent at or after the cutoff qualify. Rows with an
@@ -513,8 +513,8 @@ export function selectFirstPollBacklogIds(opts: {
  * question: on a genuine first install, dormant history must not be delivered
  * at all. Here the daemon has a cursor and has been running, so a message from
  * this morning that nobody answered is a real thing still owed, not history.
- * The exemplar this exists for had a 20 minute gap (Argus, 2026-09-24, KC's
- * question at 14:29Z answered at 14:53Z only after a person nudged him), and a
+ * The exemplar this exists for had a 20 minute gap (2026-09-24, the owner's
+ * question at 14:29Z answered at 14:53Z only after a person nudged the agent), and a
  * shared account that runs out of credit can mute a fleet for hours.
  *
  * It is a DAY and not a week because the re-offer happens on every boot: a
@@ -536,7 +536,7 @@ export const RESTART_RECOVERY_WINDOW_MS = 24 * 60 * 60_000
  * was killed mid turn, leaves that message below the cursor forever: the delta
  * window starts above it, `selectFirstPollBacklogIds` only runs when there is
  * no cursor at all, and a restart hands the new session nothing. The clean
- * exemplar is KC's own question to Argus on 2026-09-24, consumed at 14:29Z by
+ * exemplar is the owner's own question to an agent on 2026-09-24, consumed at 14:29Z by
  * a session whose every model call was refused, still unanswered after the
  * restart, and answered only when a person noticed and asked again.
  *
@@ -800,7 +800,7 @@ export type ButtonPromptRecord = { messageId: number; sentAtMs: number }
 /** A prompt older than this no longer earns 2s polling: someone who has not
  *  tapped in ten minutes is not about to, and the healthy sweep still catches
  *  a late tap. Without a bound an abandoned prompt pins its chat at 2s forever
- *  (Ares, 2026-09-05: a busy chat accumulates them faster than they resolve). */
+ *  (2026-09-05: a busy chat accumulates them faster than they resolve). */
 export const BUTTON_PROMPT_FAST_WINDOW_MS = 10 * 60_000
 /** Upper bound on chats fast-polled for prompts at once, newest first. */
 export const BUTTON_PROMPT_FAST_CAP = 8
@@ -811,7 +811,7 @@ export const BUTTON_PROMPT_FAST_CAP = 8
  * the Agent Update Stream (off unless BGOS_UPDATE_STREAM=true) a click can
  * only reach the daemon on the chat sweep, and the WS-healthy sweep is a five
  * minute cycle (globalIntervalMs). Text rides the WS at once; a tap waited
- * up to five minutes. Kc saw 4.5 and 5.5 minutes on 2026-09-05.
+ * up to five minutes. The owner saw 4.5 and 5.5 minutes on 2026-09-05.
  */
 export function activeButtonPromptChatIds(
   prompts: ReadonlyMap<string, ButtonPromptRecord>,

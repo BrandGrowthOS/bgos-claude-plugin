@@ -243,19 +243,19 @@ test('router: an armed daemon hands every frame to the handler (which judges it)
 
 test('removedArchivePath: ~/.bgos-agent/.removed/<id>-<date>, a taken name gets -2, -3', () => {
   const now = Date.now()
-  const base = `/home/kc/.bgos-agent/.removed/42-${dayOf(now)}`
-  assert.equal(removedArchivePath({ home: '/home/kc', assistantId: '42', now, exists: () => false }), base)
+  const base = `/home/user/.bgos-agent/.removed/42-${dayOf(now)}`
+  assert.equal(removedArchivePath({ home: '/home/user', assistantId: '42', now, exists: () => false }), base)
   const taken = new Set([base, `${base}-2`])
-  assert.equal(removedArchivePath({ home: '/home/kc', assistantId: '42', now, exists: (p: string) => taken.has(p) }), `${base}-3`)
-  assert.equal(removedArchivePath({ home: 'C:\\Users\\kc', assistantId: '912', now, exists: () => false }), `C:\\Users\\kc\\.bgos-agent\\.removed\\912-${dayOf(now)}`)
-  assert.equal(removedArchivePath({ home: '/home/kc', assistantId: '../42', now, exists: () => false }), null)
+  assert.equal(removedArchivePath({ home: '/home/user', assistantId: '42', now, exists: (p: string) => taken.has(p) }), `${base}-3`)
+  assert.equal(removedArchivePath({ home: 'C:\\Users\\user', assistantId: '912', now, exists: () => false }), `C:\\Users\\user\\.bgos-agent\\.removed\\912-${dayOf(now)}`)
+  assert.equal(removedArchivePath({ home: '/home/user', assistantId: '../42', now, exists: () => false }), null)
 })
 
 // -- Windows: the logon task through the watcher's own uninstall ------------------------------------
 
-const WHOME = 'C:\\Users\\kc'
+const WHOME = 'C:\\Users\\user'
 const WNODE = 'C:\\Program Files\\nodejs\\node.exe'
-const WROOT = 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.80.2'
+const WROOT = 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.80.2'
 const wstate = (id: string) => `${WHOME}\\.bgos-agent\\${id}`
 const wcreds = (id: string) => `${WHOME}\\.bgos-agent\\credentials-${id}.json`
 
@@ -269,7 +269,7 @@ async function windowsRig(queryErrors: Array<{ action: 'probe' | 'probe-legacy';
   })
   const host = fakeAgentTasks({ fs, queryErrors })
   for (const id of ['912', '913']) {
-    const spec = agentTaskSpec({ assistantId: id, home: WHOME, nodePath: WNODE, pluginRoot: WROOT, cwd: `C:\\Users\\kc\\hoai-agents\\${id}` })
+    const spec = agentTaskSpec({ assistantId: id, home: WHOME, nodePath: WNODE, pluginRoot: WROOT, cwd: `C:\\Users\\user\\hoai-agents\\${id}` })
     await installAgentTask(spec, { exec: host.exec, fs, start: true })
   }
   const killed: string[] = []
@@ -577,7 +577,7 @@ type ServiceState = {
 /** One HOME with two always-on agents (42 and 43) installed by the real bin/bgos-agent. */
 function posixRig(os: Os) {
   const root = scratchDir('hoai-unbound-')
-  const home = join(root, 'home', 'kc')
+  const home = join(root, 'home', 'user')
   const shims = join(root, 'shims')
   const statePath = join(root, 'services.json')
   for (const dir of [home, shims]) mkdirSync(dir, { recursive: true })
@@ -599,7 +599,7 @@ function posixRig(os: Os) {
   // bin/bgos-agent's shebang is `env bash`: the resolved bash, by its absolute path (a bare
   // `bash` here would find this very shim on PATH and exec itself for ever).
   shim('bash', `exec '${BASH_ABS}' "$@"`)
-  const env = { HOME: home, USER: 'kc', LOGNAME: 'kc', NO_COLOR: '1', XDG_RUNTIME_DIR: join(root, 'run'), PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin` }
+  const env = { HOME: home, USER: 'user', LOGNAME: 'user', NO_COLOR: '1', XDG_RUNTIME_DIR: join(root, 'run'), PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin` }
   const install = (id: string) => {
     const dir = join(home, 'agents', id)
     mkdirSync(dir, { recursive: true })
@@ -714,7 +714,7 @@ test('macOS: a hand-run hoai launcher of the agent (no service) is stopped with 
 })
 
 test('Linux: an auto start the uninstall could not remove keeps the credentials (the folder is still archived first)', async () => {
-  const home = '/home/kc'
+  const home = '/home/user'
   const fs = memoryFs({
     [`${home}/.bgos-agent/42/run.sh`]: 'run',
     [`${home}/.bgos-agent/credentials-42.json`]: '{}',
@@ -741,7 +741,7 @@ test('Linux: an auto start the uninstall could not remove keeps the credentials 
 
 /** A Linux memory rig for the branches the real bash run does not reach; `exec` records every call. */
 function linuxMemoryRig(files: Record<string, string>, opts: { renameFails?: boolean } = {}) {
-  const home = '/home/kc'
+  const home = '/home/user'
   const fs = memoryFs(files)
   if (opts.renameFails) {
     fs.rename = () => {
@@ -775,12 +775,12 @@ function linuxMemoryRig(files: Record<string, string>, opts: { renameFails?: boo
 }
 
 test('Linux: a folder that cannot be moved is never handed to the uninstall (its state wipe would delete it); the credentials stay', async () => {
-  const r = linuxMemoryRig({ '/home/kc/.bgos-agent/42/run.sh': 'run', '/home/kc/.bgos-agent/credentials-42.json': '{}' }, { renameFails: true })
+  const r = linuxMemoryRig({ '/home/user/.bgos-agent/42/run.sh': 'run', '/home/user/.bgos-agent/credentials-42.json': '{}' }, { renameFails: true })
   const report = await cleanUpUnboundAgent(r.deps())
   assert.equal(report.ok, false)
   assert.deepEqual(r.calls, [], 'no uninstall while the folder is still in place')
-  assert.equal(r.fs.files.get('/home/kc/.bgos-agent/42/run.sh'), 'run')
-  assert.equal(r.fs.files.get('/home/kc/.bgos-agent/credentials-42.json'), '{}')
+  assert.equal(r.fs.files.get('/home/user/.bgos-agent/42/run.sh'), 'run')
+  assert.equal(r.fs.files.get('/home/user/.bgos-agent/credentials-42.json'), '{}')
 })
 
 test('Windows: a folder that never moves keeps the credentials and is never deleted', async () => {
@@ -811,19 +811,19 @@ test('Windows: a folder that never moves keeps the credentials and is never dele
 })
 
 test('the legacy credentials.json is removed only when it names this agent', async () => {
-  const ours = linuxMemoryRig({ '/home/kc/.bgos-agent/42/run.sh': 'run', '/home/kc/.bgos-agent/credentials.json': JSON.stringify({ assistantId: 42 }) })
+  const ours = linuxMemoryRig({ '/home/user/.bgos-agent/42/run.sh': 'run', '/home/user/.bgos-agent/credentials.json': JSON.stringify({ assistantId: 42 }) })
   const mine = await cleanUpUnboundAgent(ours.deps())
   assert.equal(mine.ok, true, JSON.stringify(mine))
-  assert.equal(ours.fs.exists('/home/kc/.bgos-agent/credentials.json'), false)
+  assert.equal(ours.fs.exists('/home/user/.bgos-agent/credentials.json'), false)
 
-  const theirs = linuxMemoryRig({ '/home/kc/.bgos-agent/42/run.sh': 'run', '/home/kc/.bgos-agent/credentials.json': JSON.stringify({ assistantId: 43 }) })
+  const theirs = linuxMemoryRig({ '/home/user/.bgos-agent/42/run.sh': 'run', '/home/user/.bgos-agent/credentials.json': JSON.stringify({ assistantId: 43 }) })
   const other = await cleanUpUnboundAgent(theirs.deps())
   assert.equal(other.ok, true, JSON.stringify(other))
-  assert.equal(theirs.fs.files.get('/home/kc/.bgos-agent/credentials.json'), JSON.stringify({ assistantId: 43 }), 'another agent\'s legacy credentials are untouched')
+  assert.equal(theirs.fs.files.get('/home/user/.bgos-agent/credentials.json'), JSON.stringify({ assistantId: 43 }), 'another agent\'s legacy credentials are untouched')
 })
 
 test('Linux: a launcher its service runs is not signalled; the uninstall stops the service', async () => {
-  const r = linuxMemoryRig({ '/home/kc/.bgos-agent/42/run.sh': 'run' })
+  const r = linuxMemoryRig({ '/home/user/.bgos-agent/42/run.sh': 'run' })
   const report = await cleanUpUnboundAgent(r.deps({ readLauncher: () => ({ pid: 4242, supervisor: 'service' }) }))
   assert.equal(report.ok, true, JSON.stringify(report))
   assert.deepEqual(r.signals, [])
@@ -842,11 +842,11 @@ test('server.ts: the daemon judges by its own agent and its own pairing, asks it
 })
 
 test('a junk assistant id builds no path and touches nothing', async () => {
-  const fs = memoryFs({ '/home/kc/.bgos-agent/42/session-id': 'pin' })
+  const fs = memoryFs({ '/home/user/.bgos-agent/42/session-id': 'pin' })
   const calls: string[] = []
   const report = await cleanUpUnboundAgent({
     platform: 'linux',
-    home: '/home/kc',
+    home: '/home/user',
     assistantId: '../42',
     fs,
     exec: async (file: string, args: readonly string[]) => {
@@ -862,25 +862,25 @@ test('a junk assistant id builds no path and touches nothing', async () => {
   })
   assert.equal(report.ok, false)
   assert.deepEqual(calls, [])
-  assert.equal(fs.files.get('/home/kc/.bgos-agent/42/session-id'), 'pin')
+  assert.equal(fs.files.get('/home/user/.bgos-agent/42/session-id'), 'pin')
 })
 
 // -- the helper: out of the agent's process tree ----------------------------------------------------
 
 test('unboundRunStageCommands: Linux tries its own transient systemd unit first (a unit stop kills its whole cgroup), then a detached child', () => {
-  const cmds = unboundRunStageCommands({ platform: 'linux', execPath: '/usr/bin/node', helperPath: '/p/bin/hoai-agent-unbound.mjs', assistantId: '42', home: '/home/kc', path: '/home/kc/.bun/bin:/usr/bin' })
-  const run = ['/p/bin/hoai-agent-unbound.mjs', '--stage', 'run', '--assistant', '42', '--home', '/home/kc']
+  const cmds = unboundRunStageCommands({ platform: 'linux', execPath: '/usr/bin/node', helperPath: '/p/bin/hoai-agent-unbound.mjs', assistantId: '42', home: '/home/user', path: '/home/user/.bun/bin:/usr/bin' })
+  const run = ['/p/bin/hoai-agent-unbound.mjs', '--stage', 'run', '--assistant', '42', '--home', '/home/user']
   // The unit gets the user manager's environment: the daemon's PATH (where bin/bgos-agent finds bun or node) and HOME go with it.
   assert.deepEqual(cmds, [
-    { how: 'systemd-run', file: 'systemd-run', args: ['--user', '--collect', '--quiet', '--setenv=HOME=/home/kc', '--setenv=PATH=/home/kc/.bun/bin:/usr/bin', '--', '/usr/bin/node', ...run] },
+    { how: 'systemd-run', file: 'systemd-run', args: ['--user', '--collect', '--quiet', '--setenv=HOME=/home/user', '--setenv=PATH=/home/user/.bun/bin:/usr/bin', '--', '/usr/bin/node', ...run] },
     { how: 'detached', file: '/usr/bin/node', args: run },
   ])
 })
 
 test('unboundRunStageCommands: macOS and Windows run a detached child (the launch stage exits at once, so it is nobody\'s child)', () => {
   for (const platform of ['darwin', 'win32']) {
-    const cmds = unboundRunStageCommands({ platform, execPath: 'node', helperPath: 'h.mjs', assistantId: '912', home: 'C:\\Users\\kc' })
-    assert.deepEqual(cmds, [{ how: 'detached', file: 'node', args: ['h.mjs', '--stage', 'run', '--assistant', '912', '--home', 'C:\\Users\\kc'] }])
+    const cmds = unboundRunStageCommands({ platform, execPath: 'node', helperPath: 'h.mjs', assistantId: '912', home: 'C:\\Users\\user' })
+    assert.deepEqual(cmds, [{ how: 'detached', file: 'node', args: ['h.mjs', '--stage', 'run', '--assistant', '912', '--home', 'C:\\Users\\user'] }])
   }
   assert.deepEqual(unboundRunStageCommands({ platform: 'darwin', execPath: 'node', helperPath: 'h.mjs', assistantId: '4x', home: '/h' }), [])
 })

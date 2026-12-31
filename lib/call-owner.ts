@@ -10,7 +10,7 @@
  *   { assistantId: number, chatId?: number, reason?: string }
  * This helper shapes exactly that body: it always carries assistantId, includes
  * chatId only when it is a finite number, and normalizes the ring reason to the
- * ring-screen rule (Kc, 2026-09-03): one or two plain sentences, at most 140
+ * ring-screen rule (the owner, 2026-09-03): one or two plain sentences, at most 140
  * characters, no markdown or line breaks, cut at a word boundary, never an
  * added ellipsis. A reason that is empty after normalization is dropped rather
  * than sent as "". The backend applies the same rule on its side

@@ -78,21 +78,21 @@ test('the server verdict decides your_turn, and the header names the other parti
     currentSpeakerId: 900,
     yourTurn: true,
     participants: [
-      { assistantId: 900, name: 'Data' },
-      { assistantId: 910, name: 'Vexa' },
-      { assistantId: 1040, name: 'Ares' },
+      { assistantId: 900, name: 'Agent-O' },
+      { assistantId: 910, name: 'Agent-Q' },
+      { assistantId: 1040, name: 'Agent-E' },
     ],
-    senderName: 'Vexa',
+    senderName: 'Agent-Q',
     senderType: 'agent',
-  }, 'Over to you, @Data')
+  }, 'Over to you, @Agent-O')
   assertAllStrings(card.meta)
   assert.equal(card.meta.your_turn, 'YES')
   assert.equal(card.meta.current_speaker_id, '900')
   assert.equal(card.meta.sender_type, 'agent')
-  assert.equal(card.meta.user, 'Vexa', 'an agent speaker is named, never "User"')
+  assert.equal(card.meta.user, 'Agent-Q', 'an agent speaker is named, never "User"')
   assert.equal(
     card.content,
-    '[Meeting #17, your_turn=YES, participants: Vexa, Ares]\nVexa: Over to you, @Data',
+    '[Meeting #17, your_turn=YES, participants: Agent-Q, Agent-E]\nAgent-Q: Over to you, @Agent-O',
   )
 })
 
@@ -101,9 +101,9 @@ test('a twin that says it is not my turn reads NO even when my name is in the te
     meetingId: 17,
     yourTurn: false,
     currentSpeakerId: 910,
-    senderName: 'Ares',
+    senderName: 'Agent-E',
     senderType: 'agent',
-  }, 'Data said "@Vexa go ahead" earlier')
+  }, 'Agent-O said "@Agent-Q go ahead" earlier')
   assert.equal(card.meta.your_turn, 'NO')
   assert.match(card.content, /your_turn=NO/)
 })
@@ -155,7 +155,7 @@ test('a backlog poll card carries the prefix and a string flag', () => {
     timestamp: 't',
     transport: 'poll',
     yourTurn: true,
-    participants: [{ assistantId: 910, name: 'Vexa' }],
+    participants: [{ assistantId: 910, name: 'Agent-Q' }],
     senderName: 'User',
     senderType: 'user',
     text: 'still there?',

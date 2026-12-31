@@ -9,7 +9,7 @@
  * chats, and after 60 s holding the channel wrote ITS OWN folder into the
  * agent's credentials file as homeDir. From then on strays in that folder
  * passed the home check, and the stray could repoint the agent's resume pin.
- * Ares lived it on 2026-09-19 (homeDir recorded as the BGOS repo).
+ * AgentE lived it on 2026-09-19 (homeDir recorded as the BGOS repo).
  *
  * WHAT THIS DRIVES. The same lib functions server.ts calls, in the order it
  * calls them: resolveCredentialsSelection, loadCredentialsFile and
@@ -46,7 +46,7 @@ import { SessionPinKeeper, liveTranscriptPath, sessionPinPath } from '../lib/ses
 
 const AGENT_ID = '1040'
 const STRAY_PID = 41001
-const ARES_PID = 41002
+const AGENT_E_PID = 41002
 const LATER_STRAY_PID = 41003
 const STRAY_SESSION = '0f0f0f0f-1111-4222-8333-444455556666'
 const OLD_SESSION = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0000'
@@ -57,14 +57,14 @@ const lib = credentials as unknown as Lib
 
 /** One computer: a home folder holding ~/.bgos-agent, the agent's pinned
  *  folder, and a repo with no pin where strays start. */
-function makeHost(opts: { recordedHomeDir?: (h: { ares: string; repo: string }) => string } = {}) {
+function makeHost(opts: { recordedHomeDir?: (h: { agentE: string; repo: string }) => string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'identity-race-'))
   const agentDir = join(root, 'home', '.bgos-agent')
-  const ares = join(root, 'agents', 'ares')
+  const agentE = join(root, 'agents', 'agent-e')
   const repo = join(root, 'code', 'bgos-repo')
   const elsewhere = join(root, 'code', 'other-repo')
-  for (const dir of [agentDir, ares, repo, elsewhere]) mkdirSync(dir, { recursive: true })
-  writeFileSync(join(ares, '.bgos-agent-id'), `${AGENT_ID}\n`)
+  for (const dir of [agentDir, agentE, repo, elsewhere]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(agentE, '.bgos-agent-id'), `${AGENT_ID}\n`)
   const credentialsPath = join(agentDir, `credentials-${AGENT_ID}.json`)
   const file: Record<string, unknown> = {
     backendUrl: 'https://backend.invalid/api/v1',
@@ -74,7 +74,7 @@ function makeHost(opts: { recordedHomeDir?: (h: { ares: string; repo: string }) 
     assistantId: Number(AGENT_ID),
     pairedAt: '2026-08-01T00:00:00.000Z',
   }
-  if (opts.recordedHomeDir) file.homeDir = opts.recordedHomeDir({ ares, repo })
+  if (opts.recordedHomeDir) file.homeDir = opts.recordedHomeDir({ agentE, repo })
   writeFileSync(credentialsPath, `${JSON.stringify(file, null, 2)}\n`)
   const alive = new Set<number>()
   const io: LockIo = { ...defaultLockIo, isProcessAlive: (pid) => alive.has(pid) }
@@ -85,7 +85,7 @@ function makeHost(opts: { recordedHomeDir?: (h: { ares: string; repo: string }) 
     defaultPath: join(agentDir, 'credentials.json'),
     credentialsPath,
     lockPath: pairingLockPath(credentialsPath),
-    ares,
+    agentE,
     repo,
     elsewhere,
     alive,
@@ -207,7 +207,7 @@ test('the race: one agent, no home, a stray boots first and holds the channel pa
     const pinPath = sessionPinPath(host.home, AGENT_ID)!
     mkdirSync(dirname(pinPath), { recursive: true })
     writeFileSync(pinPath, OLD_SESSION)
-    writeTranscript(host, host.ares, OLD_SESSION)
+    writeTranscript(host, host.agentE, OLD_SESSION)
 
     // 1. The agent is down. A bare claude in the BGOS repo boots first.
     const stray = bootDaemon(host, host.repo, STRAY_PID, T0)
@@ -244,7 +244,7 @@ test('the race: one agent, no home, a stray boots first and holds the channel pa
     )
 
     // 4. The agent starts from its pinned folder and takes the channel back.
-    const agent = bootDaemon(host, host.ares, ARES_PID, T0 + 70_000)
+    const agent = bootDaemon(host, host.agentE, AGENT_E_PID, T0 + 70_000)
     assert.equal(agent.via, 'folder-pin')
     assert.equal(agent.held, true, 'the pinned agent wins the lock from the stray')
     assert.equal(agent.lockReason, 'route-takeover')
@@ -256,7 +256,7 @@ test('the race: one agent, no home, a stray boots first and holds the channel pa
     // 6. Holding the channel, the agent confirms its own folder as home.
     holdChannel(host, agent, T0 + 75_000, T0 + 80_000)
     const after = host.readFile()
-    assert.equal(after.homeDir, host.ares)
+    assert.equal(after.homeDir, host.agentE)
     assert.equal(after.homeSource, 'pin')
     assert.equal(after.pairingToken, 'race-test-token', 'the token is carried through untouched')
 
@@ -268,7 +268,7 @@ test('the race: one agent, no home, a stray boots first and holds the channel pa
     // And a second session in the agent's folder (a subagent) is never
     // refused, and never takes the lock from the agent, which still holds it.
     holdChannel(host, agent, T0 + 85_000, T0 + 95_000)
-    const sub = bootDaemon(host, host.ares, LATER_STRAY_PID + 1, T0 + 96_000)
+    const sub = bootDaemon(host, host.agentE, LATER_STRAY_PID + 1, T0 + 96_000)
     assert.notEqual(sub.binding.action, 'refuse')
     assert.equal(sub.held, false, 'two daemons pinned to the same agent never take the lock from each other')
   } finally {
@@ -276,7 +276,7 @@ test('the race: one agent, no home, a stray boots first and holds the channel pa
   }
 })
 
-test('the Ares case: a home a stray claimed under 0.64.3 is repaired by the agent\'s next pinned start', () => {
+test('the AgentE case: a home a stray claimed under 0.64.3 is repaired by the agent\'s next pinned start', () => {
   // Written by 0.64.3's 60 s self-record: a homeDir and no homeSource.
   const host = makeHost({ recordedHomeDir: (h) => h.repo })
   try {
@@ -284,7 +284,7 @@ test('the Ares case: a home a stray claimed under 0.64.3 is repaired by the agen
     const stray = bootDaemon(host, host.repo, STRAY_PID, T0)
     assert.equal(stray.binding.action, 'allow')
     assert.equal(stray.held, true)
-    // KEPT ON PURPOSE (Kc's choice 2, "keep today's rule for them, marked
+    // KEPT ON PURPOSE (the owner's choice 2, "keep today's rule for them, marked
     // unconfirmed"): a match against an unconfirmed home passes the home
     // check, so until the agent's next pinned start this stray could still
     // repoint the resume pin and serve Memory and Changes. Unpinned real
@@ -294,12 +294,12 @@ test('the Ares case: a home a stray claimed under 0.64.3 is repaired by the agen
     // start, which also takes the channel back (below).
     assert.equal(stray.homeConfirmed, true)
 
-    const agent = bootDaemon(host, host.ares, ARES_PID, T0 + 10_000)
+    const agent = bootDaemon(host, host.agentE, AGENT_E_PID, T0 + 10_000)
     assert.equal(agent.held, true, 'the pinned agent takes the channel back')
     heldTick(host, stray, T0 + 15_000)
     assert.equal(stray.held, false)
     holdChannel(host, agent, T0 + 15_000, T0 + 20_000)
-    assert.equal(host.readFile().homeDir, host.ares, 'the claimed home is replaced by the agent\'s own folder')
+    assert.equal(host.readFile().homeDir, host.agentE, 'the claimed home is replaced by the agent\'s own folder')
     assert.equal(host.readFile().homeSource, 'pin')
 
     const next = bootDaemon(host, host.repo, LATER_STRAY_PID, T0 + 30_000)
@@ -321,7 +321,7 @@ test('paired in its pinned folder, relaunched from an unpinned one: a bare claud
     const agentInRepo = bootDaemon(host, host.repo, STRAY_PID, T0, true)
     assert.equal(agentInRepo.via, 'sole-per-assistant')
     assert.equal(agentInRepo.held, true)
-    const bare = bootDaemon(host, host.ares, ARES_PID, T0 + 10_000, null)
+    const bare = bootDaemon(host, host.agentE, AGENT_E_PID, T0 + 10_000, null)
     assert.equal(bare.held, false, 'the bare session stays passive')
     heldTick(host, agentInRepo, T0 + 15_000)
     assert.equal(agentInRepo.held, true, 'the agent keeps its channel')
@@ -329,7 +329,7 @@ test('paired in its pinned folder, relaunched from an unpinned one: a bare claud
     assert.equal(host.readFile().homeSource, undefined)
     // A start that is proven to deliver (hoai, with the channel on its command
     // line) is the agent and takes it, as the race fix intends.
-    const launched = bootDaemon(host, host.ares, LATER_STRAY_PID, T0 + 20_000, true)
+    const launched = bootDaemon(host, host.agentE, LATER_STRAY_PID, T0 + 20_000, true)
     assert.equal(launched.held, true)
     assert.equal(launched.lockReason, 'route-takeover')
   } finally {

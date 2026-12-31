@@ -43,8 +43,8 @@ import {
   supervisorFileBody,
 } from '../bin/hoai-core.mjs'
 
-const POSIX_HOME = '/home/kc'
-const CLONE_SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const POSIX_HOME = '/home/user'
+const CLONE_SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 const MARKETPLACE_SCRIPT_DIR =
   'C:\\Users\\x\\.claude\\plugins\\cache\\hoai\\hoai\\0.38.0\\bin'
 
@@ -114,15 +114,15 @@ test('relaunchClaudeArgs: marketplace install re-detects, keeps the plugin spec,
 // -- GAP 1: identity-safe session args ---------------------------------------
 
 test('mungeSessionCwd mirrors Claude Code project-dir munge (every non-alnum -> -)', () => {
-  assert.equal(mungeSessionCwd('/Users/fitecho/BGOS'), '-Users-fitecho-BGOS')
-  assert.equal(mungeSessionCwd('/agents/athena'), '-agents-athena')
+  assert.equal(mungeSessionCwd('/Users/user/BGOS'), '-Users-user-BGOS')
+  assert.equal(mungeSessionCwd('/agents/agent-a'), '-agents-agent-a')
   assert.equal(mungeSessionCwd('C:\\Users\\x'), 'C--Users-x')
 })
 
 test('sessionTranscriptPath points at ~/.claude/projects/<munged-cwd>/<id>.jsonl', () => {
   assert.equal(
-    sessionTranscriptPath('/home/kc', '/agents/athena', 'af3ea950-c006'),
-    '/home/kc/.claude/projects/-agents-athena/af3ea950-c006.jsonl',
+    sessionTranscriptPath('/home/user', '/agents/agent-a', 'af3ea950-c006'),
+    '/home/user/.claude/projects/-agents-agent-a/af3ea950-c006.jsonl',
   )
 })
 
@@ -258,10 +258,10 @@ test('buildGateAutoAcceptExpect: a failed launch is never silent (F6)', () => {
 // -- superviseAssistantId -----------------------------------------------------
 
 test('superviseAssistantId: folder pin, then env pin, then sole paired agent, else off', () => {
-  const pinFile = `/agents/athena/.bgos-agent-id`
+  const pinFile = `/agents/agent-a/.bgos-agent-id`
   assert.equal(
     superviseAssistantId({
-      cwd: '/agents/athena',
+      cwd: '/agents/agent-a',
       env: {},
       home: POSIX_HOME,
       readFile: (p) => (p === pinFile ? '871\n' : null),
@@ -304,7 +304,7 @@ test('superviseAssistantId: folder pin, then env pin, then sole paired agent, el
   assert.equal(
     superviseAssistantId({
       cwd: '/x',
-      env: { BGOS_ASSISTANT_ID: 'athena' },
+      env: { BGOS_ASSISTANT_ID: 'agent-a' },
       home: POSIX_HOME,
       readFile: () => null,
       listDir: () => [],
@@ -370,10 +370,10 @@ function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } =
       platform: 'linux',
       env: {},
       home: POSIX_HOME,
-      cwd: '/agents/athena',
+      cwd: '/agents/agent-a',
       scriptDir: CLONE_SCRIPT_DIR,
       readFile: (p: string) =>
-        p === '/agents/athena/.bgos-agent-id' ? '871' : files.get(p) ?? null,
+        p === '/agents/agent-a/.bgos-agent-id' ? '871' : files.get(p) ?? null,
       listDir: () => [],
       spawnImpl: spawnImpl as never,
       writeErr: () => {},
@@ -464,7 +464,7 @@ test('superviseClaude: a marker kills the child and relaunches resuming the agen
   const done = h.run(BASE_ARGS)
   await waitUntil(() => h.spawns.length === 1, 'first spawn')
   // The session wrote its transcript, so it can be resumed.
-  h.files.set(`${POSIX_HOME}/.claude/projects/-agents-athena/${UUIDS[0]}.jsonl`, '{}')
+  h.files.set(`${POSIX_HOME}/.claude/projects/-agents-agent-a/${UUIDS[0]}.jsonl`, '{}')
   // Marker contents are hostile on purpose: only existence may matter.
   h.files.set(MARKER_PATH, JSON.stringify({ exec: 'rm -rf /' }))
   await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
@@ -747,10 +747,10 @@ test('superviseClaude: refuses to double-launch when a live supervisor already o
     platform: 'linux',
     env: {},
     home: POSIX_HOME,
-    cwd: '/agents/athena',
+    cwd: '/agents/agent-a',
     scriptDir: CLONE_SCRIPT_DIR,
     readFile: (p: string) =>
-      p === '/agents/athena/.bgos-agent-id' ? '871' : files.get(p) ?? null,
+      p === '/agents/agent-a/.bgos-agent-id' ? '871' : files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((_file: string, args: readonly string[]) => {
       const child = new FakeChild(args)
@@ -768,7 +768,7 @@ test('superviseClaude: refuses to double-launch when a live supervisor already o
     now: () => 1_000,
     pidAlive: (pid: number) => pid === 4242,
     // and it still runs hoai (the pid identity check; test/hoai-core.identity.test.ts)
-    pidProcess: (pid: number) => (pid === 4242 ? { command: '/usr/bin/node /home/kc/bgos-claude-plugin/bin/hoai-core.mjs', startedAtMs: null } : null),
+    pidProcess: (pid: number) => (pid === 4242 ? { command: '/usr/bin/node /home/user/bgos-claude-plugin/bin/hoai-core.mjs', startedAtMs: null } : null),
     print: (line: string) => prints.push(line),
   } as never)
   assert.equal(code, EXIT_ALREADY_SUPERVISED)
@@ -790,7 +790,7 @@ test('superviseClaude: a resumed relaunch that dies fast falls back to a fresh O
   await waitUntil(() => h.spawns.length === 1, 'first spawn')
   // Marker relaunch: kills child 0, relaunches child 1 resuming the OWN session.
   // The session wrote its transcript, so the marker relaunch resumes it.
-  h.files.set(`${POSIX_HOME}/.claude/projects/-agents-athena/${UUIDS[0]}.jsonl`, '{}')
+  h.files.set(`${POSIX_HOME}/.claude/projects/-agents-agent-a/${UUIDS[0]}.jsonl`, '{}')
   h.files.set(MARKER_PATH, '{}')
   await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
   assert.deepEqual(h.spawns[1]!.args, [...BASE_ARGS, '--resume', UUIDS[0]])
@@ -821,17 +821,17 @@ test('superviseClaude: a cross-process initial --resume that dies fast falls bac
   const files = new Map<string, string>()
   files.set(SESSION_ID_PATH, UUIDS[0]!)
   // The transcript for the pinned id exists -> the initial launch uses --resume.
-  const transcript = `${POSIX_HOME}/.claude/projects/-agents-athena/${UUIDS[0]}.jsonl`
+  const transcript = `${POSIX_HOME}/.claude/projects/-agents-agent-a/${UUIDS[0]}.jsonl`
   files.set(transcript, '{}')
   const spawns: FakeChild[] = []
   const done = superviseClaude(BASE_ARGS, {
     platform: 'linux',
     env: {},
     home: POSIX_HOME,
-    cwd: '/agents/athena',
+    cwd: '/agents/agent-a',
     scriptDir: CLONE_SCRIPT_DIR,
     readFile: (p: string) =>
-      p === '/agents/athena/.bgos-agent-id' ? '871' : files.get(p) ?? null,
+      p === '/agents/agent-a/.bgos-agent-id' ? '871' : files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((_file: string, args: readonly string[]) => {
       const child = new FakeChild(args)
@@ -868,10 +868,10 @@ test('superviseClaude: if the deferred re-pin write fails, the fresh session sti
     platform: 'linux',
     env: {},
     home: POSIX_HOME,
-    cwd: '/agents/athena',
+    cwd: '/agents/agent-a',
     scriptDir: CLONE_SCRIPT_DIR,
     readFile: (p: string) =>
-      p === '/agents/athena/.bgos-agent-id' ? '871' : files.get(p) ?? null,
+      p === '/agents/agent-a/.bgos-agent-id' ? '871' : files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((_file: string, args: readonly string[]) => {
       const child = new FakeChild(args)
@@ -903,7 +903,7 @@ test('superviseClaude: if the deferred re-pin write fails, the fresh session sti
   })
   await waitUntil(() => spawns.length === 1, 'first spawn')
   // The session wrote its transcript, so the marker relaunch resumes it.
-  files.set(`${POSIX_HOME}/.claude/projects/-agents-athena/${UUIDS[0]}.jsonl`, '{}')
+  files.set(`${POSIX_HOME}/.claude/projects/-agents-agent-a/${UUIDS[0]}.jsonl`, '{}')
   files.set(MARKER_PATH, '{}')
   await waitUntil(() => spawns.length === 2, 'marker relaunch')
   spawns[1]!.exit(1) // resumed relaunch dies fast non-zero -> fresh fallback
@@ -929,10 +929,10 @@ test('superviseClaude: a clone launch with expect available spawns claude UNDER 
     platform: 'linux',
     env: {},
     home: POSIX_HOME,
-    cwd: '/agents/athena',
+    cwd: '/agents/agent-a',
     scriptDir: CLONE_SCRIPT_DIR,
     readFile: (p: string) =>
-      p === '/agents/athena/.bgos-agent-id' ? '871' : files.get(p) ?? null,
+      p === '/agents/agent-a/.bgos-agent-id' ? '871' : files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((file: string, args: readonly string[]) => {
       captured.push({ file, args: [...args] })
@@ -978,11 +978,11 @@ test('superviseClaude: writes the launch recipe when it arms and rewrites it on 
   const first = JSON.parse(firstText!)
   assert.equal(first.schemaVersion, 1)
   assert.equal(first.assistantId, '871')
-  assert.equal(first.cwd, '/agents/athena')
+  assert.equal(first.cwd, '/agents/agent-a')
   // The channel flags only: what a relaunch needs, and nothing identity-bound.
   assert.deepEqual(first.argv, BASE_ARGS)
   assert.equal(first.installMethod, 'clone')
-  assert.equal(first.pluginRoot, '/home/kc/bgos-claude-plugin')
+  assert.equal(first.pluginRoot, '/home/user/bgos-claude-plugin')
   assert.equal(first.launcher, 'hoai')
   assert.equal(first.pid, process.pid)
   assert.equal(typeof first.node, 'string')
@@ -993,7 +993,7 @@ test('superviseClaude: writes the launch recipe when it arms and rewrites it on 
   // A marker relaunch (which resumes the pinned session) rewrites the recipe,
   // still without the session args it launched with.
   // The session wrote its transcript, so the marker relaunch resumes it.
-  h.files.set(`${POSIX_HOME}/.claude/projects/-agents-athena/${UUIDS[0]}.jsonl`, '{}')
+  h.files.set(`${POSIX_HOME}/.claude/projects/-agents-agent-a/${UUIDS[0]}.jsonl`, '{}')
   h.files.set(MARKER_PATH, '{}')
   await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
   assert.deepEqual(h.spawns[1]!.args, [...BASE_ARGS, '--resume', UUIDS[0]])
@@ -1017,10 +1017,10 @@ test('superviseClaude: a failed recipe write changes nothing about the launch', 
     platform: 'linux',
     env: {},
     home: POSIX_HOME,
-    cwd: '/agents/athena',
+    cwd: '/agents/agent-a',
     scriptDir: CLONE_SCRIPT_DIR,
     readFile: (p: string) =>
-      p === '/agents/athena/.bgos-agent-id' ? '871' : files.get(p) ?? null,
+      p === '/agents/agent-a/.bgos-agent-id' ? '871' : files.get(p) ?? null,
     listDir: () => [],
     spawnImpl: ((_file: string, args: readonly string[]) => {
       const child = new FakeChild(args)

@@ -108,7 +108,7 @@ const TURNS = {
   ownerWake: { senderType: 'system', eventMeta: wakeMeta(OWNER_TASK_ID), messageId: 90500, chatId: OWN_CHAT },
   agentWake: { senderType: 'system', eventMeta: wakeMeta(AGENT_TASK_ID), messageId: 90501, chatId: OWN_CHAT },
   email: { senderType: 'external_email', senderUserId: null, messageId: 90600, chatId: EMAIL_CHAT },
-  peer: { senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Data' }, messageId: 90700, chatId: OWN_CHAT },
+  peer: { senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Agent-O' }, messageId: 90700, chatId: OWN_CHAT },
   // A peer whose row says 'user' but carries the agent origin: still a peer.
   peerAsUser: { senderType: 'user', senderUserId: OWNER, agentOrigin: { sourceAssistantId: 901 }, messageId: 90701, chatId: OWN_CHAT },
   // The scheduler's "Could not start" card: it has an actor, but it is a state report, not a fire.
@@ -298,7 +298,7 @@ test('an email delivered before the owner\'s prompt is admitted still stops the 
   assert.deepEqual(sendTurn(f), { refused: REFUSAL })
 })
 
-test('the reason is only the owner message that opened the turn: one written mid turn never becomes it (Data 2026-10-13)', (t) => {
+test('the reason is only the owner message that opened the turn: one written mid turn never becomes it (the reviewer, 2026-10-13)', (t) => {
   const f = fixture(t)
   f.start(TURNS.ownerMessage)
   f.deliver({ ...TURNS.ownerMessage, messageId: OWNER_MESSAGE_ID + 1 })
@@ -322,7 +322,7 @@ test('the reason is only the owner message that opened the turn: one written mid
   assert.deepEqual(sendTurn(f), { refused: REFUSAL })
 })
 
-test('the wake that opened the turn is its reason; a later wake never is (Data 2026-10-13)', (t) => {
+test('the wake that opened the turn is its reason; a later wake never is (the reviewer, 2026-10-13)', (t) => {
   const f = fixture(t)
   f.start(TURNS.ownerWake)
   assert.deepEqual(sendTurn(f), { basis: { kind: 'owner_task', id: String(OWNER_TASK_ID) } })
@@ -342,7 +342,7 @@ test('the wake that opened the turn is its reason; a later wake never is (Data 2
   assert.deepEqual(sendTurn(f), { refused: REFUSAL })
 })
 
-test('an owner message from an earlier turn is never the reason: not once that turn ended, not replayed at boot (Data 2026-10-13)', (t) => {
+test('an owner message from an earlier turn is never the reason: not once that turn ended, not replayed at boot (the reviewer, 2026-10-13)', (t) => {
   const f = fixture(t)
   f.start(TURNS.ownerMessage)
   f.tracker.end()
@@ -657,11 +657,11 @@ async function callTool(name: string, args: Record<string, unknown>, deps: Recor
 
 test('a draft is saved: a reply posts today\'s body exactly, a new email adds kind, to and subject', async (t) => {
   const backend = await fakeBackend(t)
-  const reply = await callTool('email_draft', { email_id: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.' }, { post: backend.post })
+  const reply = await callTool('email_draft', { email_id: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.' }, { post: backend.post })
   assert.equal(reply.isError, undefined, textOf(reply))
   assert.equal(backend.requests[0]!.path, '/api/v1/integrations/agent-email/reply-drafts')
   // Today's route (#2297) takes exactly this body; nothing else rides along.
-  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.' })
+  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.' })
   assert.match(textOf(reply), /draft/i)
   assert.ok(textOf(reply).includes(DRAFT_ID))
   const fresh = await callTool('email_draft', { to: 'sam@harborhall.com', subject: 'Friday venue check', text: 'Hi Sam, could you confirm the Harbor room?' }, { post: backend.post })
@@ -676,10 +676,10 @@ test('a draft is saved: a reply posts today\'s body exactly, a new email adds ki
 test('email_send posts the turn\'s reason and nothing the model chose for it', async (t) => {
   const backend = await fakeBackend(t)
   const basis = { kind: 'owner_message', id: String(OWNER_MESSAGE_ID) }
-  const sent = await callTool('email_send', { email_id: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.' }, { post: backend.post, basis })
+  const sent = await callTool('email_send', { email_id: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.' }, { post: backend.post, basis })
   assert.equal(sent.isError, undefined, textOf(sent))
   assert.equal(backend.requests[0]!.path, '/api/v1/integrations/agent-email/send')
-  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.', basis })
+  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.', basis })
   assert.match(textOf(sent), /\bsent\b/i)
   const fresh = await callTool('email_send', { to: 'sam@harborhall.com', subject: 'Friday venue check', text: 'Hi Sam.' }, { post: backend.post, basis: { kind: 'owner_task', id: String(OWNER_TASK_ID) } })
   assert.equal(fresh.isError, undefined, textOf(fresh))
@@ -796,7 +796,7 @@ test('the arguments are checked before the network: both or neither target, a ba
     both: { email_id: EMAIL_ID, to: 'sam@harborhall.com', subject: 'x', text: 'Hi' },
     neither: { text: 'Hi' },
     badAddress: { to: 'Sam <sam@harborhall.com>', subject: 'x', text: 'Hi' },
-    twoAddresses: { to: 'sam@harborhall.com, kc@ownerco.com', subject: 'x', text: 'Hi' },
+    twoAddresses: { to: 'sam@harborhall.com, riley@ownerco.com', subject: 'x', text: 'Hi' },
     noSubject: { to: 'sam@harborhall.com', text: 'Hi' },
     longSubject: { to: 'sam@harborhall.com', subject: 's'.repeat(201), text: 'Hi' },
     emptyText: { email_id: EMAIL_ID, text: '   ' },
@@ -887,7 +887,7 @@ test('both tool descriptions say the owner\'s signature is added and never to si
     assert.equal(/[\u2013\u2014]/.test(decl.description), false)
   }
   assert.ok(byName.get('email_send')!.description.includes(REFUSAL))
-  // Always ask (Data 2026-10-13): the agent is told a send waits for the owner's approval on a card.
+  // Always ask (the reviewer, 2026-10-13): the agent is told a send waits for the owner's approval on a card.
   assert.match(byName.get('email_send')!.description, /Always ask/)
   // The files paragraph (the canon's words, byte for byte; final pre push fix) names Always ask before risky actions as
   // what holds a files email in Send for me; the draft's own words still never say a draft waits for an approval.
@@ -1115,13 +1115,13 @@ test('server.ts, run: an owner turn sends with that message id over the pairing 
   const f = fixture(t)
   const { backend, call } = await serverCallTool(t, f)
   f.start(TURNS.ownerMessage)
-  const result = await call('email_send', { email_id: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.' })
+  const result = await call('email_send', { email_id: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.' })
   assert.equal(result.isError, undefined, textOf(result))
   assert.equal(backend.requests.length, 1)
   const request = backend.requests[0]!
   assert.equal(request.path, '/api/v1/integrations/agent-email/send')
   assert.equal(request.headers['x-bgos-pairing'], PAIRING_TOKEN)
-  assert.deepEqual(request.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.', basis: { kind: 'owner_message', id: String(OWNER_MESSAGE_ID) } })
+  assert.deepEqual(request.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.', basis: { kind: 'owner_message', id: String(OWNER_MESSAGE_ID) } })
   assert.match(textOf(result), /\bsent\b/i)
 })
 
@@ -1159,10 +1159,10 @@ test('server.ts, run: a draft is saved in any turn, the email\'s own turn includ
   const f = fixture(t)
   const { backend, call } = await serverCallTool(t, f)
   f.start(TURNS.email)
-  const result = await call('email_draft', { email_id: EMAIL_ID, text: 'Hi Dana, I will check with Kc.' })
+  const result = await call('email_draft', { email_id: EMAIL_ID, text: 'Hi Dana, I will check with Riley.' })
   assert.equal(result.isError, undefined, textOf(result))
   assert.equal(backend.requests[0]!.path, '/api/v1/integrations/agent-email/reply-drafts')
-  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, I will check with Kc.' })
+  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, I will check with Riley.' })
 })
 
 test('server.ts, run: a daemon without the agent connection, or without the private hook, does not send', async (t) => {
@@ -1217,7 +1217,7 @@ test('server.ts hands the poll lane\'s backlog flag to the reason, so a boot rep
   assert.match(poll!, /emailBasis: emailSendBasis\(\{[^}]*backlog: isBacklog \}\)/)
 })
 
-// ── 6. Always ask stops a send (Data, 2026-10-13) ────────────────────────────
+// ── 6. Always ask stops a send (the reviewer, 2026-10-13) ────────────────────────────
 
 const SEND_TOOL = 'mcp__plugin_hoai_bgos__email_send'
 const SEND_ARGS = { to: 'sam@harborhall.com', subject: 'Friday venue check', text: 'Hi Sam, could you confirm the Harbor room for Friday?' }
@@ -1275,9 +1275,9 @@ test('Always ask: the owner\'s card shows the recipient, the subject and the fir
   // The server's card reader reads the first word: still the tool's own name, so it stamps the floor.
   assert.equal(String((body.approvalMeta as { tool: string }).tool).split(/\s+/, 1)[0], SEND_TOOL)
   // A reply says so and names the email it answers; the server knows its recipient and subject.
-  const reply = buildPermissionRequestBody({ chatId: OWN_CHAT, requestId: 'abcde', toolName: SEND_TOOL, inputPreview: previewOf({ text: 'Hi Dana, Kc picks the Harbor room.', email_id: EMAIL_ID }) })
+  const reply = buildPermissionRequestBody({ chatId: OWN_CHAT, requestId: 'abcde', toolName: SEND_TOOL, inputPreview: previewOf({ text: 'Hi Dana, Riley picks the Harbor room.', email_id: EMAIL_ID }) })
   assert.match(String(reply.text), /reply/i)
-  assert.ok(String(reply.text).includes('Hi Dana, Kc picks the Harbor room.'), String(reply.text))
+  assert.ok(String(reply.text).includes('Hi Dana, Riley picks the Harbor room.'), String(reply.text))
   assert.ok(String((reply.approvalMeta as { tool: string }).tool).startsWith(`${SEND_TOOL} {"email_id":"${EMAIL_ID}","text":"Hi Dana`))
   // Every other tool's card is as it was.
   assert.equal(
@@ -1336,7 +1336,7 @@ test('the relay records the owner\'s Allow of a card before it answers the CLI, 
   // an allow it lets this request send (test/permission-collision-grant.test.ts).
   const verdict = relay.indexOf("behavior: stillOwn ? choiceToBehavior(choice) : 'deny',")
   // Only a card the floor HELD, which only a person's tap can allow (a typed yes never answers one), with
-  // what the tap issued and the card named (server approval, Data 2026-10-13).
+  // what the tap issued and the card named (server approval, the reviewer, 2026-10-13).
   const allow = relay.search(/recordAllow: \(\) => \{\n\s*if \(!floorHeld\) return\n\s*emailSendApprovals\.allow\(tool_name, input_preview, \{\n\s*requestId: request_id,\n\s*approval: choice === 'once' \? tapApproval : null,\n\s*binding: emailCard\?\.block \?\? null,/)
   const answer = relay.indexOf('params: { request_id, behavior },', verdict)
   assert.ok(verdict > 0 && allow > verdict && answer > allow, 'recorded after the verdict and before the CLI hears it')
@@ -1511,7 +1511,7 @@ test('server.ts, run, Always ask: a server whose list predates email_send (rules
   assert.equal(backend.requests.length, 0)
 })
 
-// ── 7. Server approval for a send (Data 2026-10-13, wire-shapes.md) ──────────
+// ── 7. Server approval for a send (the reviewer, 2026-10-13, wire-shapes.md) ──────────
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let bindingModule: Record<string, any> | null = null
@@ -1851,7 +1851,7 @@ test('server.ts, run: a card the floor did not hold records nothing, and a deny 
   await notHeld
   assert.equal('email_send' in run.posts[0]!.body.approvalMeta, false)
   assert.equal(run.notes[0]!.claimed, null)
-  // A held card with its record (one with none posts no card at all: Data 2026-10-14 06:43Z, section 14).
+  // A held card with its record (one with none posts no card at all: the reviewer, 2026-10-14 06:43Z, section 14).
   const fs = await import('../lib/floor-state.mjs')
   const record = fs.buildFloorRecord({ toolName: SEND_TOOL, toolInput: SEND_ARGS, match: { ruleId: 'acts_on_owners_behalf', rulesVersion: 3, evidence: SEND_TOOL } })
   const denied = run.relay({ ...params, request_id: 'bcdef' }, SEND_TOOL, true, record)
@@ -2031,7 +2031,7 @@ test('review: a long email in any script pairs with its own record, and an email
   assert.equal(bound.source, 'record')
   assert.equal(bound.block.body_sha256, sha256Hex(arabic))
   // Two emails to the same person with the same first and last words but another opening: not each other's record.
-  const ends = (middle: string) => `Hi Sam, could you please confirm the Harbor room for Friday? ${middle} Thanks a lot and best regards from all of us here, Kc`
+  const ends = (middle: string) => `Hi Sam, could you please confirm the Harbor room for Friday? ${middle} Thanks a lot and best regards from all of us here, Riley`
   const mine = ends('The board meets at nine and needs the projector and twelve chairs.')
   const theirs = ends('Please also send the invoice for September and the floor plan.')
   const theirRecord = fs.buildFloorRecord({ toolName: SEND_TOOL, toolInput: { ...SEND_ARGS, text: theirs }, match })
@@ -2113,7 +2113,7 @@ test('review: a held email_send card goes to a main chat, never a group the owne
     a.emailSendCardChat({ turn: { actingUserId: OWNER, chatId: turnChat }, ownerUserId: OWNER, monitored: ['7701', '7702', OWN_CHAT], main, refused: [] })
   assert.equal(pick(OWN_CHAT, [OWN_CHAT]), OWN_CHAT)
   assert.equal(pick('7702', [OWN_CHAT]), OWN_CHAT, 'the owner wrote in a group: the card goes to the main chat')
-  // Data, 2026-10-15 (fail closed): with no chat kinds known there is no main chat of the owner, so no card at all.
+  // the reviewer, 2026-10-15 (fail closed): with no chat kinds known there is no main chat of the owner, so no card at all.
   // It was the turn chat before, and the turn chat can be a group (7702 here) while the card carries the whole email.
   assert.equal(pick('7702', []), undefined, 'no chat kinds known: no main chat of the owner, so no card, never the turn chat')
   assert.equal(pick(OWN_CHAT, []), undefined, 'not even the owner\'s own turn chat, when the inbox names no kinds')
@@ -2123,7 +2123,7 @@ test('review: a held email_send card goes to a main chat, never a group the owne
   assert.match(serverSlice('function relayPermissionToOwner(', '\n}\n'), /main: mainChatIds,/)
 })
 
-test('Data 2026-10-15, fail closed: a held email_send card never goes to a group; with no main chat of the owner it is posted nowhere and the call is refused', async (t) => {
+test('the reviewer, 2026-10-15, fail closed: a held email_send card never goes to a group; with no main chat of the owner it is posted nowhere and the call is refused', async (t) => {
   const fs = await import('../lib/floor-state.mjs')
   const record = fs.buildFloorRecord({ toolName: SEND_TOOL, toolInput: SEND_ARGS, match: { ruleId: 'acts_on_owners_behalf', rulesVersion: 3, evidence: SEND_TOOL } })
   const params = { request_id: 'abcde', tool_name: SEND_TOOL, description: 'email_send', input_preview: previewOf(SEND_ARGS) }
@@ -2147,7 +2147,7 @@ test('Data 2026-10-15, fail closed: a held email_send card never goes to a group
   }
 })
 
-test('Data 2026-10-15: the call marked for having no chat of the owner is refused at the tool step with that sentence, and nothing reaches the backend', async (t) => {
+test('the reviewer, 2026-10-15: the call marked for having no chat of the owner is refused at the tool step with that sentence, and nothing reaches the backend', async (t) => {
   const f = fixture(t)
   const m = await tools()
   const store = (await approval()).createEmailSendApprovals()
@@ -2284,7 +2284,7 @@ test('merged 0.68.4: a voice consult\'s turn is a private turn, but never a reas
   assert.ok(sendTurn(f).refused)
 })
 
-// ── 11. Data's security review (2026-10-13 23:03Z) F6, and wire shapes v7: a body too long for a card ────────
+// ── 11. the reviewer's security review (2026-10-13 23:03Z) F6, and wire shapes v7: a body too long for a card ────────
 
 test('F6: the stream and socket lanes hand the reason the same backlog rule as the poll lane (sent before this daemon started)', async () => {
   const pc = await import('../lib/poll-core.ts')
@@ -2425,7 +2425,7 @@ test('v7: a draft of a too long email is told as too long only when the server n
   assert.match(textOf(plain), /did not carry their approval for exactly this email/)
 })
 
-// ── 12. Backend #2326 at d8fbaf5d7 (wire shapes v7, Data's review F1 to F5): what the plugin sends and says ──
+// ── 12. Backend #2326 at d8fbaf5d7 (wire shapes v7, the reviewer's review F1 to F5): what the plugin sends and says ──
 
 const OWNER_BASIS = { kind: 'owner_message', id: String(OWNER_MESSAGE_ID) }
 const draftAnswer = (reason: string) => ({ outcome: 'draft', reason, draft: { id: DRAFT_ID, emailId: null, kind: 'new', author: 'agent', to: [SEND_ARGS.to], state: 'draft', createdAt: '2026-10-13T09:14:02.000Z' } })
@@ -2663,7 +2663,7 @@ test('server.ts, run, v7 F2: with no hook record, a held email_send whose previe
     assert.equal(grant?.tooLongForCard, true, `the call it allowed (${i})`)
     assert.equal(grant?.approval, null)
   }
-  // Since Data's decision of 2026-10-14 06:43Z a short one with no record gets no card either (section 14).
+  // Since the reviewer's decision of 2026-10-14 06:43Z a short one with no record gets no card either (section 14).
   // The tool then hands it to the server, which keeps it as a draft; the same body again saves no second one.
   const store = a.createEmailSendApprovals()
   const { backend, call } = await serverCallTool(t, f, { emailSendApprovals: store }, { floor: { hold: true } })
@@ -2738,7 +2738,7 @@ test('v7 review: the plain words for an approval asked for while the owner did n
   assert.equal(/approves every email/.test(said), false)
 })
 
-// ── 14. Data's decision (2026-10-14 06:43Z): a held send with no floor hook record gets no card, short or long ──
+// ── 14. the reviewer's decision (2026-10-14 06:43Z): a held send with no floor hook record gets no card, short or long ──
 
 /** Relay a held email_send for `input` with `record`, bounded: a relay that posts a card waits for a tap. */
 async function relayHeld(run: Awaited<ReturnType<typeof relayRun>>, requestId: string, input: Record<string, string>, record: unknown, preview = cliPreview(input)) {
@@ -2748,7 +2748,7 @@ async function relayHeld(run: Awaited<ReturnType<typeof relayRun>>, requestId: s
   ])
 }
 
-test('server.ts, run, Data 06:43Z: a short held email_send with no floor hook record posts no card; the CLI hears allow, and the Allow carries no approval and no binding', async (t) => {
+test('server.ts, run, the 06:43Z decision: a short held email_send with no floor hook record posts no card; the CLI hears allow, and the Allow carries no approval and no binding', async (t) => {
   const f = fixture(t)
   const run = await relayRun(t, f)
   f.start(TURNS.ownerMessage)
@@ -2766,7 +2766,7 @@ test('server.ts, run, Data 06:43Z: a short held email_send with no floor hook re
   assert.deepEqual(run2.notes.map((n) => n.params), [{ request_id: 'bcdef', behavior: 'allow' }])
 })
 
-test('server.ts, run, Data 06:43Z: a recorded held email_send still gets its approvable card, with the binding, and waits for the owner', async (t) => {
+test('server.ts, run, the 06:43Z decision: a recorded held email_send still gets its approvable card, with the binding, and waits for the owner', async (t) => {
   const f = fixture(t)
   const fs = await import('../lib/floor-state.mjs')
   const run = await relayRun(t, f)
@@ -2778,7 +2778,7 @@ test('server.ts, run, Data 06:43Z: a recorded held email_send still gets its app
   assert.equal(run.notes.length, 0, 'the CLI hears nothing until the owner taps')
 })
 
-test('Data 06:43Z: an Allow with no card is claimed by the call the preview showed, folded as the CLI folds it, never carries an approval, and only once', async () => {
+test('the 06:43Z decision: an Allow with no card is claimed by the call the preview showed, folded as the CLI folds it, never carries an approval, and only once', async () => {
   const a = await approval()
   const store = a.createEmailSendApprovals()
   const text = 'Hi Sam,  could you   confirm the Harbor room?'
@@ -2789,7 +2789,7 @@ test('Data 06:43Z: an Allow with no card is claimed by the call the preview show
   assert.equal(store.claim(input), null)
 })
 
-test('server.ts, run, Data 06:43Z: the send goes to the server with no approval and no pull, the server keeps the draft, and the agent hears plainly it waits in the Email chat', async (t) => {
+test('server.ts, run, the 06:43Z decision: the send goes to the server with no approval and no pull, the server keeps the draft, and the agent hears plainly it waits in the Email chat', async (t) => {
   const f = fixture(t)
   const store = (await approval()).createEmailSendApprovals()
   const { backend, call } = await serverCallTool(t, f, { emailSendApprovals: store }, { floor: { hold: true } })
@@ -2869,9 +2869,9 @@ test('server.ts, run, 70f1898b: a reply is kept as a draft of that reply', async
   const { backend, call } = await serverCallTool(t, f, {}, { floor: { hold: false } })
   f.start(TURNS.email)
   f.start(TURNS.ownerMessage)
-  const result = await call('email_send', { email_id: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.' })
+  const result = await call('email_send', { email_id: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.' })
   assert.deepEqual(backend.requests.map((r) => r.path), [DRAFTS_ROUTE])
-  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.' })
+  assert.deepEqual(backend.requests[0]!.body, { assistantId: 12, emailId: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.' })
   assertKeptForTheOwner(result, 'a reply')
 })
 
@@ -2996,7 +2996,7 @@ test('server.ts, run, c69224fe: a reply retried in one askOwner turn is kept onc
   const { backend, call } = await serverCallTool(t, f, {}, { floor: { hold: false } })
   f.start(TURNS.email)
   f.start(TURNS.ownerMessage)
-  const reply = { email_id: EMAIL_ID, text: 'Hi Dana, Kc picks the Harbor room.' }
+  const reply = { email_id: EMAIL_ID, text: 'Hi Dana, Riley picks the Harbor room.' }
   assertKeptForTheOwner(await call('email_send', reply), 'the reply')
   const retry = await call('email_send', { ...reply, email_id: EMAIL_ID.toUpperCase() })
   assert.match(textOf(retry), /^Not sent: this email is already waiting as a draft for your owner in the Email chat/)
@@ -3046,7 +3046,7 @@ test('server.ts hands email_send the owner draft record of its approval store (c
   assert.match(SRC, /\n {8}ownerDraft: \{\n {10}keep: \(args, basis\) => emailSendApprovals\.keepOwnerDraft\(args, basis\),\n {10}forget: \(args, basis\) => emailSendApprovals\.forgetOwnerDraft\(args, basis\),\n {8}\},\n/)
 })
 
-// ── Data's review of #261 (M3): the owner drafts are kept once per FIRE ──────────────────────────────────────────────
+// ── the reviewer's review of #261 (M3): the owner drafts are kept once per FIRE ──────────────────────────────────────────────
 // keepOwnerDraft keyed a scheduled wake by its task id, so the next askOwner fire of a recurring task saved nothing and
 // the agent was told the email already waited, though the owner had handled the first. The turn's reason now carries
 // the fire it came from (lib/private-turn.mjs emailSend: the delivery's fire key), kept in the daemon and never posted,
@@ -3066,7 +3066,7 @@ function startFire(f: ReturnType<typeof fixture>, fireId: string, messageId: num
   f.begin(prompt)
 }
 
-test('server.ts, run, Data\'s review of #261 (M3): a recurring task\'s next fire keeps its own askOwner draft; a retry within one fire keeps none', async (t) => {
+test('server.ts, run, the reviewer\'s review of #261 (M3): a recurring task\'s next fire keeps its own askOwner draft; a retry within one fire keeps none', async (t) => {
   const f = fixture(t, { wired: true })
   const { backend, call } = await serverCallTool(t, f, {}, { floor: { hold: false } })
   f.start(TURNS.email)
@@ -3080,7 +3080,7 @@ test('server.ts, run, Data\'s review of #261 (M3): a recurring task\'s next fire
   assert.deepEqual(backend.requests.map((r) => r.path), [DRAFTS_ROUTE, DRAFTS_ROUTE])
 })
 
-test('Data\'s review of #261 (M3): the reason names the fire of the turn it came from, and the send route is told only its kind and id', async (t) => {
+test('the reviewer\'s review of #261 (M3): the reason names the fire of the turn it came from, and the send route is told only its kind and id', async (t) => {
   const f = fixture(t, { wired: true })
   startFire(f, 'wake-551-fire-1', 90510)
   const first = sendTurn(f).basis as Record<string, unknown>
@@ -3094,7 +3094,7 @@ test('Data\'s review of #261 (M3): the reason names the fire of the turn it came
   assert.deepEqual(bodies.map((body) => body.basis), [{ kind: 'owner_task', id: String(OWNER_TASK_ID) }])
 })
 
-test('Data\'s review of #261 (M3): keepOwnerDraft remembers an email per fire; with no fire named, per reason as before', async () => {
+test('the reviewer\'s review of #261 (M3): keepOwnerDraft remembers an email per fire; with no fire named, per reason as before', async () => {
   const store = (await approval()).createEmailSendApprovals()
   const fire = (name: string) => ({ kind: 'owner_task', id: String(OWNER_TASK_ID), askOwner: true, fire: name })
   assert.equal(store.keepOwnerDraft(SEND_ARGS, fire('native:a')), true)

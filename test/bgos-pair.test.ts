@@ -117,7 +117,7 @@ test('buildExchangeBody carries the claude-code integration and a one entry cata
 test('buildExchangeBody carries intended_assistant_id when an identity is pinned', () => {
   const body = buildExchangeBody({
     code: 'BGOS-7F3A-2K',
-    deviceLabel: 'kc-server (Claude Code)',
+    deviceLabel: 'server-a (Claude Code)',
     version: '0.33.1',
     intendedAssistantId: '871',
   })
@@ -128,14 +128,14 @@ test('buildExchangeBody carries intended_assistant_id when an identity is pinned
 test('buildExchangeBody omits intended_assistant_id when nothing was pinned', () => {
   const unpinned = buildExchangeBody({
     code: 'BGOS-7F3A-2K',
-    deviceLabel: 'kc-server (Claude Code)',
+    deviceLabel: 'server-a (Claude Code)',
     version: '0.33.1',
   })
   assert.equal('intended_assistant_id' in unpinned, false)
 
   const empty = buildExchangeBody({
     code: 'BGOS-7F3A-2K',
-    deviceLabel: 'kc-server (Claude Code)',
+    deviceLabel: 'server-a (Claude Code)',
     version: '0.33.1',
     intendedAssistantId: '',
   })
@@ -146,7 +146,7 @@ test('buildExchangeBody omits intended_assistant_id when the pin is not a positi
   for (const junk of ['abc', '-3', '0', '12.5', '${user_config.assistant_id}']) {
     const body = buildExchangeBody({
       code: 'BGOS-7F3A-2K',
-      deviceLabel: 'kc-server (Claude Code)',
+      deviceLabel: 'server-a (Claude Code)',
       version: '0.33.1',
       intendedAssistantId: junk,
     })
@@ -252,8 +252,8 @@ test('selectAssistantBinding: a requested id that is NOT bound is a mismatch nam
 test('selectAssistantBinding: multiple candidates with no request never guess; they are listed', () => {
   const r = selectAssistantBinding({
     assistants: [
-      { assistant_id: 871, agent_route: 'claude', name: 'Ava' },
-      { assistant_id: 872, agent_route: 'claude', name: 'Guru' },
+      { assistant_id: 871, agent_route: 'claude', name: 'Agent-A' },
+      { assistant_id: 872, agent_route: 'claude', name: 'Agent-B' },
     ],
   })
   assert.equal(r.kind, 'ambiguous')
@@ -295,7 +295,7 @@ test('buildCredentials carries the home and its source when pairing names the fo
     userId: 'user_abc',
     assistantId: 1234,
     nowIso: '2026-07-11T00:00:00.000Z',
-    homeDir: '/Users/kc/hoai-agents/ava',
+    homeDir: '/Users/user/hoai-agents/agent-a',
   })
   assert.deepEqual(creds, {
     backendUrl: 'https://api.brandgrowthos.ai/api/v1',
@@ -304,7 +304,7 @@ test('buildCredentials carries the home and its source when pairing names the fo
     userId: 'user_abc',
     assistantId: 1234,
     pairedAt: '2026-07-11T00:00:00.000Z',
-    homeDir: '/Users/kc/hoai-agents/ava',
+    homeDir: '/Users/user/hoai-agents/agent-a',
     homeSource: 'pairing',
   })
   // A blank folder writes no home at all, never a source without one.
@@ -331,7 +331,7 @@ async function pairOnce(opts: { home: string; folder: string; assistants: unknow
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: `token_${opts.pairingId}`, pairing_id: opts.pairingId, user_id: 'user_kc' },
+          { pairing_token: `token_${opts.pairingId}`, pairing_id: opts.pairingId, user_id: 'user_a' },
           { status: 201 },
         )
       }
@@ -358,13 +358,13 @@ async function pairOnce(opts: { home: string; folder: string; assistants: unknow
 
 test('main: pairing writes the folder it pairs in as the home (homeSource pairing), beside the pin, and a re-pair moves it', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-home-'))
-  const folder = join(home, 'hoai-agents', 'ares')
+  const folder = join(home, 'hoai-agents', 'agent-e')
   const repo = join(home, 'code', 'bgos-repo')
   try {
     await mkdir(folder, { recursive: true })
     await mkdir(repo, { recursive: true })
-    const ares = [{ assistant_id: 1040, agent_route: 'claude', name: 'Ares' }]
-    assert.equal(await pairOnce({ home, folder, assistants: ares, pairingId: 77 }), PAIR_EXIT_CODES.DONE)
+    const agentE = [{ assistant_id: 1040, agent_route: 'claude', name: 'Agent-E' }]
+    assert.equal(await pairOnce({ home, folder, assistants: agentE, pairingId: 77 }), PAIR_EXIT_CODES.DONE)
     const path = join(home, '.bgos-agent', 'credentials-1040.json')
     const creds = JSON.parse(await readFile(path, 'utf8'))
     assert.equal(creds.homeDir, folder)
@@ -390,9 +390,9 @@ test('main: pairing writes the folder it pairs in as the home (homeSource pairin
     }
 
     // A re-pair rewrites the whole file, and the home with it.
-    const moved = join(home, 'hoai-agents', 'ares-2')
+    const moved = join(home, 'hoai-agents', 'agent-e-2')
     await mkdir(moved, { recursive: true })
-    assert.equal(await pairOnce({ home, folder: moved, assistants: ares, pairingId: 78 }), PAIR_EXIT_CODES.DONE)
+    assert.equal(await pairOnce({ home, folder: moved, assistants: agentE, pairingId: 78 }), PAIR_EXIT_CODES.DONE)
     const again = JSON.parse(await readFile(path, 'utf8'))
     assert.equal(again.homeDir, moved)
     assert.equal(again.homeSource, 'pairing')
@@ -403,7 +403,7 @@ test('main: pairing writes the folder it pairs in as the home (homeSource pairin
 
 test('main: a pairing whose agent is not bound yet writes no home, as it bakes no pin', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-home-unbound-'))
-  const folder = join(home, 'hoai-agents', 'ava')
+  const folder = join(home, 'hoai-agents', 'agent-a')
   try {
     await mkdir(folder, { recursive: true })
     assert.equal(await pairOnce({ home, folder, assistants: [], pairingId: 94 }), PAIR_EXIT_CODES.DONE)
@@ -424,38 +424,38 @@ test('main: a pairing whose agent is not bound yet writes no home, as it bakes n
 const asPosix = (path: string) => path.replaceAll('\\', '/')
 
 test('credentialsPath is ~/.bgos-agent/credentials.json', () => {
-  assert.equal(asPosix(credentialsPath('/home/kc')), '/home/kc/.bgos-agent/credentials.json')
+  assert.equal(asPosix(credentialsPath('/home/user')), '/home/user/.bgos-agent/credentials.json')
 })
 
 // ── Defect 2: one credentials slot per assistant, not per OS user ───────────
 
 test('credentialsWritePath defaults to a per-assistant file', () => {
   assert.equal(
-    asPosix(credentialsWritePath({ home: '/home/kc', assistantId: 871, env: {} })),
-    '/home/kc/.bgos-agent/credentials-871.json',
+    asPosix(credentialsWritePath({ home: '/home/user', assistantId: 871, env: {} })),
+    '/home/user/.bgos-agent/credentials-871.json',
   )
 })
 
 test('credentialsWritePath honours BGOS_CREDENTIALS_PATH outright', () => {
   assert.equal(
     credentialsWritePath({
-      home: '/home/kc',
+      home: '/home/user',
       assistantId: 871,
-      env: { BGOS_CREDENTIALS_PATH: '/agents/ava/credentials.json' },
+      env: { BGOS_CREDENTIALS_PATH: '/agents/agent-a/credentials.json' },
     }),
-    '/agents/ava/credentials.json',
+    '/agents/agent-a/credentials.json',
   )
 })
 
 test('credentialsWritePath falls back to the legacy file when no assistant is bound yet', () => {
   assert.equal(
-    asPosix(credentialsWritePath({ home: '/home/kc', assistantId: null, env: {} })),
-    '/home/kc/.bgos-agent/credentials.json',
+    asPosix(credentialsWritePath({ home: '/home/user', assistantId: null, env: {} })),
+    '/home/user/.bgos-agent/credentials.json',
   )
 })
 
 test('resolveReadCredentialsPath mirrors the read order: override, per-assistant, legacy', () => {
-  const home = '/home/kc'
+  const home = '/home/user'
   // BGOS_CREDENTIALS_PATH wins outright, even when a per-assistant file exists.
   assert.equal(
     resolveReadCredentialsPath({
@@ -473,32 +473,32 @@ test('resolveReadCredentialsPath mirrors the read order: override, per-assistant
       resolveReadCredentialsPath({
         env: { BGOS_ASSISTANT_ID: '871' },
         home,
-        exists: (p) => asPosix(p) === '/home/kc/.bgos-agent/credentials-871.json',
+        exists: (p) => asPosix(p) === '/home/user/.bgos-agent/credentials-871.json',
       }),
     ),
-    '/home/kc/.bgos-agent/credentials-871.json',
+    '/home/user/.bgos-agent/credentials-871.json',
   )
   // Absent per-assistant file falls back to the legacy single file only when that file IS 871's
   // pairing (the old layout); another agent's legacy file, or none, leaves 871's own missing file
   // (helperwedge finding 4: a named agent never reads another agent's pairing).
-  const legacyOf = (id: number) => (p: string) => (asPosix(p) === '/home/kc/.bgos-agent/credentials.json' ? JSON.stringify({ assistantId: id, pairingToken: 't' }) : null)
-  const onlyLegacy = (p: string) => asPosix(p) === '/home/kc/.bgos-agent/credentials.json'
+  const legacyOf = (id: number) => (p: string) => (asPosix(p) === '/home/user/.bgos-agent/credentials.json' ? JSON.stringify({ assistantId: id, pairingToken: 't' }) : null)
+  const onlyLegacy = (p: string) => asPosix(p) === '/home/user/.bgos-agent/credentials.json'
   assert.equal(
     asPosix(resolveReadCredentialsPath({ env: { BGOS_ASSISTANT_ID: '871' }, home, exists: onlyLegacy, readText: legacyOf(871) })),
-    '/home/kc/.bgos-agent/credentials.json',
+    '/home/user/.bgos-agent/credentials.json',
   )
   assert.equal(
     asPosix(resolveReadCredentialsPath({ env: { BGOS_ASSISTANT_ID: '871' }, home, exists: onlyLegacy, readText: legacyOf(900) })),
-    '/home/kc/.bgos-agent/credentials-871.json',
+    '/home/user/.bgos-agent/credentials-871.json',
   )
   assert.equal(
     asPosix(resolveReadCredentialsPath({ env: { BGOS_ASSISTANT_ID: '871' }, home, exists: () => false })),
-    '/home/kc/.bgos-agent/credentials-871.json',
+    '/home/user/.bgos-agent/credentials-871.json',
   )
   // No configured assistant id reads the legacy single file.
   assert.equal(
     asPosix(resolveReadCredentialsPath({ env: {}, home, exists: () => true })),
-    '/home/kc/.bgos-agent/credentials.json',
+    '/home/user/.bgos-agent/credentials.json',
   )
 })
 
@@ -531,7 +531,7 @@ test('verifyWrittenCredentials passes when the written file resolves to the inte
 test('verifyWrittenCredentials fails loudly on the old wrong-id write, naming both ids', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'bgos-pair-verify-'))
   try {
-    // Simulate the historical failure: intended 871 (Ava), file carries 872 (Guru).
+    // Simulate the historical failure: intended 871 (Agent-A), file carries 872 (Agent-B).
     const path = join(dir, '.bgos-agent', 'credentials-871.json')
     await writeCredentialsFile(
       path,
@@ -589,7 +589,7 @@ test('verifyWrittenCredentials fails when the written path is not the one reads 
 //    DELETES a junk or stale same-agent credentials.json after the
 //    per-assistant write instead of co-writing it. The co-write it replaces
 //    kept a second live copy of the token, which was itself the single-slot
-//    identity trap (KC-WINSAMSUNG, Mark, 888, 2026-08-06: four pairings, four
+//    identity trap (windows-pc-a, agent 888, 2026-08-06: four pairings, four
 //    behaviours, and deleting the file by hand was exactly the absence that
 //    made the next pairing rewrite it). Another agent's live pairing in the
 //    legacy slot is still never touched. ─────────────────────────────────────
@@ -684,13 +684,13 @@ test('fresh single-agent pairing resolves for a daemon with an EMPTY env (folder
   }
 })
 
-test('pairing a second agent NEVER touches the first agent\'s legacy slot (kc-server shape)', async () => {
+test('pairing a second agent NEVER touches the first agent\'s legacy slot (server-a shape)', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-second-'))
   try {
     const legacyPath = join(home, '.bgos-agent', 'credentials.json')
-    await writeCredentialsFile(legacyPath, mkCreds(872, 'guru_token'))
+    await writeCredentialsFile(legacyPath, mkCreds(872, 'agent_b_token'))
     const before = await readFile(legacyPath, 'utf8')
-    const r = await writeAndVerifyCredentials({ creds: mkCreds(871, 'ava_token'), env: {}, home })
+    const r = await writeAndVerifyCredentials({ creds: mkCreds(871, 'agent_a_token'), env: {}, home })
     assert.equal(r.ok, true, r.reason)
     assert.equal(r.path, join(home, '.bgos-agent', 'credentials-871.json'))
     // The dedupe judged the legacy slot and KEPT it: it holds another agent's
@@ -796,7 +796,7 @@ test('unbound pairing refuses to overwrite a live legacy pairing, naming the bou
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-clobber-'))
   try {
     const legacyPath = join(home, '.bgos-agent', 'credentials.json')
-    await writeCredentialsFile(legacyPath, mkCreds(872, 'guru_token'))
+    await writeCredentialsFile(legacyPath, mkCreds(872, 'agent_b_token'))
     const before = await readFile(legacyPath, 'utf8')
     const r = await writeAndVerifyCredentials({ creds: mkCreds(null, 'new_token'), env: {}, home })
     assert.equal(r.ok, false)
@@ -837,13 +837,13 @@ test('unbound pairing may overwrite an unbound placeholder legacy file, and neve
 
 test('restartInstructions: the whole instruction is /exit then hoai, with NO channel spec to get wrong', () => {
   const marketplace = detectInstallMethod({
-    env: { CLAUDE_PLUGIN_ROOT: '/home/kc/.claude/plugins/cache/hoai/hoai/0.34.0' },
-    home: '/home/kc',
+    env: { CLAUDE_PLUGIN_ROOT: '/home/user/.claude/plugins/cache/hoai/hoai/0.34.0' },
+    home: '/home/user',
   })
   assert.equal(marketplace.method, 'marketplace')
   const clone = detectInstallMethod({
-    env: { CLAUDE_PLUGIN_ROOT: '/home/kc/bgos-claude-plugin' },
-    home: '/home/kc',
+    env: { CLAUDE_PLUGIN_ROOT: '/home/user/bgos-claude-plugin' },
+    home: '/home/user',
   })
   assert.equal(clone.method, 'clone')
 
@@ -869,12 +869,12 @@ test('restartInstructions: the whole instruction is /exit then hoai, with NO cha
 
 test('restartInstructions: a detection still reports HOW it was detected, as a diagnostic', () => {
   const marketplace = detectInstallMethod({
-    env: { CLAUDE_PLUGIN_ROOT: '/home/kc/.claude/plugins/cache/hoai/hoai/0.34.0' },
-    home: '/home/kc',
+    env: { CLAUDE_PLUGIN_ROOT: '/home/user/.claude/plugins/cache/hoai/hoai/0.34.0' },
+    home: '/home/user',
   })
   const clone = detectInstallMethod({
-    env: { CLAUDE_PLUGIN_ROOT: '/home/kc/bgos-claude-plugin' },
-    home: '/home/kc',
+    env: { CLAUDE_PLUGIN_ROOT: '/home/user/bgos-claude-plugin' },
+    home: '/home/user',
   })
   assert.match(restartInstructions(marketplace).join('\n'), /detected: marketplace install/i)
   assert.match(restartInstructions(clone).join('\n'), /detected: local checkout/i)
@@ -953,7 +953,7 @@ test('writeCredentialsFile pins mode 600 (posix) and round-trips the JSON', asyn
  * "REQUIRED: set BGOS_ASSISTANT_ID" was prose in a stream of output, and the
  * command still exited 0. So a pairing that CANNOT work reported success, and
  * the operator found out at the next restart when the daemon resolved a
- * different agent's file. Ava (871) named it on 2026-08-05: the note carries
+ * different agent's file. Agent-A (871) named it on 2026-08-05: the note carries
  * the whole correctness burden and nothing enforces it.
  *
  * 2026-08-06 supplied the evidence. On a twelve-agent host, two agents had
@@ -1019,7 +1019,7 @@ test('pairExitCode: an explicit override lets an operator proceed knowingly', ()
 
 test('main: a completed pairing pre-seeds the one-time prompts for the folder it just pinned', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-preseed-'))
-  const folder = join(home, 'hoai-agents', 'ava')
+  const folder = join(home, 'hoai-agents', 'agent-a')
   const output: string[] = []
   const originalLog = console.log
   const originalError = console.error
@@ -1029,13 +1029,13 @@ test('main: a completed pairing pre-seeds the one-time prompts for the folder it
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 77, user_id: 'user_mark' },
+          { pairing_token: 'new_pair_token', pairing_id: 77, user_id: 'user_c' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
         return Response.json({
-          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Mark' }],
+          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Agent-C' }],
         })
       }
       return Response.json({})
@@ -1075,7 +1075,7 @@ test('main reaches the post-success pin check without a home ReferenceError', as
   // The agent's OWN folder, never $HOME itself: pairing from the home
   // directory is refused before the exchange now (see the folder guard tests
   // below), because the folder pairing runs in becomes the agent folder.
-  const folder = join(home, 'hoai-agents', 'mark')
+  const folder = join(home, 'hoai-agents', 'agent-c')
   const output: string[] = []
   const errors: string[] = []
   const originalLog = console.log
@@ -1092,13 +1092,13 @@ test('main reaches the post-success pin check without a home ReferenceError', as
       requests.push(url)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 77, user_id: 'user_mark' },
+          { pairing_token: 'new_pair_token', pairing_id: 77, user_id: 'user_c' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
         return Response.json({
-          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Mark' }],
+          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Agent-C' }],
         })
       }
       return Response.json({})
@@ -1111,7 +1111,7 @@ test('main reaches the post-success pin check without a home ReferenceError', as
       { env: {}, home, cwd: folder, fetchImpl, isInteractive: () => true, installCliImpl: fakeInstallCli() },
     )
 
-    // CONTRACT CHANGE (2026-08-23, MacBook-Air-2 one-click failure): a
+    // CONTRACT CHANGE (2026-08-23, mac-a one-click failure): a
     // successfully baked launch-folder pin now makes a multi-agent pairing
     // live-safe, so this is DONE, not PIN_REQUIRED. The one-click script
     // launches the agent from exactly this cwd, so the pin genuinely
@@ -1182,7 +1182,7 @@ test('main returns the documented server-refusal exit code', async () => {
 /**
  * WINDOWS CREDENTIALS ARE NOT PROTECTED BY chmod, and the tool said they were.
  *
- * Mark (888) found it running the suite on KC-WINSAMSUNG, 2026-08-05:
+ * Agent 888 found it running the suite on windows-pc-a, 2026-08-05:
  * fs.chmod(0o600) is a no-op on win32, the mode reads back 0o666, and after
  * the migration twelve pairing-token files sat at default ACLs. He also caught
  * the second half, which is the part that matters more: the success line
@@ -1237,23 +1237,23 @@ test('describeFileProtection: a FAILED win32 lock says unprotected, never fine',
 test('win32AclCommand: direct icacls argv, no cmd.exe string to re-parse', () => {
   // The old `cmd.exe /c "<whole line>"` form double-quoted the grant
   // (execFile quotes the array element, cmd re-parses it) and icacls saw
-  // `""karim:F""`: Invalid parameter, exit 87, file left world-readable
+  // `""user:F""`: Invalid parameter, exit 87, file left world-readable
   // (found live by the 2026-08-22 one-click E2E). Direct argv cannot be
   // re-parsed, so the grant arrives exactly as built.
   const args = [
-    'C:\\Users\\karim\\.bgos-agent\\credentials-935.json',
+    'C:\\Users\\user\\.bgos-agent\\credentials-935.json',
     '/inheritance:r',
     '/grant:r',
-    'karim:F',
+    'user:F',
   ]
   assert.deepEqual(
-    win32AclCommand('C:\\Users\\karim\\.bgos-agent\\credentials-935.json', 'karim'),
+    win32AclCommand('C:\\Users\\user\\.bgos-agent\\credentials-935.json', 'user'),
     { file: 'icacls', args },
   )
   assert.deepEqual(
     win32AclCommand(
-      'C:\\Users\\karim\\.bgos-agent\\credentials-935.json',
-      'karim',
+      'C:\\Users\\user\\.bgos-agent\\credentials-935.json',
+      'user',
       'C:\\Windows\\System32\\icacls.exe',
     ),
     { file: 'C:\\Windows\\System32\\icacls.exe', args },
@@ -1273,7 +1273,7 @@ test('writeCredentialsFile retries an absent icacls through SystemRoot', async (
     const calls: Array<{ file: string, args: string[] }> = []
     const result = await writeCredentialsFile(join(dir, 'credentials.json'), mkCreds(936), {
       platform: 'win32',
-      username: 'karim',
+      username: 'user',
       systemRoot: 'C:\\Windows',
       run: async (file: string, args: string[]) => {
         calls.push({ file, args })
@@ -1299,7 +1299,7 @@ test('writeCredentialsFile reports an icacls exit without retrying a resolved ic
     const calls: string[] = []
     const result = await writeCredentialsFile(join(dir, 'credentials-935.json'), mkCreds(935), {
       platform: 'win32',
-      username: 'karim',
+      username: 'user',
       systemRoot: 'C:\\Windows',
       run: async (file: string) => {
         calls.push(file)
@@ -1325,7 +1325,7 @@ test('writeCredentialsFile reports both icacls failures when the ACL stays unpro
     const calls: string[] = []
     const result = await writeCredentialsFile(join(dir, 'credentials.json'), mkCreds(936), {
       platform: 'win32',
-      username: 'karim',
+      username: 'user',
       systemRoot: 'C:\\Windows',
       run: async (file: string) => {
         calls.push(file)
@@ -1504,7 +1504,7 @@ test('bakeLaunchPin is idempotent: running it twice leaves identical files', asy
   }
 })
 
-// ── Launch-folder live-safety (the MacBook-Air-2 one-click failure) ─────────
+// ── Launch-folder live-safety (the mac-a one-click failure) ─────────
 //
 // 2026-08-23: on a TEN-agent host, one-click paired successfully server-side
 // (exchange 201, rebind 201) and then hoai-pair exited 3 (pin required), which
@@ -1596,13 +1596,13 @@ test('main still exits PIN_REQUIRED on a multi-agent host when the pin cannot ba
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 78, user_id: 'user_mark' },
+          { pairing_token: 'new_pair_token', pairing_id: 78, user_id: 'user_c' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
         return Response.json({
-          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Mark' }],
+          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Agent-C' }],
         })
       }
       return Response.json({})
@@ -1651,13 +1651,13 @@ test('main: an exit-3 pairing still puts hoai on PATH, and prints the fallback w
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 78, user_id: 'user_mark' },
+          { pairing_token: 'new_pair_token', pairing_id: 78, user_id: 'user_c' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
         return Response.json({
-          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Mark' }],
+          assistants: [{ assistant_id: 936, agent_route: 'claude', name: 'Agent-C' }],
         })
       }
       return Response.json({})
@@ -1698,7 +1698,7 @@ test('main: a pairing whose agent is not bound YET still puts hoai on PATH', asy
   // wall-clock minute in production, so reaching the unbound branch meant
   // waiting one out.
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-unbound-installcli-'))
-  const folder = join(home, 'hoai-agents', 'ava')
+  const folder = join(home, 'hoai-agents', 'agent-a')
   const output: string[] = []
   const originalLog = console.log
   const originalError = console.error
@@ -1709,7 +1709,7 @@ test('main: a pairing whose agent is not bound YET still puts hoai on PATH', asy
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 94, user_id: 'user_kc' },
+          { pairing_token: 'new_pair_token', pairing_id: 94, user_id: 'user_a' },
           { status: 201 },
         )
       }
@@ -1757,7 +1757,7 @@ test('main: a pairing whose agent is not bound YET still puts hoai on PATH', asy
 
 // -- Ask or announce, never silently replace: the PATH half ------------------
 //
-// KC's ruling, 2026-09-21. Putting `hoai` on PATH writes ~/.local/bin and
+// The owner's ruling, 2026-09-21. Putting `hoai` on PATH writes ~/.local/bin and
 // appends a line to the owner's shell profiles. That is right when the owner
 // asked and is watching. It is wrong from the watcher's background
 // create-agent job, where nobody is at a terminal to read the notes and a
@@ -1769,7 +1769,7 @@ async function installCliGateCase(
   isInteractive: () => boolean,
 ): Promise<{ calls: number; text: string; code: number }> {
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-gate-'))
-  const folder = join(home, 'hoai-agents', 'ava')
+  const folder = join(home, 'hoai-agents', 'agent-a')
   const output: string[] = []
   const originalLog = console.log
   const originalError = console.error
@@ -1780,12 +1780,12 @@ async function installCliGateCase(
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 91, user_id: 'user_kc' },
+          { pairing_token: 'new_pair_token', pairing_id: 91, user_id: 'user_a' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
-        return Response.json({ assistants: [{ assistant_id: 941, agent_route: 'claude', name: 'Ava' }] })
+        return Response.json({ assistants: [{ assistant_id: 941, agent_route: 'claude', name: 'Agent-A' }] })
       }
       return Response.json({})
     }
@@ -1872,8 +1872,8 @@ test('main: install-cli never runs on a pairing that FAILED outright', async () 
       ['BGOS-7F3A-2K', '--backend', 'https://pair.test'],
       {
         env: {},
-        home: '/home/kc',
-        cwd: '/home/kc/hoai-agents/ava',
+        home: '/home/user',
+        cwd: '/home/user/hoai-agents/agent-a',
         platform: 'linux',
         fetchImpl: (async () => Response.json({ error: 'nope' }, { status: 403 })) as never,
         isInteractive: () => true, installCliImpl: installCli,
@@ -1901,7 +1901,7 @@ test('main: install-cli never runs on a pairing that FAILED outright', async () 
 
 test('main: pairing runs install-cli itself, with the injected home, and says where it landed', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-installcli-'))
-  const folder = join(home, 'hoai-agents', 'ava')
+  const folder = join(home, 'hoai-agents', 'agent-a')
   const output: string[] = []
   const originalLog = console.log
   const originalError = console.error
@@ -1912,12 +1912,12 @@ test('main: pairing runs install-cli itself, with the injected home, and says wh
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 91, user_id: 'user_kc' },
+          { pairing_token: 'new_pair_token', pairing_id: 91, user_id: 'user_a' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
-        return Response.json({ assistants: [{ assistant_id: 941, agent_route: 'claude', name: 'Ava' }] })
+        return Response.json({ assistants: [{ assistant_id: 941, agent_route: 'claude', name: 'Agent-A' }] })
       }
       return Response.json({})
     }
@@ -1957,7 +1957,7 @@ test('main: pairing runs install-cli itself, with the injected home, and says wh
 
 test('main: an install-cli that fails is a printed fallback, never a failed pairing', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bgos-pair-installcli-fail-'))
-  const folder = join(home, 'hoai-agents', 'ava')
+  const folder = join(home, 'hoai-agents', 'agent-a')
   const output: string[] = []
   const errors: string[] = []
   const originalLog = console.log
@@ -1968,12 +1968,12 @@ test('main: an install-cli that fails is a printed fallback, never a failed pair
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 92, user_id: 'user_kc' },
+          { pairing_token: 'new_pair_token', pairing_id: 92, user_id: 'user_a' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
-        return Response.json({ assistants: [{ assistant_id: 942, agent_route: 'claude', name: 'Ava' }] })
+        return Response.json({ assistants: [{ assistant_id: 942, agent_route: 'claude', name: 'Agent-A' }] })
       }
       return Response.json({})
     }
@@ -2025,8 +2025,8 @@ test('main: an install-cli that fails is a printed fallback, never a failed pair
 })
 
 test('restartInstructions: reports what install-cli did instead of handing back a chore', () => {
-  const installed = restartInstructions(null, { ok: true, binDir: '/home/kc/.local/bin' }).join('\n')
-  assert.match(installed, /was just installed for you in \/home\/kc\/\.local\/bin/)
+  const installed = restartInstructions(null, { ok: true, binDir: '/home/user/.local/bin' }).join('\n')
+  assert.match(installed, /was just installed for you in \/home\/user\/\.local\/bin/)
   // Nothing left to run: the conditional footnote is gone on this branch.
   assert.doesNotMatch(installed, /hoai install-cli/)
   // A shell reads its PATH once, so the only real instruction left is said.
@@ -2112,23 +2112,23 @@ test('classifyPairCwd refuses home even when cwd and $HOME spell it differently'
 
   // cwd already resolved, home still the symlinked spelling: the real case.
   assert.deepEqual(
-    classifyPairCwd({ cwd: '/private/tmp/kc', home: '/tmp/kc', platform: 'darwin', resolvePath }),
+    classifyPairCwd({ cwd: '/private/tmp/user', home: '/tmp/user', platform: 'darwin', resolvePath }),
     { ok: false, case: 'home' },
   )
   // And the mirror, in case the two are ever read the other way round.
   assert.deepEqual(
-    classifyPairCwd({ cwd: '/tmp/kc', home: '/private/tmp/kc', platform: 'darwin', resolvePath }),
+    classifyPairCwd({ cwd: '/tmp/user', home: '/private/tmp/user', platform: 'darwin', resolvePath }),
     { ok: false, case: 'home' },
   )
   // A symlinked ROOT is still a root.
   assert.deepEqual(
-    classifyPairCwd({ cwd: '/tmp/', home: '/home/kc', platform: 'darwin', resolvePath: () => '/' }),
+    classifyPairCwd({ cwd: '/tmp/', home: '/home/user', platform: 'darwin', resolvePath: () => '/' }),
     { ok: false, case: 'root' },
   )
   // The hardening must not start refusing ordinary folders: a real subfolder
   // of home resolves to a real subfolder of home and still pairs.
   assert.deepEqual(
-    classifyPairCwd({ cwd: '/private/tmp/kc/hoai-agents/ava', home: '/tmp/kc', platform: 'darwin', resolvePath }),
+    classifyPairCwd({ cwd: '/private/tmp/user/hoai-agents/agent-a', home: '/tmp/user', platform: 'darwin', resolvePath }),
     { ok: true, case: 'ok' },
   )
 })
@@ -2154,21 +2154,21 @@ test('classifyPairCwd survives a BARE throwing resolver on every path that consu
   // The home compare. Bare resolver, no wrapper: unguarded call sites throw
   // here instead of returning a verdict.
   assert.deepEqual(
-    classifyPairCwd({ cwd: '/home/kc', home: '/home/kc', platform: 'linux', resolvePath: throwing }),
+    classifyPairCwd({ cwd: '/home/user', home: '/home/user', platform: 'linux', resolvePath: throwing }),
     { ok: false, case: 'home' },
   )
   // The ROOT branch consults the resolver too, and it runs BEFORE the home
   // compare, so it is a second unguarded call site and needs its own proof.
   assert.deepEqual(
-    classifyPairCwd({ cwd: '/', home: '/home/kc', platform: 'linux', resolvePath: throwing }),
+    classifyPairCwd({ cwd: '/', home: '/home/user', platform: 'linux', resolvePath: throwing }),
     { ok: false, case: 'root' },
   )
   // Degrading must not start refusing the normal case: a folder of the agent's
   // own still pairs when nothing can be resolved.
   assert.deepEqual(
     classifyPairCwd({
-      cwd: '/home/kc/hoai-agents/ava',
-      home: '/home/kc',
+      cwd: '/home/user/hoai-agents/agent-a',
+      home: '/home/user',
       platform: 'linux',
       resolvePath: throwing,
     }),
@@ -2179,13 +2179,13 @@ test('classifyPairCwd survives a BARE throwing resolver on every path that consu
   // symlink to that same directory, which is precisely the fail-open case the
   // resolver was added for. It must still refuse.
   const throwsOnCwd = (path: string) => {
-    if (path === '/private/tmp/kc') throw new Error('EACCES')
+    if (path === '/private/tmp/user') throw new Error('EACCES')
     return path.startsWith('/tmp/') ? path.replace('/tmp/', '/private/tmp/') : path
   }
   assert.deepEqual(
     classifyPairCwd({
-      cwd: '/private/tmp/kc',
-      home: '/tmp/kc',
+      cwd: '/private/tmp/user',
+      home: '/tmp/user',
       platform: 'linux',
       resolvePath: throwsOnCwd,
     }),
@@ -2195,31 +2195,31 @@ test('classifyPairCwd survives a BARE throwing resolver on every path that consu
 
 test('classifyPairCwd refuses $HOME itself and every filesystem root, and passes a folder inside home', () => {
   // The home directory itself, with and without a trailing separator.
-  assert.deepEqual(classifyPairCwd({ cwd: '/home/kc', home: '/home/kc', platform: 'linux' }), {
+  assert.deepEqual(classifyPairCwd({ cwd: '/home/user', home: '/home/user', platform: 'linux' }), {
     ok: false,
     case: 'home',
   })
-  assert.deepEqual(classifyPairCwd({ cwd: '/home/kc/', home: '/home/kc', platform: 'linux' }), {
+  assert.deepEqual(classifyPairCwd({ cwd: '/home/user/', home: '/home/user', platform: 'linux' }), {
     ok: false,
     case: 'home',
   })
   // A folder INSIDE home is the correct shape and is never refused.
-  for (const cwd of ['/home/kc/hoai-agents/ava', '/home/kc/.hidden', '/home/kc2']) {
-    assert.deepEqual(classifyPairCwd({ cwd, home: '/home/kc', platform: 'linux' }), {
+  for (const cwd of ['/home/user/hoai-agents/agent-a', '/home/user/.hidden', '/home/user2']) {
+    assert.deepEqual(classifyPairCwd({ cwd, home: '/home/user', platform: 'linux' }), {
       ok: true,
       case: 'ok',
     })
   }
   // Roots, posix.
   for (const cwd of ['/', '//']) {
-    assert.deepEqual(classifyPairCwd({ cwd, home: '/home/kc', platform: 'linux' }), {
+    assert.deepEqual(classifyPairCwd({ cwd, home: '/home/user', platform: 'linux' }), {
       ok: false,
       case: 'root',
     })
   }
   // Roots, win32: a drive in either spelling, and a UNC root (server or share).
   for (const cwd of ['C:\\', 'C:/', 'C:', '\\\\server\\share', '\\\\server\\share\\', '\\\\server']) {
-    assert.deepEqual(classifyPairCwd({ cwd, home: 'C:\\Users\\kc', platform: 'win32' }), {
+    assert.deepEqual(classifyPairCwd({ cwd, home: 'C:\\Users\\user', platform: 'win32' }), {
       ok: false,
       case: 'root',
     })
@@ -2227,21 +2227,21 @@ test('classifyPairCwd refuses $HOME itself and every filesystem root, and passes
   // win32 compares case insensitively, because the filesystem does: this is
   // the same folder, and a case-sensitive compare would wave it through.
   assert.deepEqual(
-    classifyPairCwd({ cwd: 'C:\\USERS\\KC\\', home: 'c:/users/kc', platform: 'win32' }),
+    classifyPairCwd({ cwd: 'C:\\USERS\\USER\\', home: 'c:/users/user', platform: 'win32' }),
     { ok: false, case: 'home' },
   )
   // posix does not: two different folders can differ only in case.
-  assert.deepEqual(classifyPairCwd({ cwd: '/home/KC', home: '/home/kc', platform: 'linux' }), {
+  assert.deepEqual(classifyPairCwd({ cwd: '/home/USER', home: '/home/user', platform: 'linux' }), {
     ok: true,
     case: 'ok',
   })
   // A folder under a UNC share is a folder, not a root.
   assert.deepEqual(
-    classifyPairCwd({ cwd: '\\\\server\\share\\ava', home: 'C:\\Users\\kc', platform: 'win32' }),
+    classifyPairCwd({ cwd: '\\\\server\\share\\agent-a', home: 'C:\\Users\\user', platform: 'win32' }),
     { ok: true, case: 'ok' },
   )
   // An unknown cwd is not evidence of a bad one.
-  assert.deepEqual(classifyPairCwd({ cwd: '', home: '/home/kc', platform: 'linux' }), {
+  assert.deepEqual(classifyPairCwd({ cwd: '', home: '/home/user', platform: 'linux' }), {
     ok: true,
     case: 'ok',
   })
@@ -2258,38 +2258,38 @@ test('pairCwdRefusalLines: the mkdir line is PowerShell-shaped on win32, posix-s
   // calls that risk out; nothing held it.
   const win = pairCwdRefusalLines({
     verdict: 'home',
-    cwd: 'C:\\Users\\kc',
-    home: 'C:\\Users\\kc',
+    cwd: 'C:\\Users\\user',
+    home: 'C:\\Users\\user',
     platform: 'win32',
   })
   const winText = win.join('\n')
-  assert.match(winText, /^ {2}mkdir C:\\Users\\kc\\hoai-agents\\my-agent$/m)
+  assert.match(winText, /^ {2}mkdir C:\\Users\\user\\hoai-agents\\my-agent$/m)
   // The assertion that actually catches the collapse: no -p anywhere on win32.
   assert.doesNotMatch(winText, /mkdir -p/)
   // The separator is the platform's too, in the cd line and the naming hint.
-  assert.match(winText, /^ {2}cd C:\\Users\\kc\\hoai-agents\\my-agent$/m)
+  assert.match(winText, /^ {2}cd C:\\Users\\user\\hoai-agents\\my-agent$/m)
   assert.match(winText, /hoai-agents\\<name>/)
 
   // And the posix half is unchanged: mkdir there NEEDS -p, because the parent
   // hoai-agents directory does not exist yet on a first pairing.
   const posix = pairCwdRefusalLines({
     verdict: 'home',
-    cwd: '/home/kc',
-    home: '/home/kc',
+    cwd: '/home/user',
+    home: '/home/user',
     platform: 'linux',
   })
   const posixText = posix.join('\n')
-  assert.match(posixText, /^ {2}mkdir -p \/home\/kc\/hoai-agents\/my-agent$/m)
-  assert.match(posixText, /^ {2}cd \/home\/kc\/hoai-agents\/my-agent$/m)
+  assert.match(posixText, /^ {2}mkdir -p \/home\/user\/hoai-agents\/my-agent$/m)
+  assert.match(posixText, /^ {2}cd \/home\/user\/hoai-agents\/my-agent$/m)
 
   // A home with a space is quoted on both, or the paste breaks in two.
   assert.match(
-    pairCwdRefusalLines({ verdict: 'home', home: 'C:\\Users\\Kc Smith', platform: 'win32' }).join('\n'),
-    /^ {2}mkdir "C:\\Users\\Kc Smith\\hoai-agents\\my-agent"$/m,
+    pairCwdRefusalLines({ verdict: 'home', home: 'C:\\Users\\Some User', platform: 'win32' }).join('\n'),
+    /^ {2}mkdir "C:\\Users\\Some User\\hoai-agents\\my-agent"$/m,
   )
   assert.match(
-    pairCwdRefusalLines({ verdict: 'home', home: '/home/kc smith', platform: 'linux' }).join('\n'),
-    /^ {2}mkdir -p "\/home\/kc smith\/hoai-agents\/my-agent"$/m,
+    pairCwdRefusalLines({ verdict: 'home', home: '/home/user smith', platform: 'linux' }).join('\n'),
+    /^ {2}mkdir -p "\/home\/user smith\/hoai-agents\/my-agent"$/m,
   )
 })
 
@@ -2353,7 +2353,7 @@ test('main refuses a filesystem root the same way, and exits the documented code
       ['BGOS-7F3A-2K', '--backend', 'https://pair.test'],
       {
         env: {},
-        home: '/home/kc',
+        home: '/home/user',
         cwd: '/',
         platform: 'linux',
         fetchImpl: (async (input: string | URL | Request) => {
@@ -2398,12 +2398,12 @@ test('main --allow-home proceeds with the pairing and still warns what it means'
       const url = String(input)
       if (url.endsWith('/integrations/pair-exchange')) {
         return Response.json(
-          { pairing_token: 'new_pair_token', pairing_id: 93, user_id: 'user_kc' },
+          { pairing_token: 'new_pair_token', pairing_id: 93, user_id: 'user_a' },
           { status: 201 },
         )
       }
       if (url.endsWith('/integrations/me')) {
-        return Response.json({ assistants: [{ assistant_id: 943, agent_route: 'claude', name: 'Ava' }] })
+        return Response.json({ assistants: [{ assistant_id: 943, agent_route: 'claude', name: 'Agent-A' }] })
       }
       return Response.json({})
     }

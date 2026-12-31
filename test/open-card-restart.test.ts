@@ -438,7 +438,7 @@ test('F2: a card the server refuses for good (403, 404, 410) is closed unread, t
     await second.boot()
     assert.equal(second.reads.length, 1, `${status}: read once`)
     assert.equal(second.cards.get(ID)?.settled, true, `${status}: settled`)
-    // Never a silent lost tap (Data, round 3): the agent is told once that the
+    // Never a silent lost tap (review round 3): the agent is told once that the
     // card is closed unread, and nothing is announced as an answer.
     assert.equal(second.notes.length, 1, `${status}: one line the agent sees`)
     const [note] = second.notes

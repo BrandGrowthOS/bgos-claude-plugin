@@ -1,6 +1,6 @@
 /**
  * lib/peer-refusal-counter.mjs: the demand meter for the peer-delegation question
- * (docs/proposals/peer-delegation-private-tools.md, KC 2026-10-12: wait and see the impact).
+ * (docs/proposals/peer-delegation-private-tools.md, the owner, 2026-10-12: wait and see the impact).
  *
  * Run: npx tsx --test test/peer-refusal-counter.test.ts
  */
@@ -51,10 +51,10 @@ test('a new day starts a new count, and days past the keep window are dropped', 
 
 test('only ids and the tool name can reach the file: free text is stripped', () => {
   const d = dir()
-  const out = recordPeerRefusal({ dir: d, tool: 'boards_query\nsecret board name', delegate: 'agent 888 "Mark"', target: 1050, now: T0 })
+  const out = recordPeerRefusal({ dir: d, tool: 'boards_query\nsecret board name', delegate: 'agent 888 "Agent-C"', target: 1050, now: T0 })
   assert.equal(out.line, 'peer private call refused: tool=invalid delegate=invalid target=1050 today=1')
-  assert.doesNotMatch(out.line, /secret|Mark|\n/)
-  assert.doesNotMatch(readFileSync(join(d, PEER_REFUSAL_FILE_NAME), 'utf8'), /secret|Mark/)
+  assert.doesNotMatch(out.line, /secret|Agent-C|\n/)
+  assert.doesNotMatch(readFileSync(join(d, PEER_REFUSAL_FILE_NAME), 'utf8'), /secret|Agent-C/)
 })
 
 test('a junk file is started again and a write that fails never throws or changes the line', () => {

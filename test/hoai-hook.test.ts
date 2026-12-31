@@ -49,7 +49,7 @@ import { safeSessionKey as libSessionKey, sessionSpoolPath, hookStateRoot } from
 import { editCountsFor, exitCodeFor, outputFor } from '../lib/tool-outcome.ts'
 
 const ENV = { BGOS_PLUGIN_STATE_DIR: '/state' }
-const HOME = '/home/kc'
+const HOME = '/home/user'
 
 /** An in memory spool fs with the same four operations the real one has. */
 function memSpool(initial: Record<string, string> = {}) {
@@ -80,7 +80,7 @@ function memSpool(initial: Record<string, string> = {}) {
 
 const payloadOf = (over: Record<string, unknown> = {}) => ({
   session_id: 'sess-1',
-  transcript_path: '/home/kc/.claude/projects/-work/sess-1.jsonl',
+  transcript_path: '/home/user/.claude/projects/-work/sess-1.jsonl',
   cwd: '/work',
   hook_event_name: 'PreToolUse',
   prompt_id: 'p-1',

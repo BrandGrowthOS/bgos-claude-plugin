@@ -64,7 +64,7 @@ export const INJECTABLE_LITERALS = Object.freeze({
 
 export type InjectableCommand = keyof typeof INJECTABLE_LITERALS
 
-// ── Owner model and effort control (Route A, KC 2026-10-23) ──────────────────
+// ── Owner model and effort control (Route A, 2026-10-23) ──────────────────
 //
 // Two typed operations only, set_model and set_effort, and each can type
 // nothing but one of the fixed literals below. The value on the wire is a

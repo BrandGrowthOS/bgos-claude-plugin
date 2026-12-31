@@ -88,7 +88,7 @@ function startHost(agentRoot: string, choice: string) {
   const tools = [{ name: 'browser_navigate', description: '', inputSchema: { type: 'object', properties: { url: { type: 'string' } } } }]
   const core: any = new BrowserHostCore({ pool, browserTools: tools, deviceLabel: 'box-1', gates })
   const call = async (assistantId: number, name: string, args: Record<string, unknown> = {}, principal = OWNER) => {
-    const r = await core.callTool({ assistantId, principal, assistantName: 'Data' }, name, args)
+    const r = await core.callTool({ assistantId, principal, assistantName: 'Agent-O' }, name, args)
     return { isError: r.isError === true, text: (r.content ?? []).map((c: any) => c.text ?? '').join('\n') }
   }
   /** Visit a site and say whether the owner was asked. */

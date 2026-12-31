@@ -339,7 +339,7 @@ test('the credential directory stays denied without inspecting its current child
   ])
 })
 
-// -- follow up (Data, item 6): more credential files, and the agent's own email files stay readable --
+// -- follow up (the review, item 6): more credential files, and the agent's own email files stay readable --
 
 test('the secret paths also cover AWS, gh, netrc, docker, npm and the plugin state, wherever the agent folder is', () => {
   const home = '/home/u'

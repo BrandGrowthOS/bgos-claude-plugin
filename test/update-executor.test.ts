@@ -136,7 +136,7 @@ function lastReported(events: Array<{ id: string; payload: ReportPayload }>) {
 // -- In-memory world -----------------------------------------------------------
 
 function memWorld(opts: { home?: string; configDir?: string } = {}) {
-  const home = opts.home ?? '/home/kc'
+  const home = opts.home ?? '/home/user'
   const configDir = opts.configDir ?? joinLike(home, '.claude')
   const files = new Map<string, string>()
   const links = new Map<string, string>()
@@ -309,7 +309,7 @@ function memDeps(world: World, script: CliScript, over: Partial<Deps> = {}) {
     staggerMs: 10_000,
     verifyTimeoutMs: 500,
     timeoutsMs: { network: 2_000, list: 1_000, restart: 500 },
-    agents: [{ assistantId: '912', cwd: '/home/kc/hoai-agents/912' }],
+    agents: [{ assistantId: '912', cwd: '/home/user/hoai-agents/912' }],
     restartAgent: async (agent, opts) => {
       restarts.push({ id: agent.assistantId, via: opts.via, at: opts.restartedAtMs })
       return { ok: true, how: opts.via ?? 'marker' }
@@ -335,7 +335,7 @@ function memDeps(world: World, script: CliScript, over: Partial<Deps> = {}) {
 
 const agentState = (id: string, over: Record<string, unknown> = {}) => ({
   assistantId: id,
-  cwd: `/home/kc/hoai-agents/${id}`,
+  cwd: `/home/user/hoai-agents/${id}`,
   supervisor: 'launcher-live',
   recipe: true,
   running: true,
@@ -561,35 +561,35 @@ test('with no reading of the marks, a plan runs as it always did', async () => {
 // -- Pure helpers ------------------------------------------------------------
 
 test('joinLike / dirnameLike keep the base path separator style', () => {
-  assert.equal(joinLike('/home/kc', '.local', 'bin', 'hoai'), '/home/kc/.local/bin/hoai')
-  assert.equal(joinLike('C:\\Users\\kc', '.bgos-agent', 'watcher/rollback'), 'C:\\Users\\kc\\.bgos-agent\\watcher\\rollback')
-  assert.equal(dirnameLike('/home/kc/.local/bin/hoai'), '/home/kc/.local/bin')
-  assert.equal(dirnameLike('C:\\Users\\kc\\x.txt'), 'C:\\Users\\kc')
+  assert.equal(joinLike('/home/user', '.local', 'bin', 'hoai'), '/home/user/.local/bin/hoai')
+  assert.equal(joinLike('C:\\Users\\user', '.bgos-agent', 'watcher/rollback'), 'C:\\Users\\user\\.bgos-agent\\watcher\\rollback')
+  assert.equal(dirnameLike('/home/user/.local/bin/hoai'), '/home/user/.local/bin')
+  assert.equal(dirnameLike('C:\\Users\\user\\x.txt'), 'C:\\Users\\user')
   assert.equal(dirnameLike('/a'), '/')
 })
 
 test('pathWithin / samePath: segment based, mixed separators, win32 case folding, never a prefix collision', () => {
-  const cache = '/home/kc/.claude/plugins/cache/hoai/hoai'
+  const cache = '/home/user/.claude/plugins/cache/hoai/hoai'
   assert.equal(pathWithin(`${cache}/0.38.3`, cache), true)
   assert.equal(pathWithin(cache, cache), false)
-  assert.equal(pathWithin('/home/kc/.claude/plugins/cache/hoai/hoaiX/0.38.3', cache), false)
-  assert.equal(pathWithin('/home/kc/bgos-claude-plugin', cache), false)
-  assert.equal(pathWithin('c:/users/KC/.claude/plugins/cache/hoai/hoai/0.38.3', 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai'), true)
-  assert.equal(samePath('C:\\Users\\kc\\x', 'c:/users/kc/x/'), true)
-  assert.equal(samePath('/home/kc/x', '/home/kc/X'), false)
+  assert.equal(pathWithin('/home/user/.claude/plugins/cache/hoai/hoaiX/0.38.3', cache), false)
+  assert.equal(pathWithin('/home/user/bgos-claude-plugin', cache), false)
+  assert.equal(pathWithin('c:/users/USER/.claude/plugins/cache/hoai/hoai/0.38.3', 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai'), true)
+  assert.equal(samePath('C:\\Users\\user\\x', 'c:/users/user/x/'), true)
+  assert.equal(samePath('/home/user/x', '/home/user/X'), false)
 })
 
 test('scrubDetail: home becomes ~ in either separator style, 32+ char tokens are redacted, output is capped', () => {
   const token = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEF'
   assert.equal(
-    scrubDetail(`token ${token} at /home/kc/.claude/x and /home/kc\\y`, '/home/kc'),
+    scrubDetail(`token ${token} at /home/user/.claude/x and /home/user\\y`, '/home/user'),
     'token <redacted> at ~/.claude/x and ~\\y',
   )
-  assert.equal(scrubDetail('C:/Users/KC/AppData x C:\\Users\\kc\\.claude', 'C:\\Users\\kc'), '~/AppData x ~\\.claude')
-  assert.equal(scrubDetail('word '.repeat(100), '/home/kc', 300).length, 300)
-  assert.equal(scrubDetail('a'.repeat(400), '/home/kc'), '<redacted>', 'one long token is redacted before the cap')
-  assert.equal(scrubDetail('\u001b[31mred\u001b[0m  and\u0007bell', '/home/kc'), 'red andbell')
-  assert.equal(scrubDetail('short-token-0123456789', '/home/kc'), 'short-token-0123456789')
+  assert.equal(scrubDetail('C:/Users/USER/AppData x C:\\Users\\user\\.claude', 'C:\\Users\\user'), '~/AppData x ~\\.claude')
+  assert.equal(scrubDetail('word '.repeat(100), '/home/user', 300).length, 300)
+  assert.equal(scrubDetail('a'.repeat(400), '/home/user'), '<redacted>', 'one long token is redacted before the cap')
+  assert.equal(scrubDetail('\u001b[31mred\u001b[0m  and\u0007bell', '/home/user'), 'red andbell')
+  assert.equal(scrubDetail('short-token-0123456789', '/home/user'), 'short-token-0123456789')
 })
 
 test('withDeadline: the effect wins when it settles first, the deadline wins when it hangs, and throws become errors', async () => {
@@ -739,7 +739,7 @@ test('update rc1 -> inline reinstall recovers -> verify ok; detail carries scrub
   const world = memWorld()
   const plan = seededUpdate(world)
   const script = realisticScript(world, '0.38.3', {
-    [KEY.update]: OUT.failure(1, `Failed to update plugin "hoai@hoai": cannot write /home/kc/.claude/plugins/cache (token ${'x'.repeat(40)})\n`),
+    [KEY.update]: OUT.failure(1, `Failed to update plugin "hoai@hoai": cannot write /home/user/.claude/plugins/cache (token ${'x'.repeat(40)})\n`),
   })
   const { deps, calls } = memDeps(world, script)
   const result = await executePlan(plan, deps)
@@ -756,7 +756,7 @@ test('update rc1 -> inline reinstall recovers -> verify ok; detail carries scrub
   assert.deepEqual(calls, [KEY.refresh, KEY.update, KEY.uninstall, KEY.install, KEY.list])
   const detail = stepById(result, 's03-update_plugin').detail ?? ''
   assert.ok(detail.includes('~/.claude/plugins/cache'), detail)
-  assert.ok(!detail.includes('/home/kc'), detail)
+  assert.ok(!detail.includes('/home/user'), detail)
   assert.ok(detail.includes('<redacted>'), detail)
   assert.ok(!detail.includes('x'.repeat(40)), detail)
   assert.equal(result.failedStep, null, 'a recovered ladder is not a failure')
@@ -1152,7 +1152,7 @@ test('six agents restart in ascending id order with a stagger sleep between each
   const ids = ['918', '7', '300', '55', '1001', '912']
   const plan = seededUpdate(world, { agents: ids.map((id) => agentState(id)) })
   const { deps, sleeps, restarts, verifies } = memDeps(world, realisticScript(world, '0.38.3'), {
-    agents: ids.map((id) => ({ assistantId: id, cwd: `/home/kc/hoai-agents/${id}` })),
+    agents: ids.map((id) => ({ assistantId: id, cwd: `/home/user/hoai-agents/${id}` })),
     staggerMs: 7_500,
   })
   const result = await executePlan(plan, deps)
@@ -1179,8 +1179,8 @@ test('verify_agent fails -> rollback + one retry on the restored version -> late
   let verify912 = 0
   const { deps, restarts, verifies } = memDeps(world, realisticScript(world, '0.38.3'), {
     agents: [
-      { assistantId: '912', cwd: '/home/kc/hoai-agents/912' },
-      { assistantId: '918', cwd: '/home/kc/hoai-agents/918' },
+      { assistantId: '912', cwd: '/home/user/hoai-agents/912' },
+      { assistantId: '918', cwd: '/home/user/hoai-agents/918' },
     ],
     verifyAgent: async (agent, opts) => {
       verifies.push({ id: agent.assistantId, since: opts.restartedAtMs })
@@ -1309,7 +1309,7 @@ test('a failed restart skips that agent verify (restart_failed), the others cont
   const world = memWorld()
   const plan = seededUpdate(world, { agents: [agentState('912'), agentState('918')] })
   const { deps } = memDeps(world, realisticScript(world, '0.38.3'), {
-    restartAgent: async (agent) => (agent.assistantId === '912' ? { ok: false, how: 'marker', message: 'marker write failed: EACCES /home/kc/.bgos-agent/912' } : { ok: true, how: 'marker' }),
+    restartAgent: async (agent) => (agent.assistantId === '912' ? { ok: false, how: 'marker', message: 'marker write failed: EACCES /home/user/.bgos-agent/912' } : { ok: true, how: 'marker' }),
   })
   const result = await executePlan(plan, deps)
   assert.deepEqual(stepView(result.steps).slice(4), [
@@ -1331,7 +1331,7 @@ test('a hanging restartAgent is a timeout; a throwing verifyAgent is a deaf agen
     timeoutsMs: { network: 2_000, list: 1_000, restart: 20 },
     restartAgent: async (agent) => (agent.assistantId === '912' ? new Promise(() => {}) : { ok: true, how: 'marker' }),
     verifyAgent: async (agent) => {
-      if (agent.assistantId === '918') throw new Error('marker unreadable at /home/kc/.bgos-plugin-state/918')
+      if (agent.assistantId === '918') throw new Error('marker unreadable at /home/user/.bgos-plugin-state/918')
       return { ok: true }
     },
   })
@@ -1383,10 +1383,10 @@ test('an effect that throws unexpectedly becomes internal_error on that step, ne
   const world = memWorld()
   const plan = seededUpdate(world)
   const { deps } = memDeps(world, realisticScript(world, '0.38.3'), {
-    fs: { ...world.fs, readdir: () => { throw new Error('EIO /home/kc/.bgos-agent') } },
+    fs: { ...world.fs, readdir: () => { throw new Error('EIO /home/user/.bgos-agent') } },
   })
   // pruneSnapshots swallows readdir errors; make the snapshot itself fail instead.
-  deps.fs = { ...world.fs, mkdir: () => { throw new Error('EROFS /home/kc/.bgos-agent') } }
+  deps.fs = { ...world.fs, mkdir: () => { throw new Error('EROFS /home/user/.bgos-agent') } }
   const result = await executePlan(plan, deps)
   const snapshot = stepById(result, 's02-snapshot')
   assert.equal(snapshot.state, 'failed')
@@ -1400,8 +1400,8 @@ test('an effect that throws unexpectedly becomes internal_error on that step, ne
 // -- The hoai alias (design 7.3) ----------------------------------------------
 
 test('alias refresh on win32: a breadcrumb into the cache is rewritten (CRLF), a clone breadcrumb is untouched, absent is reported', async () => {
-  const home = 'C:\\Users\\kc'
-  const localAppData = 'C:\\Users\\kc\\AppData\\Local'
+  const home = 'C:\\Users\\user'
+  const localAppData = 'C:\\Users\\user\\AppData\\Local'
   const run = async (setup: (world: World, crumb: string) => void, over: Partial<Deps> = {}) => {
     const world = memWorld({ home })
     const crumb = aliasBreadcrumbPath(localAppData)
@@ -1418,15 +1418,15 @@ test('alias refresh on win32: a breadcrumb into the cache is rewritten (CRLF), a
     world.files.set(crumb, `${world.installPathFor('0.38.1')}\r\n`)
   })
   assert.equal(updated.world.files.get(updated.crumb), `${updated.world.installPathFor('0.38.3')}\r\n`)
-  assert.equal(updated.world.installPathFor('0.38.3'), 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.38.3')
+  assert.equal(updated.world.installPathFor('0.38.3'), 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.38.3')
   assert.ok(updated.detail.includes('alias:breadcrumb_updated'), updated.detail)
 
   const clone = await run((world, crumb) => {
     world.seedMarketplace('0.38.3')
     world.seedInstalled('0.38.1')
-    world.files.set(crumb, 'C:\\Users\\kc\\bgos-claude-plugin\r\n')
+    world.files.set(crumb, 'C:\\Users\\user\\bgos-claude-plugin\r\n')
   })
-  assert.equal(clone.world.files.get(clone.crumb), 'C:\\Users\\kc\\bgos-claude-plugin\r\n')
+  assert.equal(clone.world.files.get(clone.crumb), 'C:\\Users\\user\\bgos-claude-plugin\r\n')
   assert.ok(clone.detail.includes('alias:untouched(clone)'), clone.detail)
 
   const absent = await run((world) => {
@@ -1458,15 +1458,15 @@ test('alias refresh on posix: a symlink into the cache (absolute or relative) is
     assert.equal(result.verdict, 'done', stepView(result.steps).join(' | '))
     return { link: world.links.get(link), detail: stepById(result, 's04-verify_installed').detail ?? '' }
   }
-  const absolute = await run('/home/kc/.claude/plugins/cache/hoai/hoai/0.38.1/bin/hoai')
-  assert.equal(absolute.link, '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3/bin/hoai')
+  const absolute = await run('/home/user/.claude/plugins/cache/hoai/hoai/0.38.1/bin/hoai')
+  assert.equal(absolute.link, '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3/bin/hoai')
   assert.ok(absolute.detail.includes('alias:symlink_updated'), absolute.detail)
 
   const relative = await run('../../.claude/plugins/cache/hoai/hoai/0.38.1/bin/hoai')
-  assert.equal(relative.link, '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3/bin/hoai')
+  assert.equal(relative.link, '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3/bin/hoai')
 
-  const clone = await run('/home/kc/bgos-claude-plugin/bin/hoai')
-  assert.equal(clone.link, '/home/kc/bgos-claude-plugin/bin/hoai')
+  const clone = await run('/home/user/bgos-claude-plugin/bin/hoai')
+  assert.equal(clone.link, '/home/user/bgos-claude-plugin/bin/hoai')
   assert.ok(clone.detail.includes('alias:untouched(clone)'), clone.detail)
 
   const none = await run(null)
@@ -1478,7 +1478,7 @@ test('alias refresh on posix: a symlink into the cache (absolute or relative) is
 
 function cloneWorld() {
   const world = memWorld()
-  const pluginRoot = '/home/kc/bgos-claude-plugin'
+  const pluginRoot = '/home/user/bgos-claude-plugin'
   const pkg = joinLike(pluginRoot, 'package.json')
   world.files.set(pkg, JSON.stringify({ name: 'claude-channel-bgos', version: '0.38.1' }))
   const gitCalls: string[][] = []
@@ -2196,7 +2196,7 @@ test('clone: the workspace hooks are registered once per folder, after the fast-
   const result = await executePlan(plan, deps)
   assert.equal(result.verdict, 'done', stepView(result.steps).join(' | '))
   assert.deepEqual(order, ['register', 'restart'])
-  assert.deepEqual(registrations, [{ cwd: '/home/kc/hoai-agents/912', pluginRoot: c.pluginRoot, mergesSeen: 1 }])
+  assert.deepEqual(registrations, [{ cwd: '/home/user/hoai-agents/912', pluginRoot: c.pluginRoot, mergesSeen: 1 }])
 })
 
 test('clone: a registration that throws or hangs never fails the restart', async () => {
@@ -2231,7 +2231,7 @@ test('marketplace installs never run the registrar (their hooks come from the pl
   const plan = planMachine(updateState(world, { agents: [agentState('912')] }))
   let registered = 0
   // A plugin root is supplied on purpose: the marketplace guard, not a missing path, is what is under test.
-  const { deps } = memDeps(world, realisticScript(world, '0.38.3'), { pluginRoot: '/home/kc/bgos-claude-plugin', registerAgentHooks: async () => { registered += 1 } })
+  const { deps } = memDeps(world, realisticScript(world, '0.38.3'), { pluginRoot: '/home/user/bgos-claude-plugin', registerAgentHooks: async () => { registered += 1 } })
   const result = await executePlan(plan, deps)
   assert.equal(result.verdict, 'done', stepView(result.steps).join(' | '))
   assert.equal(registered, 0)
@@ -2283,7 +2283,7 @@ function deafAgentRun(
   const plan = seededUpdate(world, { agents: ids.map((id) => agentState(id)) })
   const asked: Array<{ id: string; cliCallsSoFar: number }> = []
   const made = memDeps(world, realisticScript(world, '0.38.3'), {
-    agents: ids.map((id) => ({ assistantId: id, cwd: `/home/kc/hoai-agents/${id}` })),
+    agents: ids.map((id) => ({ assistantId: id, cwd: `/home/user/hoai-agents/${id}` })),
     verifyAgent: async (agent) =>
       agent.assistantId === '912' ? { ok: false, message: 'no channel-live marker newer than restart' } : { ok: true, evidence: 'marker' },
     proveLiveBefore: async (agent: { assistantId: string }) => {
@@ -2402,7 +2402,7 @@ test('a one agent computer whose only agent was deaf before: nothing proves the 
   const world = memWorld()
   const plan = seededUpdate(world, { agents: [agentState('912')] })
   const made = memDeps(world, realisticScript(world, '0.38.3'), {
-    agents: [{ assistantId: '912', cwd: '/home/kc/hoai-agents/912' }],
+    agents: [{ assistantId: '912', cwd: '/home/user/hoai-agents/912' }],
     verifyAgent: async () => ({ ok: false, message: 'no channel-live marker newer than restart' }),
     proveLiveBefore: async () => ({ live: false, detail: 'no_answer_in_20000ms;never_live' }),
   } as Partial<Deps>)

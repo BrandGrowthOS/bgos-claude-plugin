@@ -486,7 +486,7 @@ test('emailFilesWanted: only an email, with the switch on, with at least one fil
 
 test('emailFilesWanted: an older email after the owner turned the switch off is never fetched (history and poll rows)', () => {
   // The backend computes the flag per row from the agent's CURRENT switch
-  // (Data's review of #3387, item 2); a row that says false or nothing,
+  // (the review of #3387, item 2); a row that says false or nothing,
   // anywhere on it, means no fetch, whatever the files.
   const f = [{ id: 1, filename: 'attachment-1.pdf', mime: 'application/pdf', url: URL_OK }]
   const { readAttachments: _drop, ...noFlag } = RECORD_ON

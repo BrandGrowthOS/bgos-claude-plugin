@@ -374,7 +374,7 @@ test('only the owner typing resumes: never a peer agent, a wake, or another pers
   assert.equal(isOwnerAuthoredInbound(owner), true)
   // A peer agent's message, however it is labelled.
   assert.equal(
-    isOwnerAuthoredInbound({ ...owner, agentOrigin: { sourceAssistantId: 5, sourceName: 'Ava' } }),
+    isOwnerAuthoredInbound({ ...owner, agentOrigin: { sourceAssistantId: 5, sourceName: 'Agent-A' } }),
     false,
   )
   assert.equal(isOwnerAuthoredInbound({ ...owner, senderType: 'agent' }), false)

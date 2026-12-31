@@ -31,7 +31,7 @@ describe('button_clicked observability', () => {
     // block is the shape that made this bug undiagnosable.
     // `[^)]*` stopped at the FIRST ')', so a condition containing a call, e.g.
     // `if (announcedClickIds.has(view.messageId)) return`, slipped past and the
-    // pin stayed green under that mutation (Data, 2026-09-05). Match greedily.
+    // pin stayed green under that mutation (2026-09-05). Match greedily.
     const bare = body.match(/^\s*if \(.*\)\s*return\s*$/gm) ?? []
     expect(bare).toEqual([])
   })

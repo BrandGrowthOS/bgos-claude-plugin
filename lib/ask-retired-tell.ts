@@ -1,7 +1,7 @@
 /**
  * How a session hears of its own cards that the daemon holding the
  * connection retired while it ran on without it (AskTracker.retire,
- * takeRetiredOwn): Data's gaps after #284, gap 1.
+ * takeRetiredOwn): the reviewer's gaps after #284, gap 1.
  *
  * Told only once it landed. takeRetiredOwn hands each card out once while its
  * tell is out; a send that landed marks it told (retiredTold), and one that

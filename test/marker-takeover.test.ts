@@ -10,7 +10,7 @@
  * never reset, so from then on every marker stays on disk (:2293). Launchers
  * already running in the field cannot be changed, and no daemon read the
  * marker at all (0.67.x only writes it, server.ts writeMarker), so nobody
- * acted: Mark's agent 909 on 2026-10-12, write 1 gone with claude on the same
+ * acted: agent 909 on 2026-10-12, write 1 gone with claude on the same
  * pid, write 2 on disk for more than a minute.
  *
  * Run: npx tsx --test test/marker-takeover.test.ts
@@ -39,7 +39,7 @@ const m = () => {
 }
 
 const BOOT = 1_800_000_000_000
-const STATE = 'C:\\Users\\kc\\.bgos-agent\\909'
+const STATE = 'C:\\Users\\user\\.bgos-agent\\909'
 const MARKER = `${STATE}\\restart-requested.json`
 const SUPERVISOR = `${STATE}\\supervisor.json`
 const LAUNCH = `${STATE}\\launch.json`
@@ -78,7 +78,7 @@ function controller(over: Record<string, any> = {}) {
   const clock = { now: BOOT + 120_000 }
   const disk = new Disk(clock)
   disk.put(SUPERVISOR, SUP_RAW, BOOT - 3_600_000)
-  disk.put(LAUNCH, '{"cwd":"C:\\\\agents\\\\vera"}', BOOT - 2_000)
+  disk.put(LAUNCH, '{"cwd":"C:\\\\agents\\\\agent-d"}', BOOT - 2_000)
   const logs: string[] = []
   const spawns: Array<{ argv: string[]; env: Record<string, string> }> = []
   let active = true
@@ -107,11 +107,11 @@ function controller(over: Record<string, any> = {}) {
       return { pid: 90001 }
     },
     helperParams: () => ({
-      home: 'C:\\Users\\kc',
-      launchCwd: 'C:\\agents\\vera',
-      logPath: 'C:\\Users\\kc\\.bgos-agent\\logs\\bgos-plugin-909.log',
-      pluginStateDir: 'C:\\Users\\kc\\.bgos-plugin-state\\909',
-      credentialsPath: 'C:\\Users\\kc\\.bgos-agent\\credentials-909.json',
+      home: 'C:\\Users\\user',
+      launchCwd: 'C:\\agents\\agent-d',
+      logPath: 'C:\\Users\\user\\.bgos-agent\\logs\\bgos-plugin-909.log',
+      pluginStateDir: 'C:\\Users\\user\\.bgos-plugin-state\\909',
+      credentialsPath: 'C:\\Users\\user\\.bgos-agent\\credentials-909.json',
       pluginRoot: 'C:\\agents\\plugin',
     }),
     helperEnv: () => ({ PATH: 'C:\\Windows' }),
@@ -372,15 +372,15 @@ test('handoffEnv: drops Claude Code session markers and every key the plugin and
     ClaudeCode: '1', // case-insensitive on Windows
     CLAUDE_CODE_ENTRYPOINT: 'cli',
     CLAUDE_CODE_SSE_PORT: '1234',
-    CLAUDE_PROJECT_DIR: 'C:\\agents\\vera',
+    CLAUDE_PROJECT_DIR: 'C:\\agents\\agent-d',
     CLAUDE_PLUGIN_ROOT: 'C:\\x',
     BGOS_API_KEY: 'secret',
     BGOS_ASSISTANT_ID: '909',
     BGOS_AUTO_UPDATE: 'off',
-    BGOS_LAUNCH_CWD: 'C:\\agents\\vera',
+    BGOS_LAUNCH_CWD: 'C:\\agents\\agent-d',
     HOAI_SUPERVISED: '1',
     PATH: 'C:\\Windows',
-    USERPROFILE: 'C:\\Users\\kc',
+    USERPROFILE: 'C:\\Users\\user',
     CLAUDE_CODE_GIT_BASH_PATH: 'C:\\git\\bash.exe',
     CLAUDE_CONFIG_DIR: 'C:\\cfg',
     CLAUDE_CODE_USE_BEDROCK: '1',
@@ -409,8 +409,8 @@ test('handoffArgv and parseHandoffArgv round trip; junk ids, pids, kinds and rel
   const { handoffArgv, parseHandoffArgv } = m()
   const params = {
     assistantId: '909', kind: 'swallowed', markerMtimeMs: BOOT + 60_000, bootAtMs: BOOT, daemonPid: DAEMON_PID, claudePid: CLAUDE_PID,
-    launcherPid: LAUNCHER_PID, stateDir: STATE, home: 'C:\\Users\\kc', launchCwd: 'C:\\agents\\vera', logPath: 'C:\\Users\\kc\\.bgos-agent\\logs\\bgos-plugin-909.log',
-    pluginStateDir: 'C:\\Users\\kc\\.bgos-plugin-state\\909', credentialsPath: 'C:\\Users\\kc\\.bgos-agent\\credentials-909.json', pluginRoot: 'C:\\agents\\plugin',
+    launcherPid: LAUNCHER_PID, stateDir: STATE, home: 'C:\\Users\\user', launchCwd: 'C:\\agents\\agent-d', logPath: 'C:\\Users\\user\\.bgos-agent\\logs\\bgos-plugin-909.log',
+    pluginStateDir: 'C:\\Users\\user\\.bgos-plugin-state\\909', credentialsPath: 'C:\\Users\\user\\.bgos-agent\\credentials-909.json', pluginRoot: 'C:\\agents\\plugin',
   }
   const argv = handoffArgv(params)
   assert.ok(argv.every((a: unknown) => typeof a === 'string'))
@@ -433,9 +433,9 @@ test('handoffArgv and parseHandoffArgv round trip; junk ids, pids, kinds and rel
 
 test('currentPluginRootFor: a marketplace install relaunches from the INSTALLED root (the running cache dir may be the old version)', () => {
   const { currentPluginRootFor } = m()
-  const installed = JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ installPath: 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.68.2', version: '0.68.2' }] } })
-  const exists = (p: string) => p === 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.68.2\\bin\\hoai-core.mjs'
-  assert.equal(currentPluginRootFor({ installMethod: 'marketplace', pluginRoot: 'C:\\old', installedPluginsRaw: installed, exists }), 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.68.2')
+  const installed = JSON.stringify({ version: 2, plugins: { 'hoai@hoai': [{ installPath: 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.68.2', version: '0.68.2' }] } })
+  const exists = (p: string) => p === 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.68.2\\bin\\hoai-core.mjs'
+  assert.equal(currentPluginRootFor({ installMethod: 'marketplace', pluginRoot: 'C:\\old', installedPluginsRaw: installed, exists }), 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.68.2')
   assert.equal(currentPluginRootFor({ installMethod: 'marketplace', pluginRoot: 'C:\\old', installedPluginsRaw: installed, exists: () => false }), 'C:\\old')
   assert.equal(currentPluginRootFor({ installMethod: 'marketplace', pluginRoot: 'C:\\old', installedPluginsRaw: null, exists }), 'C:\\old')
   assert.equal(currentPluginRootFor({ installMethod: 'clone', pluginRoot: 'C:\\agents\\plugin', installedPluginsRaw: installed, exists }), 'C:\\agents\\plugin')

@@ -1,6 +1,6 @@
 /**
  * lib/hook-restart.mjs: the ONE restart a daemon asks for itself, right after
- * it registered the private turn hook at boot (Data via Ares, PR #220).
+ * it registered the private turn hook at boot (PR #220).
  *
  * Today the boot path (server.ts, the `!PRIVATE_HOOK.registered` block) writes
  * the hook into the clone workspace and only logs "restart this agent to load
@@ -36,8 +36,8 @@ function need(): any {
 }
 
 const T0 = 1_800_000_000_000
-const RECORD = 'C:\\Users\\kc\\.bgos-agent\\909\\hook-restart.json'
-const FOLDER = 'C:\\agents\\vera'
+const RECORD = 'C:\\Users\\user\\.bgos-agent\\909\\hook-restart.json'
+const FOLDER = 'C:\\agents\\agent-d'
 const IDLE = { activeOperations: 0, pendingMessages: 0, pendingPermissions: 0 }
 
 function memFs(initial: Record<string, string> = {}) {
@@ -67,7 +67,7 @@ const TABLE = [
   { pid: CLAUDE, ppid: 1, command: 'claude --resume 0f0e0d0c-1111-4222-8333-444455556666' },
   { pid: CLAUDE + 1, ppid: CLAUDE, command: 'bun C:\\plugins\\bgos-claude-plugin\\server.ts' },
 ]
-const JOB = { pid: CLAUDE + 2, ppid: CLAUDE, command: 'bash -c source C:\\Users\\kc\\.claude\\shell-snapshots\\snapshot-bash-1.sh && npm run build' }
+const JOB = { pid: CLAUDE + 2, ppid: CLAUDE, command: 'bash -c source C:\\Users\\user\\.claude\\shell-snapshots\\snapshot-bash-1.sh && npm run build' }
 
 function rig(o: { outcomes: string[]; fs?: ReturnType<typeof memFs>; took?: boolean | Error; clock?: { now: number }; drainThrows?: boolean }) {
   const m = need()
@@ -442,10 +442,10 @@ function ladder(authority: any) {
 }
 
 test('the hook restart walks the daemon\'s own restart ladder: a launcher gets its marker, and nothing is posted to the backend', async () => {
-  const l = ladder({ kind: 'launcher', markerPath: 'C:\\Users\\kc\\.bgos-agent\\909\\restart-requested.json' })
+  const l = ladder({ kind: 'launcher', markerPath: 'C:\\Users\\user\\.bgos-agent\\909\\restart-requested.json' })
   assert.equal(typeof l.handler.restartAfterHookRegistration, 'function', 'lib/update-rpc.ts has no restart for a hook registration')
   assert.equal(await l.handler.restartAfterHookRegistration(), true)
-  assert.deepEqual(l.markers, ['C:\\Users\\kc\\.bgos-agent\\909\\restart-requested.json'])
+  assert.deepEqual(l.markers, ['C:\\Users\\user\\.bgos-agent\\909\\restart-requested.json'])
   assert.deepEqual(l.posted, [], 'nobody asked, so no progress is posted')
   assert.ok(l.logs.some((x) => x.startsWith('hook registration restart: restarting')), l.logs.join('\n'))
 })
@@ -460,7 +460,7 @@ test('no restart authority: the ladder stages, un-drains, and says so', async ()
 })
 
 test('a hook restart that never arrives says to restart by hand, not that an update is staged', async () => {
-  const l = ladder({ kind: 'launcher', markerPath: 'C:\\Users\\kc\\.bgos-agent\\909\\restart-requested.json' })
+  const l = ladder({ kind: 'launcher', markerPath: 'C:\\Users\\user\\.bgos-agent\\909\\restart-requested.json' })
   assert.equal(typeof l.handler.restartAfterHookRegistration, 'function', 'lib/update-rpc.ts has no restart for a hook registration')
   assert.equal(await l.handler.restartAfterHookRegistration(), true)
   assert.equal(l.timers.length, 1, 'the watchdog is armed')
@@ -473,7 +473,7 @@ test('a hook restart that never arrives says to restart by hand, not that an upd
   assert.deepEqual(l.posted, [])
 })
 
-// ── Vera, 2026-10-13: armed at 07:46:00, "waiting: process_tree_unreadable" at 07:47:00, then nothing (0.68.4) ──
+// ── agent 909, 2026-10-13: armed at 07:46:00, "waiting: process_tree_unreadable" at 07:47:00, then nothing (0.68.4) ──
 //
 // The daemon did not know its claude pid: on Windows that comes from a PowerShell parent walk with a 5 s limit,
 // cached as a miss for 10 minutes (server.ts agentClaudePid), and the walk to the top of the tree measured 3.2 to 5 s
@@ -482,13 +482,13 @@ test('a hook restart that never arrives says to restart by hand, not that an upd
 
 /** Claude, the launcher and this daemon (4321), as a Windows clone runs them: claude.exe > node bgos-launch > bun. */
 const CHAIN = [
-  { pid: CLAUDE, ppid: 1, command: '"C:\\Users\\kc\\.local\\bin\\claude.exe" --resume 0f0e0d0c-1111-4222-8333-444455556666' },
+  { pid: CLAUDE, ppid: 1, command: '"C:\\Users\\user\\.local\\bin\\claude.exe" --resume 0f0e0d0c-1111-4222-8333-444455556666' },
   { pid: 4300, ppid: CLAUDE, command: 'node C:\\plugins\\bgos-claude-plugin\\bin\\bgos-launch.mjs C:\\plugins\\bgos-claude-plugin\\server.ts' },
-  { pid: 4321, ppid: 4300, command: 'C:\\Users\\kc\\.bun\\bin\\bun.exe C:\\plugins\\bgos-claude-plugin\\server.ts' },
+  { pid: 4321, ppid: 4300, command: 'C:\\Users\\user\\.bun\\bin\\bun.exe C:\\plugins\\bgos-claude-plugin\\server.ts' },
 ]
 const unknownBound = () => (need() as any).HOOK_RESTART_UNKNOWN_MAX_MS ?? 60 * 60_000
 
-test('Vera: the daemon cannot name its claude, but the whole process table does: it asks once, at the safe moment', async () => {
+test('agent 909: the daemon cannot name its claude, but the whole process table does: it asks once, at the safe moment', async () => {
   const r = rig({ outcomes: ['registered'] })
   r.state.claudePid = null
   r.state.listing = { ok: true, processes: [...CHAIN] }
@@ -499,7 +499,7 @@ test('Vera: the daemon cannot name its claude, but the whole process table does:
   assert.ok(r.state.listings >= 1, 'it read the table although the daemon did not know its claude')
 })
 
-test('Vera: a job under the claude the table names still holds it, and is not a reason to give up', async () => {
+test('agent 909: a job under the claude the table names still holds it, and is not a reason to give up', async () => {
   const r = rig({ outcomes: ['registered'] })
   r.state.claudePid = null
   r.state.listing = { ok: true, processes: [...CHAIN, JOB] }
@@ -513,7 +513,7 @@ test('Vera: a job under the claude the table names still holds it, and is not a 
   assert.equal(r.requests.length, 1, 'the job ended: it asks')
 })
 
-test('Vera: a process table that stays unreadable is said within a bounded time, never becomes a restart, and is not read on every poll', async () => {
+test('agent 909: a process table that stays unreadable is said within a bounded time, never becomes a restart, and is not read on every poll', async () => {
   const bound = unknownBound()
   assert.ok(bound >= 30 * 60_000 && bound <= 2 * 3600_000, `bound ${bound / 60_000} min`)
   const r = rig({ outcomes: ['registered'] })
@@ -538,7 +538,7 @@ test('Vera: a process table that stays unreadable is said within a bounded time,
   assert.equal(r.logs.filter((l) => /waited \d+ min/.test(l)).length, 1)
 })
 
-test('Vera: after saying so, a table that reads again at a safe moment still gets its one restart', async () => {
+test('agent 909: after saying so, a table that reads again at a safe moment still gets its one restart', async () => {
   const r = rig({ outcomes: ['registered'] })
   r.state.listing = { ok: false, error: 'powershell_failed:1' }
   r.c.start()
@@ -549,7 +549,7 @@ test('Vera: after saying so, a table that reads again at a safe moment still get
   assert.equal(r.requests.length, 1, r.logs.join('\n'))
 })
 
-test('Vera: time the agent was busy is not a spell: two failed looks an hour apart are not said', async () => {
+test('agent 909: time the agent was busy is not a spell: two failed looks an hour apart are not said', async () => {
   const r = rig({ outcomes: ['registered'] })
   r.state.listing = { ok: false, error: 'powershell_failed:1' }
   r.c.start()
@@ -570,7 +570,7 @@ test('Vera: time the agent was busy is not a spell: two failed looks an hour apa
   assert.equal(r.requests.length, 0)
 })
 
-test('Vera: claude named nowhere (not by the daemon, not in a readable table) is said within the bound too', async () => {
+test('agent 909: claude named nowhere (not by the daemon, not in a readable table) is said within the bound too', async () => {
   const r = rig({ outcomes: ['registered'] })
   r.state.claudePid = null
   r.state.listing = { ok: true, processes: CHAIN.slice(1).map((p) => (p.pid === 4300 ? { ...p, ppid: 1 } : p)) }
@@ -580,7 +580,7 @@ test('Vera: claude named nowhere (not by the daemon, not in a readable table) is
   assert.ok(r.logs.some((l) => /^hook restart: waited \d+ min without finding claude above this daemon \(pid 4321\) in a table of 2 processes/.test(l)), r.logs.join('\n'))
 })
 
-test('Vera: a table unreadable for a while, then readable, still asks; the bound counts only an unbroken spell', async () => {
+test('agent 909: a table unreadable for a while, then readable, still asks; the bound counts only an unbroken spell', async () => {
   const r = rig({ outcomes: ['registered'] })
   r.state.listing = { ok: false, error: 'powershell_failed:null' }
   r.c.start()
@@ -592,7 +592,7 @@ test('Vera: a table unreadable for a while, then readable, still asks; the bound
   assert.ok(!r.logs.some((l) => /waited \d+ min/.test(l)))
 })
 
-test('Vera: the bound counts an unbroken spell: a readable look in between (a job under claude) starts it again', async () => {
+test('agent 909: the bound counts an unbroken spell: a readable look in between (a job under claude) starts it again', async () => {
   const bound = unknownBound()
   const r = rig({ outcomes: ['registered'] })
   r.state.listing = { ok: false, error: 'powershell_failed:1' }
@@ -609,7 +609,7 @@ test('Vera: the bound counts an unbroken spell: a readable look in between (a jo
   assert.equal(r.requests.length, 0)
 })
 
-test('Vera: never mid turn, whatever the table: a long live turn never asks, read or unreadable, named or not', async () => {
+test('agent 909: never mid turn, whatever the table: a long live turn never asks, read or unreadable, named or not', async () => {
   for (const [claudePid, listing] of [[CLAUDE, { ok: false, error: 'powershell_failed:1' }], [null, { ok: false, error: 'powershell_failed:1' }], [null, { ok: true, processes: [...CHAIN] }]] as const) {
     const r = rig({ outcomes: ['registered'] })
     r.state.claudePid = claudePid

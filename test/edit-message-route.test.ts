@@ -200,7 +200,7 @@ test('an edit through the new route sends the new text to PATCH /api/v1/messages
 
 test('the edited text keeps the reply path\'s backslash protection', async () => {
   const tool = await editTool(() => json(200, { id: 7 }))
-  const text = 'C:\\Users\\kc\\notes.md and a \\* star'
+  const text = 'C:\\Users\\user\\notes.md and a \\* star'
   await tool.run({ message_id: '7', text })
   assert.deepEqual(tool.calls[0].body, { text: protectBackslashesForMarkdown(text) })
   assert.notEqual(protectBackslashesForMarkdown(text), text, 'the protection did something to this text')

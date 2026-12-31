@@ -40,7 +40,7 @@ import { tmuxKey } from './helpers/tmux-key.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
-const HOME = '/home/kc'
+const HOME = '/home/user'
 const LIMIT_AT = Date.parse('2026-12-21T06:31:00.000Z')
 const RESETS_AT = Date.parse('2026-12-27T10:10:00.000Z')
 const SWAP_AT = LIMIT_AT + 30 * MIN
@@ -108,7 +108,7 @@ function world(
   const agentOf = (socket: string) => ids.find((id) => socketOf(id) === socket)
   const ctx: any = {
     home: HOME,
-    env: { USER: 'kc' },
+    env: { USER: 'user' },
     platform: 'linux',
     fs,
     exec: async (file: string, args: string[]) => {
@@ -2657,7 +2657,7 @@ test('round 13: "restarted since that refusal" ends at the reset: a restart that
 })
 
 test('round 13: an agent with a Claude folder of its own has a login of its own: where no other login is there for it, the check up says "for this agent", since signing in on the computer does not help it', async () => {
-  const own = `${HOME}/.claude-ava`
+  const own = `${HOME}/.claude-agent-a`
   const words: Array<[Then, string]> = [
     ['A', 'The Claude login that hit the limit is the one signed in for this agent right now, so it was not restarted. Sign in to another Claude login for this agent and tap Restart, or wait for the limit to reset.'],
     ['signed_out', 'Nobody is signed in to Claude for this agent right now, so it was not restarted. Sign in for this agent and tap Restart.'],

@@ -1,6 +1,6 @@
 /**
  * Retry after a failed Connect (HOAI board row 05893eed, finding C; the
- * Helper production test on KC's MacBook, 2026-11-12).
+ * Helper production test on the owner's MacBook, 2026-11-12).
  *
  * The first Connect paired the computer (pairing 283) and then failed at
  * Verifying. Retry minted a new code and ran pairing again, and the backend
@@ -243,7 +243,7 @@ test('C: with no --assistant-id the code\'s own agent, named in the refusal, is 
   }
 })
 
-// ── Round 2 (Data's review of bcfd4699) ─────────────────────────────────────
+// ── Round 2 (the review of bcfd4699) ─────────────────────────────────────
 
 test('C, finding 3: a refused DELETE is not a replacement: no second exchange and no "is revoked" line', async () => {
   const { home, folder } = await homeWithFirstAttempt()

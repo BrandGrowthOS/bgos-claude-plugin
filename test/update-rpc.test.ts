@@ -72,7 +72,7 @@ interface HarnessOverrides {
   ownership?: ServiceOwnershipReading
 }
 
-/** Live control taken on the dev Mac on 2026-09-12: argus's daemon (pid 240)
+/** Live control taken on the dev Mac on 2026-09-12: one agent's daemon (pid 240)
  *  chains 240 > 99845 > 99827 > 99136 > 1, and 99136 is the main pid of the
  *  launchd job ai.bgos.agent.1050, so that job OWNS the daemon. */
 const LAUNCHD_JOB = { kind: 'launchd' as const, handle: 'ai.bgos.agent.1050' }
@@ -1040,7 +1040,7 @@ describe('UpdateRpcHandler dedupe and failure posture', () => {
 })
 
 // ---------------------------------------------------------------------------
-// The keepalive authority (2026-09-13). The nine sessions on KC's Mac are
+// The keepalive authority (2026-09-13). The nine sessions on the owner's Mac are
 // launched by a keepalive script into a DETACHED tmux, so no launchd job holds
 // them and every one-click landed on 'restart pending'. The restart that does
 // work is the one five of them were recovered by hand with: SIGTERM the claude

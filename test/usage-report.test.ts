@@ -108,12 +108,12 @@ test('buildUsageReport honors BGOS_USAGE_BILLING_MODE=api and BGOS_USAGE_REPORT=
 
 test('mungeCwd matches Claude Code project-dir naming', () => {
   assert.equal(
-    mungeCwd('/Users/kc/Projects/BGOS/worktrees/fleet-pulse'),
-    '-Users-kc-Projects-BGOS-worktrees-fleet-pulse',
+    mungeCwd('/Users/user/Projects/BGOS/worktrees/fleet-pulse'),
+    '-Users-user-Projects-BGOS-worktrees-fleet-pulse',
   )
   assert.equal(
-    mungeCwd('/Users/kc/Library/Marketing Data - Documents'),
-    '-Users-kc-Library-Marketing-Data---Documents',
+    mungeCwd('/Users/user/Library/Marketing Data - Documents'),
+    '-Users-user-Library-Marketing-Data---Documents',
   )
 })
 

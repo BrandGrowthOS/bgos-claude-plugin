@@ -71,7 +71,7 @@ import { processesMatching } from './helpers/processes.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const HOST_BIN = join(process.cwd(), 'bin', 'hoai-browser-host.mjs')
-const ROOT = join(sep, 'home', 'kc', '.bgos-agent')
+const ROOT = join(sep, 'home', 'user', '.bgos-agent')
 
 test('host stop fences installer admission immediately and waits its original physical drain', async () => {
   let cancelCalls = 0, resolveDrain: (() => void) | undefined, stopped = false
@@ -604,22 +604,22 @@ test('the roster is the desktop one: four session tools, Playwright tools minus 
 })
 
 test('resolveChromeExecutable: detection is read only and absence explains automatic provisioning', () => {
-  const mac = chromeCandidates({ platform: 'darwin', env: {}, home: '/Users/kc' })
+  const mac = chromeCandidates({ platform: 'darwin', env: {}, home: '/Users/user' })
   assert.equal(mac[0], '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-  assert.ok(mac.includes('/Users/kc/Applications/Chromium.app/Contents/MacOS/Chromium'))
-  const linux = chromeCandidates({ platform: 'linux', env: { PATH: '/usr/local/bin:/usr/bin' }, home: '/home/kc' })
+  assert.ok(mac.includes('/Users/user/Applications/Chromium.app/Contents/MacOS/Chromium'))
+  const linux = chromeCandidates({ platform: 'linux', env: { PATH: '/usr/local/bin:/usr/bin' }, home: '/home/user' })
   assert.equal(linux[0], '/usr/local/bin/google-chrome')
   assert.ok(linux.includes('/usr/bin/chromium'))
   // The candidates are spelled by the PLATFORM asked about, not by the host running the test, so
   // this one list pins the Windows branch exactly on a Linux runner and the posix ones on Windows.
-  const win = chromeCandidates({ platform: 'win32', env: { PROGRAMFILES: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\kc\\AppData\\Local' }, home: 'C:\\Users\\kc' })
+  const win = chromeCandidates({ platform: 'win32', env: { PROGRAMFILES: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\user\\AppData\\Local' }, home: 'C:\\Users\\user' })
   assert.deepEqual(win, [
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files\\Google\\Chrome Beta\\Application\\chrome.exe',
     'C:\\Program Files\\Chromium\\Application\\chrome.exe',
-    'C:\\Users\\kc\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Users\\kc\\AppData\\Local\\Google\\Chrome Beta\\Application\\chrome.exe',
-    'C:\\Users\\kc\\AppData\\Local\\Chromium\\Application\\chrome.exe',
+    'C:\\Users\\user\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Users\\user\\AppData\\Local\\Google\\Chrome Beta\\Application\\chrome.exe',
+    'C:\\Users\\user\\AppData\\Local\\Chromium\\Application\\chrome.exe',
   ])
 
   const found = resolveChromeExecutable({ platform: 'linux', env: { PATH: '/usr/bin' }, exists: (p: any) => p === '/usr/bin/chromium' })

@@ -47,7 +47,7 @@ describe('always-on reconcile with a missing supervisor binary', () => {
     // Windows implementation behind it (launchd + systemd only). The branch
     // must come BEFORE the existence check: the file EXISTS on Windows
     // checkouts, so an existence latch alone never fires there and the
-    // retry storm continues (Mark's correction, 2026-08-09).
+    // retry storm continues (the correction of 2026-08-09).
     const winAt = reconcileBody.indexOf("process.platform === 'win32'")
     const existsAt = reconcileBody.indexOf('existsSync(BGOS_AGENT_BIN)')
     expect(winAt).toBeGreaterThan(-1)

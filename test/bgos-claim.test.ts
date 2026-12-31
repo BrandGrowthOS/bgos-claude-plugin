@@ -237,8 +237,8 @@ test('packEntryToWorkspacePath rejects zip-slip shapes', () => {
 
 test('buildMcpJson launches the stable wrapper with exact server env keys', () => {
   const config = buildMcpJson({
-    pluginWrapperPath: '/home/kc/.bgos-agent/runtime/bgos-daemon-wrapper.mjs',
-    pluginDir: '/home/kc/bgos-agents/.plugin/bgos-claude-plugin',
+    pluginWrapperPath: '/home/user/.bgos-agent/runtime/bgos-daemon-wrapper.mjs',
+    pluginDir: '/home/user/bgos-agents/.plugin/bgos-claude-plugin',
     backendUrl: 'https://api.brandgrowthos.ai/api/v1',
     apiKey: 'bgos_key_abc',
     userId: 'user_42',
@@ -249,9 +249,9 @@ test('buildMcpJson launches the stable wrapper with exact server env keys', () =
       bgos: {
         command: 'bun',
         args: [
-          '/home/kc/.bgos-agent/runtime/bgos-daemon-wrapper.mjs',
+          '/home/user/.bgos-agent/runtime/bgos-daemon-wrapper.mjs',
           '--plugin-dir',
-          '/home/kc/bgos-agents/.plugin/bgos-claude-plugin',
+          '/home/user/bgos-agents/.plugin/bgos-claude-plugin',
         ],
         env: {
           BGOS_BACKEND_URL: 'https://api.brandgrowthos.ai/api/v1',
@@ -319,12 +319,12 @@ test('on Windows writeMcpJsonFile locks .mcp.json to the user with icacls, as bg
     const calls: Array<{ file: string; args: string[] }> = []
     const result = await writeMcpJsonFile(path, MCP_CONFIG, {
       platform: 'win32',
-      username: 'karim',
+      username: 'user',
       run: async (file: string, args: string[]) => {
         calls.push({ file, args })
       },
     })
-    assert.deepEqual(calls, [{ file: 'icacls', args: [path, '/inheritance:r', '/grant:r', 'karim:F'] }])
+    assert.deepEqual(calls, [{ file: 'icacls', args: [path, '/inheritance:r', '/grant:r', 'user:F'] }])
     assert.equal(result.aclApplied, true)
     assert.equal(mcpJsonWrittenLine(result), '[bgos-claim] wrote .mcp.json (locked to your Windows user)')
     assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), MCP_CONFIG)
@@ -338,7 +338,7 @@ test('a Windows lock that fails says UNPROTECTED, never chmod 600', async () => 
   try {
     const result = await writeMcpJsonFile(join(dir, '.mcp.json'), MCP_CONFIG, {
       platform: 'win32',
-      username: 'karim',
+      username: 'user',
       run: async () => {
         throw Object.assign(new Error('Access is denied.'), { code: 5 })
       },
@@ -420,8 +420,8 @@ test('requiredEnvStillNeeded filters the four keys the installer provides', () =
 test('the launch command targets the scaffold dir with the channel flags', () => {
   assert.equal(shellQuote("it's"), `'it'\\''s'`)
   assert.equal(
-    buildLaunchCommand('/home/kc/bgos-agents/atlas'),
-    "cd '/home/kc/bgos-agents/atlas' && CLAUDE_CODE_ENABLE_TODO_TOOLS=1 " +
+    buildLaunchCommand('/home/user/bgos-agents/atlas'),
+    "cd '/home/user/bgos-agents/atlas' && CLAUDE_CODE_ENABLE_TODO_TOOLS=1 " +
       'claude --dangerously-skip-permissions ' +
       '--dangerously-load-development-channels server:bgos',
   )
@@ -455,8 +455,8 @@ test('the launch line turns the task tools on, or the Steps strip stays empty', 
 
 test('claim: the printed spec is server:<the very server buildMcpJson writes>', () => {
   const config = buildMcpJson({
-    pluginWrapperPath: '/home/kc/.bgos-agent/runtime/bgos-daemon-wrapper.mjs',
-    pluginDir: '/home/kc/bgos-claude-plugin',
+    pluginWrapperPath: '/home/user/.bgos-agent/runtime/bgos-daemon-wrapper.mjs',
+    pluginDir: '/home/user/bgos-claude-plugin',
     backendUrl: 'https://api.brandgrowthos.ai/api/v1',
     apiKey: 'k',
     userId: 'u',
@@ -612,10 +612,10 @@ test('chooseAgentSlug never trusts a hostile network slug (falls back to the loc
 })
 
 test('resolveAgentDir keeps the scaffold strictly inside the agents root', () => {
-  const root = '/home/kc/bgos-agents'
-  // resolve() of the whole expected path: '/home/kc/bgos-agents/atlas' on posix, the same folder
-  // on the current drive on Windows ('E:\home\kc\bgos-agents\atlas'), which is what the product returns.
-  assert.equal(resolveAgentDir(root, 'atlas'), resolve('/home/kc/bgos-agents/atlas'))
+  const root = '/home/user/bgos-agents'
+  // resolve() of the whole expected path: '/home/user/bgos-agents/atlas' on posix, the same folder
+  // on the current drive on Windows ('E:\home\user\bgos-agents\atlas'), which is what the product returns.
+  assert.equal(resolveAgentDir(root, 'atlas'), resolve('/home/user/bgos-agents/atlas'))
   // Backslash traversal only means traversal on Windows; on posix it is a legal file name.
   const windowsOnly = process.platform === 'win32' ? ['..\\evil', '..\\..\\x'] : []
   for (const evil of ['..', '../evil', '../../x', '.', ...windowsOnly]) {

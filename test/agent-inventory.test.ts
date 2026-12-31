@@ -65,7 +65,7 @@ import {
   supervisorFileBody,
 } from '../bin/hoai-core.mjs'
 
-const HOME = '/home/kc'
+const HOME = '/home/user'
 
 /** An in-memory fs matching the inventory's read-only probe surface. */
 function memFs(files: Record<string, string>, dirs: string[] = []) {
@@ -110,9 +110,9 @@ test('file names mirror bin/hoai-core.mjs (the two files talk through these)', (
 // -- path builders -------------------------------------------------------------
 
 test('joinDir preserves the separator style of the directory', () => {
-  assert.equal(joinDir('/home/kc', '.bgos-agent'), '/home/kc/.bgos-agent')
-  assert.equal(joinDir('/home/kc/', 'x'), '/home/kc/x')
-  assert.equal(joinDir('C:\\Users\\kc', '.bgos-agent'), 'C:\\Users\\kc\\.bgos-agent')
+  assert.equal(joinDir('/home/user', '.bgos-agent'), '/home/user/.bgos-agent')
+  assert.equal(joinDir('/home/user/', 'x'), '/home/user/x')
+  assert.equal(joinDir('C:\\Users\\user', '.bgos-agent'), 'C:\\Users\\user\\.bgos-agent')
   assert.equal(joinDir('C:', 'x'), 'C:\\x')
   assert.equal(joinDir('', 'x'), 'x')
 })
@@ -128,18 +128,18 @@ test('validAssistantId accepts digits only', () => {
 })
 
 test('agent-dir paths: ~/.bgos-agent/<id>/* (design 7.1, first state dir)', () => {
-  assert.equal(agentDir(HOME), '/home/kc/.bgos-agent')
-  assert.equal(agentStateDir(HOME, '912'), '/home/kc/.bgos-agent/912')
-  assert.equal(credentialsPath(HOME, '912'), '/home/kc/.bgos-agent/credentials-912.json')
-  assert.equal(launchRecipePath(HOME, '912'), '/home/kc/.bgos-agent/912/launch.json')
-  assert.equal(supervisorPath(HOME, '912'), '/home/kc/.bgos-agent/912/supervisor.json')
-  assert.equal(restartMarkerPath(HOME, '912'), '/home/kc/.bgos-agent/912/restart-requested.json')
-  assert.equal(probeMarkerPath(HOME, '912'), '/home/kc/.bgos-agent/912/probe-requested.json')
+  assert.equal(agentDir(HOME), '/home/user/.bgos-agent')
+  assert.equal(agentStateDir(HOME, '912'), '/home/user/.bgos-agent/912')
+  assert.equal(credentialsPath(HOME, '912'), '/home/user/.bgos-agent/credentials-912.json')
+  assert.equal(launchRecipePath(HOME, '912'), '/home/user/.bgos-agent/912/launch.json')
+  assert.equal(supervisorPath(HOME, '912'), '/home/user/.bgos-agent/912/supervisor.json')
+  assert.equal(restartMarkerPath(HOME, '912'), '/home/user/.bgos-agent/912/restart-requested.json')
+  assert.equal(probeMarkerPath(HOME, '912'), '/home/user/.bgos-agent/912/probe-requested.json')
   // Invalid ids build no path at all.
   assert.equal(agentStateDir(HOME, 'x'), null)
   assert.equal(launchRecipePath(HOME, '../x'), null)
   // win32 homes stay win32.
-  assert.equal(launchRecipePath('C:\\Users\\kc', '912'), 'C:\\Users\\kc\\.bgos-agent\\912\\launch.json')
+  assert.equal(launchRecipePath('C:\\Users\\user', '912'), 'C:\\Users\\user\\.bgos-agent\\912\\launch.json')
 })
 
 test('service naming mirrors bin/bgos-agent + lib/update-readiness.ts', () => {
@@ -147,29 +147,29 @@ test('service naming mirrors bin/bgos-agent + lib/update-readiness.ts', () => {
   assert.equal(serviceUnit('912'), 'bgos-agent-912')
   assert.equal(
     serviceFilePath('darwin', HOME, '912'),
-    '/home/kc/Library/LaunchAgents/ai.bgos.agent.912.plist',
+    '/home/user/Library/LaunchAgents/ai.bgos.agent.912.plist',
   )
   assert.equal(
     serviceFilePath('linux', HOME, '912'),
-    '/home/kc/.config/systemd/user/bgos-agent-912.service',
+    '/home/user/.config/systemd/user/bgos-agent-912.service',
   )
   // Windows has no per-agent service (design 7.1).
-  assert.equal(serviceFilePath('win32', 'C:\\Users\\kc', '912'), null)
+  assert.equal(serviceFilePath('win32', 'C:\\Users\\user', '912'), null)
   assert.equal(serviceFilePath('darwin', HOME, 'junk'), null)
 })
 
 test('liveMarkerPathFor mirrors bgos-doctor (second state dir, BGOS_PLUGIN_STATE_DIR override, cwd hash fallback)', () => {
   assert.equal(
     liveMarkerPathFor({ env: {}, home: HOME, assistantId: '912', cwd: '/x' }),
-    '/home/kc/.bgos-plugin-state/912/channel-live.json',
+    '/home/user/.bgos-plugin-state/912/channel-live.json',
   )
   assert.equal(
     liveMarkerPathFor({ env: { BGOS_PLUGIN_STATE_DIR: '/tmp/state' }, home: HOME, assistantId: '912', cwd: '/x' }),
     '/tmp/state/912/channel-live.json',
   )
   // No usable id: keyed by a cwd hash, exactly like the doctor and cursor-store.
-  const hashed = liveMarkerPathFor({ env: {}, home: HOME, assistantId: '', cwd: '/agents/athena' })
-  assert.match(hashed, /^\/home\/kc\/\.bgos-plugin-state\/cwd-[0-9a-f]{16}\/channel-live\.json$/)
+  const hashed = liveMarkerPathFor({ env: {}, home: HOME, assistantId: '', cwd: '/agents/agent-k' })
+  assert.match(hashed, /^\/home\/user\/\.bgos-plugin-state\/cwd-[0-9a-f]{16}\/channel-live\.json$/)
 })
 
 // -- small readers ---------------------------------------------------------------
@@ -211,10 +211,10 @@ test('parseSupervisorFile: fail-closed mirror of lib/update-readiness.ts', () =>
 
 const RECIPE_INPUT = {
   assistantId: '912',
-  cwd: '/home/kc/hoai-agents/ava',
+  cwd: '/home/user/hoai-agents/agent-a',
   argv: ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'plugin:hoai@hoai'],
   installMethod: 'marketplace',
-  pluginRoot: '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3',
+  pluginRoot: '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3',
   node: '/usr/local/bin/node',
   startedAt: '2026-08-25T00:00:00.000Z',
   pid: 4242,
@@ -228,10 +228,10 @@ test('buildLaunchRecipe: exact schema, launcher hoai, session args stripped', ()
   assert.deepEqual(recipe, {
     schemaVersion: 1,
     assistantId: '912',
-    cwd: '/home/kc/hoai-agents/ava',
+    cwd: '/home/user/hoai-agents/agent-a',
     argv: RECIPE_INPUT.argv,
     installMethod: 'marketplace',
-    pluginRoot: '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3',
+    pluginRoot: '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3',
     node: '/usr/local/bin/node',
     startedAt: '2026-08-25T00:00:00.000Z',
     claudeConfigDir: null,
@@ -260,7 +260,7 @@ test('parseLaunchRecipe: round trips a built recipe and rejects every malformed 
   assert.equal(parseLaunchRecipe('junk'), null)
   assert.equal(parseLaunchRecipe('[]'), null)
   assert.equal(parseLaunchRecipe(JSON.stringify({ ...recipe, schemaVersion: 2 })), null)
-  assert.equal(parseLaunchRecipe(JSON.stringify({ ...recipe, assistantId: 'ava' })), null)
+  assert.equal(parseLaunchRecipe(JSON.stringify({ ...recipe, assistantId: 'agent-a' })), null)
   assert.equal(parseLaunchRecipe(JSON.stringify({ ...recipe, cwd: '' })), null)
   assert.equal(parseLaunchRecipe(JSON.stringify({ ...recipe, argv: 'x' })), null)
   assert.equal(parseLaunchRecipe(JSON.stringify({ ...recipe, argv: [1] })), null)
@@ -294,7 +294,7 @@ test('writeLaunchRecipe / readLaunchRecipe: written under ~/.bgos-agent/<id>/lau
     },
   })
   assert.equal(ok, true)
-  const text = files.get('/home/kc/.bgos-agent/912/launch.json')!
+  const text = files.get('/home/user/.bgos-agent/912/launch.json')!
   assert.equal(typeof text, 'string')
   assert.equal(text.endsWith('\n'), true)
   assert.equal(text.includes('\r'), false)
@@ -311,8 +311,8 @@ test('writeLaunchRecipe / readLaunchRecipe: written under ~/.bgos-agent/<id>/lau
 // -- detectSupervisor ---------------------------------------------------------------
 
 test('detectSupervisor: service file beats launcher beats none; stale launcher is none', () => {
-  const svc = '/home/kc/Library/LaunchAgents/ai.bgos.agent.912.plist'
-  const sup = '/home/kc/.bgos-agent/912/supervisor.json'
+  const svc = '/home/user/Library/LaunchAgents/ai.bgos.agent.912.plist'
+  const sup = '/home/user/.bgos-agent/912/supervisor.json'
   assert.equal(
     detectSupervisor({ platform: 'darwin', home: HOME, assistantId: '912', exists: (p) => p === svc, readFile: () => null, pidAlive: () => false }),
     'service',
@@ -356,10 +356,10 @@ test('detectSupervisor: service file beats launcher beats none; stale launcher i
   assert.equal(
     detectSupervisor({
       platform: 'win32',
-      home: 'C:\\Users\\kc',
+      home: 'C:\\Users\\user',
       assistantId: '912',
       exists: (p) => !p.endsWith('run-agent.vbs'),
-      readFile: (p) => (p === 'C:\\Users\\kc\\.bgos-agent\\912\\supervisor.json' ? supervisorFileBody(5, 'x') : null),
+      readFile: (p) => (p === 'C:\\Users\\user\\.bgos-agent\\912\\supervisor.json' ? supervisorFileBody(5, 'x') : null),
       pidAlive: () => true,
     }),
     'launcher-live',
@@ -375,17 +375,17 @@ function recipeFor(id: string, cwd: string, extra: Record<string, unknown> = {})
 test('listAgents: two agents, one launcher-live with a valid recipe, one recipe-only; ascending ids; full row shape', () => {
   const fs = memFs(
     {
-      '/home/kc/.bgos-agent/credentials-912.json': '{"pairingToken":"secret"}',
-      '/home/kc/.bgos-agent/credentials-7.json': '{"pairingToken":"secret"}',
-      '/home/kc/.bgos-agent/credentials.json': '{}',
-      '/home/kc/.bgos-agent/912/launch.json': recipeFor('912', '/home/kc/hoai-agents/ava'),
-      '/home/kc/.bgos-agent/912/supervisor.json': supervisorFileBody(4242, 'x'),
-      '/home/kc/.bgos-agent/912/session-id': '11111111-1111-4111-8111-111111111111\n',
-      '/home/kc/hoai-agents/ava/.bgos-agent-id': '912\n',
-      '/home/kc/.bgos-agent/7/launch.json': recipeFor('7', '/home/kc/hoai-agents/old'),
-      '/home/kc/hoai-agents/old/.bgos-agent-id': '7\n',
+      '/home/user/.bgos-agent/credentials-912.json': '{"pairingToken":"secret"}',
+      '/home/user/.bgos-agent/credentials-7.json': '{"pairingToken":"secret"}',
+      '/home/user/.bgos-agent/credentials.json': '{}',
+      '/home/user/.bgos-agent/912/launch.json': recipeFor('912', '/home/user/hoai-agents/agent-a'),
+      '/home/user/.bgos-agent/912/supervisor.json': supervisorFileBody(4242, 'x'),
+      '/home/user/.bgos-agent/912/session-id': '11111111-1111-4111-8111-111111111111\n',
+      '/home/user/hoai-agents/agent-a/.bgos-agent-id': '912\n',
+      '/home/user/.bgos-agent/7/launch.json': recipeFor('7', '/home/user/hoai-agents/old'),
+      '/home/user/hoai-agents/old/.bgos-agent-id': '7\n',
     },
-    ['/home/kc/hoai-agents/ava', '/home/kc/hoai-agents/old'],
+    ['/home/user/hoai-agents/agent-a', '/home/user/hoai-agents/old'],
   )
   // No real process is asked anything: the exec fails, so the launcher's liveness alone decides.
   const agents = listAgents({ home: HOME, env: {}, platform: 'linux', fs, pidAlive: (pid) => pid === 4242, execSync: () => ({ code: 1, stdout: '' }) })
@@ -393,22 +393,22 @@ test('listAgents: two agents, one launcher-live with a valid recipe, one recipe-
     agents.map((a) => a.assistantId),
     ['7', '912'],
   )
-  const ava = agents[1]!
-  assert.equal(ava.cwd, '/home/kc/hoai-agents/ava')
-  assert.equal(ava.recipe?.assistantId, '912')
-  assert.equal(ava.supervisor, 'launcher-live')
-  assert.equal(ava.running, true)
-  assert.equal(ava.serviceFile, null)
-  assert.equal(ava.sessionId, '11111111-1111-4111-8111-111111111111')
-  assert.equal(ava.stateDir, '/home/kc/.bgos-agent/912')
-  assert.equal(ava.pluginStateDir, '/home/kc/.bgos-plugin-state/912')
-  assert.equal(ava.liveMarkerPath, '/home/kc/.bgos-plugin-state/912/channel-live.json')
-  assert.equal(ava.credentialsPath, '/home/kc/.bgos-agent/credentials-912.json')
-  assert.deepEqual(ava.notes, [])
+  const agentA = agents[1]!
+  assert.equal(agentA.cwd, '/home/user/hoai-agents/agent-a')
+  assert.equal(agentA.recipe?.assistantId, '912')
+  assert.equal(agentA.supervisor, 'launcher-live')
+  assert.equal(agentA.running, true)
+  assert.equal(agentA.serviceFile, null)
+  assert.equal(agentA.sessionId, '11111111-1111-4111-8111-111111111111')
+  assert.equal(agentA.stateDir, '/home/user/.bgos-agent/912')
+  assert.equal(agentA.pluginStateDir, '/home/user/.bgos-plugin-state/912')
+  assert.equal(agentA.liveMarkerPath, '/home/user/.bgos-plugin-state/912/channel-live.json')
+  assert.equal(agentA.credentialsPath, '/home/user/.bgos-agent/credentials-912.json')
+  assert.deepEqual(agentA.notes, [])
   const old = agents[0]!
   assert.equal(old.supervisor, 'none')
   assert.equal(old.running, false)
-  assert.equal(old.recipe?.cwd, '/home/kc/hoai-agents/old')
+  assert.equal(old.recipe?.cwd, '/home/user/hoai-agents/old')
   assert.equal(old.sessionId, null)
   // Nothing in a row is a secret: the credentials CONTENT is never read.
   assert.equal(JSON.stringify(agents).includes('secret'), false)
@@ -416,66 +416,66 @@ test('listAgents: two agents, one launcher-live with a valid recipe, one recipe-
 
 test('listAgents: a recipe whose cwd is gone is dropped and named', () => {
   const fs = memFs({
-    '/home/kc/.bgos-agent/credentials-912.json': '{}',
-    '/home/kc/.bgos-agent/912/launch.json': recipeFor('912', '/home/kc/hoai-agents/gone'),
+    '/home/user/.bgos-agent/credentials-912.json': '{}',
+    '/home/user/.bgos-agent/912/launch.json': recipeFor('912', '/home/user/hoai-agents/gone'),
   })
   const [agent] = listAgents({ home: HOME, env: {}, platform: 'linux', fs, pidAlive: () => false })
   assert.equal(agent!.recipe, null)
   assert.equal(agent!.cwd, null)
-  assert.deepEqual(agent!.notes, ['recipe_cwd_missing:/home/kc/hoai-agents/gone'])
+  assert.deepEqual(agent!.notes, ['recipe_cwd_missing:/home/user/hoai-agents/gone'])
 })
 
 test('listAgents: a recipe whose cwd pin names ANOTHER agent is dropped and named (never launched as the wrong identity)', () => {
   const fs = memFs(
     {
-      '/home/kc/.bgos-agent/credentials-912.json': '{}',
-      '/home/kc/.bgos-agent/credentials-7.json': '{}',
-      '/home/kc/.bgos-agent/912/launch.json': recipeFor('912', '/home/kc/hoai-agents/old'),
-      '/home/kc/hoai-agents/old/.bgos-agent-id': '7\n',
+      '/home/user/.bgos-agent/credentials-912.json': '{}',
+      '/home/user/.bgos-agent/credentials-7.json': '{}',
+      '/home/user/.bgos-agent/912/launch.json': recipeFor('912', '/home/user/hoai-agents/old'),
+      '/home/user/hoai-agents/old/.bgos-agent-id': '7\n',
     },
-    ['/home/kc/hoai-agents/old'],
+    ['/home/user/hoai-agents/old'],
   )
   const agents = listAgents({ home: HOME, env: {}, platform: 'linux', fs, pidAlive: () => false })
-  const ava = agents.find((a) => a.assistantId === '912')!
-  assert.equal(ava.recipe, null)
-  assert.equal(ava.cwd, null)
-  assert.deepEqual(ava.notes, ['recipe_cwd_pinned_to_other_agent:7'])
+  const agentA = agents.find((a) => a.assistantId === '912')!
+  assert.equal(agentA.recipe, null)
+  assert.equal(agentA.cwd, null)
+  assert.deepEqual(agentA.notes, ['recipe_cwd_pinned_to_other_agent:7'])
 })
 
 test('listAgents: an unpinned recipe cwd is kept only on a single-agent host', () => {
   const single = memFs(
     {
-      '/home/kc/.bgos-agent/credentials-912.json': '{}',
-      '/home/kc/.bgos-agent/912/launch.json': recipeFor('912', '/home/kc/hoai-agents/ava'),
+      '/home/user/.bgos-agent/credentials-912.json': '{}',
+      '/home/user/.bgos-agent/912/launch.json': recipeFor('912', '/home/user/hoai-agents/agent-a'),
     },
-    ['/home/kc/hoai-agents/ava'],
+    ['/home/user/hoai-agents/agent-a'],
   )
   const [sole] = listAgents({ home: HOME, env: {}, platform: 'linux', fs: single, pidAlive: () => false })
-  assert.equal(sole!.recipe?.cwd, '/home/kc/hoai-agents/ava')
+  assert.equal(sole!.recipe?.cwd, '/home/user/hoai-agents/agent-a')
   assert.deepEqual(sole!.notes, [])
   const multi = memFs(
     {
-      '/home/kc/.bgos-agent/credentials-912.json': '{}',
-      '/home/kc/.bgos-agent/credentials-7.json': '{}',
-      '/home/kc/.bgos-agent/912/launch.json': recipeFor('912', '/home/kc/hoai-agents/ava'),
+      '/home/user/.bgos-agent/credentials-912.json': '{}',
+      '/home/user/.bgos-agent/credentials-7.json': '{}',
+      '/home/user/.bgos-agent/912/launch.json': recipeFor('912', '/home/user/hoai-agents/agent-a'),
     },
-    ['/home/kc/hoai-agents/ava'],
+    ['/home/user/hoai-agents/agent-a'],
   )
-  const ava = listAgents({ home: HOME, env: {}, platform: 'linux', fs: multi, pidAlive: () => false }).find(
+  const agentA = listAgents({ home: HOME, env: {}, platform: 'linux', fs: multi, pidAlive: () => false }).find(
     (a) => a.assistantId === '912',
   )!
-  assert.equal(ava.recipe, null)
-  assert.deepEqual(ava.notes, ['recipe_cwd_unpinned_on_multi_agent_host'])
+  assert.equal(agentA.recipe, null)
+  assert.deepEqual(agentA.notes, ['recipe_cwd_unpinned_on_multi_agent_host'])
 })
 
 test('listAgents: a recipe whose assistantId disagrees with its own state dir is dropped', () => {
   const fs = memFs(
     {
-      '/home/kc/.bgos-agent/credentials-912.json': '{}',
-      '/home/kc/.bgos-agent/912/launch.json': recipeFor('7', '/home/kc/hoai-agents/ava'),
-      '/home/kc/hoai-agents/ava/.bgos-agent-id': '912\n',
+      '/home/user/.bgos-agent/credentials-912.json': '{}',
+      '/home/user/.bgos-agent/912/launch.json': recipeFor('7', '/home/user/hoai-agents/agent-a'),
+      '/home/user/hoai-agents/agent-a/.bgos-agent-id': '912\n',
     },
-    ['/home/kc/hoai-agents/ava'],
+    ['/home/user/hoai-agents/agent-a'],
   )
   const [agent] = listAgents({ home: HOME, env: {}, platform: 'linux', fs, pidAlive: () => false })
   assert.equal(agent!.recipe, null)
@@ -484,15 +484,15 @@ test('listAgents: a recipe whose assistantId disagrees with its own state dir is
 
 test('listAgents: junk recipe is dropped with a note; a service file marks the agent as service-supervised', () => {
   const fs = memFs({
-    '/home/kc/.bgos-agent/credentials-55.json': '{}',
-    '/home/kc/.bgos-agent/55/launch.json': 'not json',
-    '/home/kc/.config/systemd/user/bgos-agent-55.service': '[Unit]',
+    '/home/user/.bgos-agent/credentials-55.json': '{}',
+    '/home/user/.bgos-agent/55/launch.json': 'not json',
+    '/home/user/.config/systemd/user/bgos-agent-55.service': '[Unit]',
   })
   const [agent] = listAgents({ home: HOME, env: {}, platform: 'linux', fs, pidAlive: () => false })
   assert.equal(agent!.recipe, null)
   assert.deepEqual(agent!.notes, ['recipe_unreadable'])
   assert.equal(agent!.supervisor, 'service')
-  assert.equal(agent!.serviceFile, '/home/kc/.config/systemd/user/bgos-agent-55.service')
+  assert.equal(agent!.serviceFile, '/home/user/.config/systemd/user/bgos-agent-55.service')
   assert.equal(agent!.running, true)
 })
 
@@ -502,7 +502,7 @@ test('listAgents: no agent dir means an empty fleet, never a throw', () => {
 })
 
 test('listAgents: BGOS_PLUGIN_STATE_DIR moves the live marker path for every agent', () => {
-  const fs = memFs({ '/home/kc/.bgos-agent/credentials-912.json': '{}' })
+  const fs = memFs({ '/home/user/.bgos-agent/credentials-912.json': '{}' })
   const [agent] = listAgents({
     home: HOME,
     env: { BGOS_PLUGIN_STATE_DIR: '/var/state' },
@@ -536,11 +536,11 @@ function launchdHost(files: Record<string, string>, loaded: string[]) {
   return { files, listDir, readFile, execSync }
 }
 
-const BESPOKE_PLIST = '/home/kc/Library/LaunchAgents/ai.bgos.session.912.plist'
+const BESPOKE_PLIST = '/home/user/Library/LaunchAgents/ai.bgos.session.912.plist'
 const BESPOKE_JOB = JSON.stringify({
   Label: 'ai.bgos.session.912',
-  ProgramArguments: ['/bin/bash', '/home/kc/.bgos-session-912/keepalive.sh'],
-  WorkingDirectory: '/home/kc/hoai-agents/ava',
+  ProgramArguments: ['/bin/bash', '/home/user/.bgos-session-912/keepalive.sh'],
+  WorkingDirectory: '/home/user/hoai-agents/agent-a',
 })
 
 test('detectSupervisor: a launchd job under a NON-CANONICAL label is a service, resolved to its own handle', () => {
@@ -552,7 +552,7 @@ test('detectSupervisor: a launchd job under a NON-CANONICAL label is a service, 
     platform: 'darwin',
     home: HOME,
     assistantId: '912',
-    cwd: '/home/kc/hoai-agents/ava',
+    cwd: '/home/user/hoai-agents/agent-a',
     exists: (p: string) => p in host.files,
     readFile: host.readFile,
     listDir: host.listDir,
@@ -573,7 +573,7 @@ test('detectSupervisor: an agent nothing supervises is still none, with every pr
     home: HOME,
     // A different agent, whose folder no loaded job declares.
     assistantId: '7',
-    cwd: '/home/kc/hoai-agents/old',
+    cwd: '/home/user/hoai-agents/old',
     exists: (p: string) => p in host.files,
     readFile: host.readFile,
     listDir: host.listDir,
@@ -590,7 +590,7 @@ test('detectSupervisor: an agent nothing supervises is still none, with every pr
       platform: 'darwin',
       home: HOME,
       assistantId: '912',
-      cwd: '/home/kc/hoai-agents/ava',
+      cwd: '/home/user/hoai-agents/agent-a',
       exists: (p: string) => p in dormant.files,
       readFile: dormant.readFile,
       listDir: dormant.listDir,
@@ -602,13 +602,13 @@ test('detectSupervisor: an agent nothing supervises is still none, with every pr
 })
 
 test('detectSupervisor: a live hoai launcher still wins over no service, and the canonical file still wins over both', () => {
-  const sup = '/home/kc/.bgos-agent/912/supervisor.json'
+  const sup = '/home/user/.bgos-agent/912/supervisor.json'
   const host = launchdHost({}, [])
   const withLauncher = {
     platform: 'darwin',
     home: HOME,
     assistantId: '912',
-    cwd: '/home/kc/hoai-agents/ava',
+    cwd: '/home/user/hoai-agents/agent-a',
     exists: () => false,
     readFile: (p: string) => (p === sup ? supervisorFileBody(77, 'x') : null),
     listDir: host.listDir,
@@ -626,13 +626,13 @@ test('detectSupervisor: a live hoai launcher still wins over no service, and the
 
 test('listAgents: a discovered service reaches the row, so the restart is addressed to that job', () => {
   const files: Record<string, string> = {
-    '/home/kc/.bgos-agent/credentials-912.json': '{"pairingToken":"secret"}',
-    '/home/kc/.bgos-agent/912/launch.json': recipeFor('912', '/home/kc/hoai-agents/ava'),
+    '/home/user/.bgos-agent/credentials-912.json': '{"pairingToken":"secret"}',
+    '/home/user/.bgos-agent/912/launch.json': recipeFor('912', '/home/user/hoai-agents/agent-a'),
     [BESPOKE_PLIST]: BESPOKE_JOB,
   }
   const host = launchdHost(files, ['ai.bgos.session.912'])
   const fs = {
-    exists: (p: string) => p in files || p === '/home/kc/hoai-agents/ava',
+    exists: (p: string) => p in files || p === '/home/user/hoai-agents/agent-a',
     readFile: host.readFile,
     listDir: host.listDir,
   }
@@ -666,7 +666,7 @@ function apiKeyAgentFolder(dir: string, assistantId: string) {
       mcpServers: {
         bgos: {
           command: 'bun',
-          args: ['/home/kc/bgos-claude-plugin/server.ts'],
+          args: ['/home/user/bgos-claude-plugin/server.ts'],
           env: {
             BGOS_BACKEND_URL: 'https://api.brandgrowthos.ai/api/v1',
             BGOS_API_KEY: 'sk-live-do-not-leak-me',
@@ -684,43 +684,43 @@ function loadedJob(handle: string, cwd: string, kind: 'launchd' | 'systemd' = 'l
   return {
     kind,
     handle,
-    file: `/home/kc/Library/LaunchAgents/${handle}.plist`,
+    file: `/home/user/Library/LaunchAgents/${handle}.plist`,
     job: {
       handle,
       workingDirectory: cwd,
-      paths: ['/bin/bash', `/home/kc/.${handle}/keepalive.sh`, cwd],
+      paths: ['/bin/bash', `/home/user/.${handle}/keepalive.sh`, cwd],
     },
   }
 }
 
 test('discoverFolderAgents: an agent declared ONLY in its folder is found through the job that runs it', () => {
-  const files = { ...apiKeyAgentFolder('/home/kc/BGOS', '900') }
-  const fs = memFs(files, ['/home/kc/BGOS'])
+  const files = { ...apiKeyAgentFolder('/home/user/BGOS', '900') }
+  const fs = memFs(files, ['/home/user/BGOS'])
   const found = discoverFolderAgents({
     home: HOME,
-    jobs: [loadedJob('ai.bgos.claude.session', '/home/kc/BGOS')],
+    jobs: [loadedJob('ai.bgos.claude.session', '/home/user/BGOS')],
     readFile: fs.readFile,
   })
   assert.deepEqual([...found.keys()], ['900'])
-  assert.equal(found.get('900')!.cwd, '/home/kc/BGOS')
+  assert.equal(found.get('900')!.cwd, '/home/user/BGOS')
   assert.deepEqual(found.get('900')!.notes, [])
 })
 
 test('discoverFolderAgents: the home directory, a silent folder and a conflicted folder declare nobody', () => {
   const fs = memFs({
     ...apiKeyAgentFolder(HOME, '900'),
-    '/home/kc/quiet/.mcp.json': JSON.stringify({ mcpServers: { bgos: { command: 'bun' } } }),
-    ...apiKeyAgentFolder('/home/kc/torn', '5'),
-    '/home/kc/torn/.bgos-agent-id': '6\n',
+    '/home/user/quiet/.mcp.json': JSON.stringify({ mcpServers: { bgos: { command: 'bun' } } }),
+    ...apiKeyAgentFolder('/home/user/torn', '5'),
+    '/home/user/torn/.bgos-agent-id': '6\n',
   })
   const found = discoverFolderAgents({
     home: HOME,
     jobs: [
       // The home directory is shared by everything and identifies no agent.
       loadedJob('ai.bgos.home', HOME),
-      loadedJob('ai.bgos.quiet', '/home/kc/quiet'),
+      loadedJob('ai.bgos.quiet', '/home/user/quiet'),
       // A folder whose two identity sources disagree cannot be claimed.
-      loadedJob('ai.bgos.torn', '/home/kc/torn'),
+      loadedJob('ai.bgos.torn', '/home/user/torn'),
       // A job with no working directory at all.
       { kind: 'launchd' as const, handle: 'ai.bgos.nowd', file: '/x.plist', job: { handle: 'ai.bgos.nowd', workingDirectory: '', paths: [] } },
     ],
@@ -733,12 +733,12 @@ test('discoverFolderAgents: two folders claiming one agent still yield a ROW, ju
   // Vanishing here would reintroduce the exact bug: a silent omission is worse
   // than an honest "manual restart required" step.
   const fs = memFs({
-    ...apiKeyAgentFolder('/home/kc/one', '900'),
-    ...apiKeyAgentFolder('/home/kc/two', '900'),
+    ...apiKeyAgentFolder('/home/user/one', '900'),
+    ...apiKeyAgentFolder('/home/user/two', '900'),
   })
   const found = discoverFolderAgents({
     home: HOME,
-    jobs: [loadedJob('ai.bgos.one', '/home/kc/one'), loadedJob('ai.bgos.two', '/home/kc/two')],
+    jobs: [loadedJob('ai.bgos.one', '/home/user/one'), loadedJob('ai.bgos.two', '/home/user/two')],
     readFile: fs.readFile,
   })
   assert.deepEqual([...found.keys()], ['900'])
@@ -750,19 +750,19 @@ test('listAgents: an agent with NO credentials file is inventoried, and is resta
   // The regression this closes: eight agents ran on the dev Mac, seven had
   // credentials files, and 900 got no row and therefore no step at all, so a
   // reconcile looked complete while skipping an agent.
-  const plist = '/home/kc/Library/LaunchAgents/ai.bgos.claude.session.plist'
+  const plist = '/home/user/Library/LaunchAgents/ai.bgos.claude.session.plist'
   const jobJson = JSON.stringify({
     Label: 'ai.bgos.claude.session',
-    ProgramArguments: ['/bin/bash', '/home/kc/.bgos-claude-session/keepalive.sh'],
-    WorkingDirectory: '/home/kc/BGOS',
+    ProgramArguments: ['/bin/bash', '/home/user/.bgos-claude-session/keepalive.sh'],
+    WorkingDirectory: '/home/user/BGOS',
   })
   const files: Record<string, string> = {
     // Exactly one credentials file, for the OTHER agent.
-    '/home/kc/.bgos-agent/credentials-912.json': '{"pairingToken":"secret"}',
-    ...apiKeyAgentFolder('/home/kc/BGOS', '900'),
+    '/home/user/.bgos-agent/credentials-912.json': '{"pairingToken":"secret"}',
+    ...apiKeyAgentFolder('/home/user/BGOS', '900'),
     [plist]: jobJson,
   }
-  const fs = memFs(files, ['/home/kc/BGOS'])
+  const fs = memFs(files, ['/home/user/BGOS'])
   const execSync = (file: string, args: string[]) => {
     if (file === 'launchctl' && args[0] === 'list') {
       return { code: 0, stdout: 'PID\tStatus\tLabel\n1\t0\tai.bgos.claude.session' }
@@ -777,7 +777,7 @@ test('listAgents: an agent with NO credentials file is inventoried, and is resta
   assert.deepEqual(agents.map((a) => a.assistantId), ['900', '912'])
   const orchestrator = agents[0]!
   assert.equal(orchestrator.discoveredVia, 'supervised-folder')
-  assert.equal(orchestrator.cwd, '/home/kc/BGOS')
+  assert.equal(orchestrator.cwd, '/home/user/BGOS')
   assert.equal(orchestrator.supervisor, 'service')
   assert.equal(orchestrator.service?.handle, 'ai.bgos.claude.session')
   assert.equal(orchestrator.running, true)
@@ -849,17 +849,17 @@ test('parseKeepaliveMarker: the same table as the daemon side (lib/update-readin
     assert.deepEqual(parseKeepaliveMarker(body), daemon.parseKeepaliveMarker(body), body)
   }
   assert.deepEqual(parseKeepaliveMarker(JSON.stringify(full)), { pid: 33108, claudePid: 33200, tmuxSession: 'agent 910' })
-  for (const comm of ['claude', '/Users/kc/.local/bin/claude', 'tmux', 'claude-helper', '', null]) {
+  for (const comm of ['claude', '/Users/user/.local/bin/claude', 'tmux', 'claude-helper', '', null]) {
     assert.equal(isKeepaliveSessionProcess(comm as any), daemon.isKeepaliveSessionProcess(comm as any), String(comm))
   }
   assert.equal(KEEPALIVE_MARKER_FILE_NAME, daemon.KEEPALIVE_MARKER_FILE)
 })
 
 test('verifyKeepaliveMarker: the script pid alive, claudePid alive AND named claude AND provably the script\'s (it descends from it); anything else is no keepalive', () => {
-  const path = '/home/kc/.bgos-agent/912/keepalive.json'
+  const path = '/home/user/.bgos-agent/912/keepalive.json'
   const readFile = (p: string) => (p === path ? KEEPALIVE_BODY : null)
   const alive = (pid: number) => pid === 33108 || pid === 33200
-  const ok = commExec({ 33200: '/Users/kc/.local/bin/claude' }, { procs: OWN_CHAIN })
+  const ok = commExec({ 33200: '/Users/user/.local/bin/claude' }, { procs: OWN_CHAIN })
   assert.deepEqual(verifyKeepaliveMarker({ platform: 'darwin', home: HOME, assistantId: '912', readFile, pidAlive: alive, execSync: ok.execSync, uid: 501 }), {
     pid: 33108,
     claudePid: 33200,
@@ -884,8 +884,8 @@ test('verifyKeepaliveMarker: the script pid alive, claudePid alive AND named cla
 })
 
 test('verifyKeepaliveMarker (F6): a live claude that is NOT provably this agent\'s (not under the script, not in the agent folder, not the one its own daemon names) is never a SIGTERM target', () => {
-  const path = '/home/kc/.bgos-agent/912/keepalive.json'
-  const statePath = '/home/kc/.bgos-plugin-state/912/agent-state.json'
+  const path = '/home/user/.bgos-agent/912/keepalive.json'
+  const statePath = '/home/user/.bgos-plugin-state/912/agent-state.json'
   const NOW = Date.parse('2026-10-06T19:00:00.000Z')
   const startedAt = new Date(NOW - 5 * 60_000).toISOString()
   const marker = JSON.stringify({ kind: 'keepalive', pid: 33108, claudePid: 33200, tmuxSession: 'agent-912', capabilities: ['relaunch'], startedAt })
@@ -897,12 +897,12 @@ test('verifyKeepaliveMarker (F6): a live claude that is NOT provably this agent\
     [4000, 1, 501, '02:00:00'],
     [33200, 4000, 501, '10:00'],
   ]
-  const base = { platform: 'darwin', home: HOME, assistantId: '912', pidAlive: alive, uid: 501, now: NOW, cwd: '/home/kc/agents/guru', agentStatePath: statePath }
+  const base = { platform: 'darwin', home: HOME, assistantId: '912', pidAlive: alive, uid: 501, now: NOW, cwd: '/home/user/agents/agent-b', agentStatePath: statePath }
   const files = (extra: Record<string, string> = {}) => (p: string) => ({ [path]: marker, ...extra })[p] ?? null
-  const reused = commExec({ 33200: 'claude' }, { procs: elsewhere, cwds: { 33200: '/home/kc/projects/other' } })
+  const reused = commExec({ 33200: 'claude' }, { procs: elsewhere, cwds: { 33200: '/home/user/projects/other' } })
   assert.equal(verifyKeepaliveMarker({ ...base, readFile: files(), execSync: reused.execSync } as any), null, 'not under the script, not in the folder')
   // The same claude in the agent's own folder (a tmux keepalive: claude is not under the script) verifies.
-  const inFolder = commExec({ 33200: 'claude' }, { procs: elsewhere, cwds: { 33200: '/home/kc/agents/guru' } })
+  const inFolder = commExec({ 33200: 'claude' }, { procs: elsewhere, cwds: { 33200: '/home/user/agents/agent-b' } })
   assert.equal(verifyKeepaliveMarker({ ...base, readFile: files(), execSync: inFolder.execSync } as any)?.claudePid, 33200, 'in the agent folder')
   // Or the agent's own live daemon names it as its claude (agent-state.json, fresh).
   const state = JSON.stringify({ schemaVersion: 1, assistantId: '912', pid: 33300, claudePid: 33200, runningVersion: '0.62.0', pendingRestartVersion: null, turnInFlight: false, pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, lastActivityAt: null, sessionId: null, updatedAt: new Date(NOW - 5_000).toISOString() })
@@ -911,29 +911,29 @@ test('verifyKeepaliveMarker (F6): a live claude that is NOT provably this agent\
   assert.equal(verifyKeepaliveMarker({ ...withState, readFile: files({ [statePath]: state }), execSync: vouched.execSync } as any)?.claudePid, 33200, 'its own daemon names it')
   // A claude in the folder that STARTED AFTER the marker was written is not the one it named (pid reuse).
   const younger: Array<[number, number, number, string]> = [...elsewhere.slice(0, 3), [33200, 4000, 501, '01:00']]
-  const late = commExec({ 33200: 'claude' }, { procs: younger, cwds: { 33200: '/home/kc/agents/guru' } })
+  const late = commExec({ 33200: 'claude' }, { procs: younger, cwds: { 33200: '/home/user/agents/agent-b' } })
   assert.equal(verifyKeepaliveMarker({ ...base, readFile: files(), execSync: late.execSync } as any), null, 'started 1 min ago, the marker is 5 min old')
   // Another user's process at that pid is never ours.
   const foreign: Array<[number, number, number, string]> = [...elsewhere.slice(0, 3), [33200, 4000, 502, '10:00']]
-  const other = commExec({ 33200: 'claude' }, { procs: foreign, cwds: { 33200: '/home/kc/agents/guru' } })
+  const other = commExec({ 33200: 'claude' }, { procs: foreign, cwds: { 33200: '/home/user/agents/agent-b' } })
   assert.equal(verifyKeepaliveMarker({ ...base, readFile: files(), execSync: other.execSync } as any), null, 'owned by uid 502')
 })
 
 test('verifyKeepaliveMarker (F6): the folder proof compares by realpath, since lsof reports the physical path of a folder recorded through a symlink', () => {
-  const path = '/home/kc/.bgos-agent/912/keepalive.json'
+  const path = '/home/user/.bgos-agent/912/keepalive.json'
   const NOW = Date.parse('2026-10-06T19:00:00.000Z')
   const marker = JSON.stringify({ kind: 'keepalive', pid: 33108, claudePid: 33200, tmuxSession: 'agent-912', capabilities: ['relaunch'], startedAt: new Date(NOW - 5 * 60_000).toISOString() })
   // claude runs under a tmux server, not the script: only the folder can prove it is this agent's.
   const procs: Array<[number, number, number, string]> = [[1, 0, 0, '10-00:00:00'], [33108, 1, 501, '01:00:00'], [4000, 1, 501, '02:00:00'], [33200, 4000, 501, '10:00']]
-  const exec = commExec({ 33200: 'claude' }, { procs, cwds: { 33200: '/Volumes/Data/home/kc/agents/guru' } })
-  const base = { platform: 'darwin', home: HOME, assistantId: '912', readFile: (p: string) => (p === path ? marker : null), pidAlive: (pid: number) => pid === 33108 || pid === 33200, execSync: exec.execSync, uid: 501, now: NOW, cwd: '/home/kc/agents/guru' }
-  const realpath = (p: string) => (p === '/home/kc/agents/guru' ? '/Volumes/Data/home/kc/agents/guru' : p)
+  const exec = commExec({ 33200: 'claude' }, { procs, cwds: { 33200: '/Volumes/Data/home/user/agents/agent-b' } })
+  const base = { platform: 'darwin', home: HOME, assistantId: '912', readFile: (p: string) => (p === path ? marker : null), pidAlive: (pid: number) => pid === 33108 || pid === 33200, execSync: exec.execSync, uid: 501, now: NOW, cwd: '/home/user/agents/agent-b' }
+  const realpath = (p: string) => (p === '/home/user/agents/agent-b' ? '/Volumes/Data/home/user/agents/agent-b' : p)
   assert.equal(verifyKeepaliveMarker({ ...base, realpath } as any)?.claudePid, 33200, 'the same folder under its physical path')
   assert.equal(verifyKeepaliveMarker({ ...base, realpath: (p: string) => p } as any), null, 'a folder that really is elsewhere')
 })
 
 test('readDeclaredKeepalive (F6): a script pid now held by a process that started AFTER the marker, or by another user, is a reused pid: not declared (the product supervisor is installed after all)', () => {
-  const path = '/home/kc/.bgos-agent/912/keepalive.json'
+  const path = '/home/user/.bgos-agent/912/keepalive.json'
   const NOW = Date.parse('2026-10-06T19:00:00.000Z')
   const marker = JSON.stringify({ kind: 'keepalive', pid: 33108, claudePid: 33200, capabilities: ['relaunch'], startedAt: new Date(NOW - 3 * 24 * 60 * 60_000).toISOString() })
   const readFile = (p: string) => (p === path ? marker : null)
@@ -951,7 +951,7 @@ test('readDeclaredKeepalive (F6): a script pid now held by a process that starte
 })
 
 test('readDeclaredKeepalive: a marker that PARSES and whose script is ALIVE is a declared keepalive, even while its claude is gone between two relaunches (G11); the restart still needs the full verification', () => {
-  const path = '/home/kc/.bgos-agent/912/keepalive.json'
+  const path = '/home/user/.bgos-agent/912/keepalive.json'
   const readFile = (p: string) => (p === path ? KEEPALIVE_BODY : null)
   const scriptOnly = (pid: number) => pid === 33108
   const probe = { platform: 'darwin', home: HOME, assistantId: '912', readFile, pidAlive: scriptOnly }
@@ -974,8 +974,8 @@ test('readDeclaredKeepalive: a marker that PARSES and whose script is ALIVE is a
 
 test('listAgents: a keepalive whose claude is between relaunches is DECLARED on the row (no second supervisor) but not verified (no SIGTERM)', () => {
   const fs = memFs({
-    '/home/kc/.bgos-agent/credentials-912.json': '{}',
-    '/home/kc/.bgos-agent/912/keepalive.json': KEEPALIVE_BODY,
+    '/home/user/.bgos-agent/credentials-912.json': '{}',
+    '/home/user/.bgos-agent/912/keepalive.json': KEEPALIVE_BODY,
   })
   const between = listAgents({ home: HOME, env: {}, platform: 'linux', fs, pidAlive: (pid) => pid === 33108, execSync: commExec({}).execSync })
   assert.equal(between[0]!.keepalive, null)
@@ -997,15 +997,15 @@ test('parseSupervisorGeneration: absent is generation 1 (run.expect, fresh sessi
 })
 
 test('win32: the canonical agent task (HOAI Agent <id> home-<hid>, its run-agent.vbs in the state dir) counts as the agent service, the old name carried for the read-back', () => {
-  const vbs = 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs'
-  const resolved = resolveAgentSupervisor({ platform: 'win32', home: 'C:\\Users\\kc', assistantId: '912', exists: (p) => p === vbs, readFile: () => null, pidAlive: () => false })
-  // 66ede649 = watcherHomeId('C:\\Users\\kc', 'win32') (hashed as c:\users\kc), pinned: a change
+  const vbs = 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs'
+  const resolved = resolveAgentSupervisor({ platform: 'win32', home: 'C:\\Users\\user', assistantId: '912', exists: (p) => p === vbs, readFile: () => null, pidAlive: () => false })
+  // f46cb28a = watcherHomeId('C:\\Users\\user', 'win32') (hashed as c:\users\user), pinned: a change
   // to it renames every installed task. The launcher file says nothing about which name the task
   // is registered under, so the row names this HOME's task and carries the OLD one (an agent not
   // renamed yet) for the read-back every act makes first.
   assert.deepEqual(resolved, {
     supervisor: 'service',
-    service: { kind: 'schtasks', handle: 'HOAI Agent 912 home-66ede649', legacyHandle: 'HOAI Agent 912', via: 'canonical-file', file: vbs },
+    service: { kind: 'schtasks', handle: 'HOAI Agent 912 home-f46cb28a', legacyHandle: 'HOAI Agent 912', via: 'canonical-file', file: vbs },
   })
   // agentTaskName (id only) is the OLD name, documented as such.
   assert.equal(agentTaskName('912'), 'HOAI Agent 912')
@@ -1018,14 +1018,14 @@ test('win32: the canonical agent task (HOAI Agent <id> home-<hid>, its run-agent
 test('listAgents: rows carry the verified keepalive, the supervisor generation (canonical only) and whether the hoai launcher is live', () => {
   const fs = memFs(
     {
-      '/home/kc/.bgos-agent/credentials-912.json': '{}',
-      '/home/kc/.bgos-agent/credentials-7.json': '{}',
-      '/home/kc/.bgos-agent/credentials-5.json': '{}',
-      '/home/kc/.config/systemd/user/bgos-agent-7.service': '[Service]',
-      '/home/kc/.config/systemd/user/bgos-agent-5.service': '[Service]',
-      '/home/kc/.bgos-agent/5/supervisor-generation': '2\n',
-      '/home/kc/.bgos-agent/5/supervisor.json': supervisorFileBody(5555, 'x'),
-      '/home/kc/.bgos-agent/912/keepalive.json': KEEPALIVE_BODY,
+      '/home/user/.bgos-agent/credentials-912.json': '{}',
+      '/home/user/.bgos-agent/credentials-7.json': '{}',
+      '/home/user/.bgos-agent/credentials-5.json': '{}',
+      '/home/user/.config/systemd/user/bgos-agent-7.service': '[Service]',
+      '/home/user/.config/systemd/user/bgos-agent-5.service': '[Service]',
+      '/home/user/.bgos-agent/5/supervisor-generation': '2\n',
+      '/home/user/.bgos-agent/5/supervisor.json': supervisorFileBody(5555, 'x'),
+      '/home/user/.bgos-agent/912/keepalive.json': KEEPALIVE_BODY,
     },
   )
   const exec = commExec({ 33200: 'claude' }, { procs: OWN_CHAIN })
@@ -1042,12 +1042,12 @@ test('listAgents: rows carry the verified keepalive, the supervisor generation (
 
 test('listAgents includeIds: an agent with no credentials-<id>.json (its key lives in .mcp.json) gets a row only when asked for; the default is unchanged', () => {
   const files = {
-    '/home/kc/.bgos-agent/credentials-7.json': '{"pairingToken":"secret"}',
-    '/home/kc/.bgos-agent/909/launch.json': recipeFor('909', '/home/kc/hoai-agents/vera'),
-    '/home/kc/.bgos-agent/909/supervisor.json': supervisorFileBody(4242, 'x'),
-    '/home/kc/hoai-agents/vera/.bgos-agent-id': '909\n',
+    '/home/user/.bgos-agent/credentials-7.json': '{"pairingToken":"secret"}',
+    '/home/user/.bgos-agent/909/launch.json': recipeFor('909', '/home/user/hoai-agents/agent-d'),
+    '/home/user/.bgos-agent/909/supervisor.json': supervisorFileBody(4242, 'x'),
+    '/home/user/hoai-agents/agent-d/.bgos-agent-id': '909\n',
   }
-  const fs = memFs(files, ['/home/kc/hoai-agents/vera'])
+  const fs = memFs(files, ['/home/user/hoai-agents/agent-d'])
   const exec = () => ({ code: 1, stdout: '' })
   const plain = listAgents({ home: HOME, env: {}, platform: 'linux', fs, pidAlive: () => true, execSync: exec })
   assert.deepEqual(plain.map((a) => a.assistantId), ['7'])

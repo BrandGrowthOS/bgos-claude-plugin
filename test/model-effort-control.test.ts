@@ -155,7 +155,7 @@ class FakePane {
   /** Another pane of the same tmux session: a shell the agent never ran in. */
   private otherPane(verb: string | undefined, argv: string[], paneId: string): string {
     if (verb === 'display-message') return `${paneId}:/dev/ttys013:0:0:5555\n`
-    if (verb === 'capture-pane') return 'kc@mac ~ % '
+    if (verb === 'capture-pane') return 'user@mac ~ % '
     if (verb === 'send-keys') {
       this.otherPaneKeys.push(argv)
       return ''

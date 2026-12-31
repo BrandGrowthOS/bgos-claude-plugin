@@ -61,7 +61,7 @@
  * Completion truth stays with the backend: only a heartbeat from this same
  * pairing carrying the new daemonVersion flips 'done'. This handler never
  * fakes success, and the daemon NEVER exits itself: restart is always an
- * external authority (kc-server invariant, lib/self-update.ts).
+ * external authority (server-a invariant, lib/self-update.ts).
  */
 
 import {
@@ -628,7 +628,7 @@ export class UpdateRpcHandler {
 
   /**
    * Restart this process after a SCHEDULED (nightly) update, by exactly the
-   * ladder a clicked update uses (KC, 2026-09-26: "our auto update of the
+   * ladder a clicked update uses (the owner, 2026-09-26: "our auto update of the
    * plugin is working but the restart is still manual").
    *
    * THE SAME LADDER ON PURPOSE. Every safety on this path was paid for by an

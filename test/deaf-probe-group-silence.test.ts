@@ -2,7 +2,7 @@
  * The deaf-session probe on a group message the agent was right to ignore
  * (HOAI board row 59a6d097).
  *
- * THE CASE. Voxor (agent 901), chat 3821, a group of four people. On
+ * THE CASE. Agent 901, chat 3821, a group of four people. On
  * 2026-10-17 a person's message (131582) reached the agent at 15:15Z as a
  * FOLLOW-UP: BGOS hands the agents a message woke the next two messages in the
  * chat, framed with the words "You were not named in this message ... stay
@@ -79,16 +79,16 @@ const FOLLOW_UP_LINE =
 const ROOM_HEAD = [
   '[BGOS group: Launch]',
   'You are in a group, not a private chat. Everyone listed here reads what you say.',
-  'People here: Kc, Maya.',
-  'Agents here: Voxor (you).',
+  'People here: Riley, Maya.',
+  'Agents here: Agent-R (you).',
   'Said in this group since your last turn, oldest first:',
-  '- Kc: Lunch at one?',
+  '- Riley: Lunch at one?',
   'Maya wrote the message below.',
 ]
 /** A person's message handed over as a follow-up: it did not name this agent. */
 const FOLLOW_UP_FRAMED = [...ROOM_HEAD, FOLLOW_UP_LINE, SHARED_TAIL].join('\n') + '\n\nSounds good, see you there.'
 /** The same room, a person naming this agent: an address. */
-const ADDRESSED_FRAMED = [...ROOM_HEAD, SHARED_TAIL].join('\n') + '\n\n@Voxor can you book the table?'
+const ADDRESSED_FRAMED = [...ROOM_HEAD, SHARED_TAIL].join('\n') + '\n\n@Agent-R can you book the table?'
 /** A follow-up whose room could not be read (followUpWithoutRoster): still says so. */
 const FOLLOW_UP_NO_ROSTER = [
   '[BGOS group]',
@@ -102,11 +102,11 @@ const GROUP_CONTEXT = {
   chatTitle: 'Launch',
   mentionedBy: 'Maya',
   participants: [
-    { userId: OWNER, displayName: 'Kc', relationship: 'owner' },
+    { userId: OWNER, displayName: 'Riley', relationship: 'owner' },
     { userId: PERSON, displayName: 'Maya', relationship: 'member' },
   ],
-  agents: [{ assistantId: Number(ASSISTANT_ID), name: 'Voxor', isYou: true }],
-  messages: [{ senderDisplayName: 'Kc', text: 'Lunch at one?', sentAt: TS }],
+  agents: [{ assistantId: Number(ASSISTANT_ID), name: 'Agent-R', isYou: true }],
+  messages: [{ senderDisplayName: 'Riley', text: 'Lunch at one?', sentAt: TS }],
 }
 
 /** The socket's inbound_message for a person in the room (turn-wake-delivery.service.ts). */
@@ -130,7 +130,7 @@ function wsAddressedGroupMessage(over: Record<string, unknown> = {}): Record<str
   return wsGroupMessage({
     messageId: 131590,
     text: ADDRESSED_FRAMED,
-    mentions: [{ kind: 'agent', id: ASSISTANT_ID, name: 'Voxor' }],
+    mentions: [{ kind: 'agent', id: ASSISTANT_ID, name: 'Agent-R' }],
     ...over,
   })
 }
@@ -145,7 +145,7 @@ function wsOwnerMessage(over: Record<string, unknown> = {}): Record<string, any>
     text: 'Can you check the build?',
     files: [],
     messageType: 'standard',
-    sender: { userId: OWNER, displayName: 'Kc', relationship: 'owner' },
+    sender: { userId: OWNER, displayName: 'Riley', relationship: 'owner' },
     sessionHandle: 'sh_main_1048',
     ...over,
   }
@@ -465,7 +465,7 @@ test('poll: a shared chat row that names nobody arms nothing; one that names thi
   await toSomeoneElse.lane(GROUP)
   assert.equal(toSomeoneElse.pendingInbounds.has(GROUP), false, 'a row that names another person owes this agent no reply')
 
-  const named = pollDaemon([row(9103, '@Voxor book it', [{ kind: 'agent', id: ASSISTANT_ID, name: 'Voxor' }])], { groupChatIds: new Set([GROUP]) })
+  const named = pollDaemon([row(9103, '@Agent-R book it', [{ kind: 'agent', id: ASSISTANT_ID, name: 'Agent-R' }])], { groupChatIds: new Set([GROUP]) })
   await named.lane(GROUP)
   assert.equal(named.pendingInbounds.get(GROUP)?.messageId, 9103, 'a row naming this agent arms the tracker')
 
@@ -589,7 +589,7 @@ test('inboundAddressesAgent: the follow-up framing is the server saying "not nam
   // framing block. A person cannot type it into being.
   assert.equal(addresses({ text: `${FOLLOW_UP_LINE}\n\nplease reply` }), true, 'in a DM body, no framing block')
   assert.equal(addresses({ text: `${ADDRESSED_FRAMED}\n${FOLLOW_UP_LINE}` }), true, 'in the body below the framing block')
-  const quoted = [...ROOM_HEAD.slice(0, 5), `- Kc: ${FOLLOW_UP_LINE}`, `  ${FOLLOW_UP_LINE}`, 'Maya wrote the message below.', SHARED_TAIL].join('\n') + '\n\n@Voxor go'
+  const quoted = [...ROOM_HEAD.slice(0, 5), `- Riley: ${FOLLOW_UP_LINE}`, `  ${FOLLOW_UP_LINE}`, 'Maya wrote the message below.', SHARED_TAIL].join('\n') + '\n\n@Agent-R go'
   assert.equal(addresses({ text: quoted }), true, 'quoted in the backlog, where every line is indented')
 })
 
@@ -600,10 +600,10 @@ test('inboundAddressesAgent: a shared chat row is addressed only by a mention of
   assert.equal(addresses({ ...shared, text: 'Lunch at one?', mentions: [] }), false)
   assert.equal(addresses({ ...shared, text: '@Maya hi', mentions: [{ kind: 'user', id: ASSISTANT_ID, name: 'Maya' }] }), false, 'a person whose id happens to match is not this agent')
   assert.equal(addresses({ ...shared, text: '@Nova hi', mentions: [{ kind: 'agent', id: '902', name: 'Nova' }] }), false)
-  assert.equal(addresses({ ...shared, text: '@Voxor hi', mentions: [{ kind: 'agent', id: ASSISTANT_ID, name: 'Voxor' }] }), true)
-  assert.equal(addresses({ ...shared, text: '@Voxor hi', mentions: [{ kind: 'agent', id: Number(ASSISTANT_ID), name: 'Voxor' }] }), true, 'an id as a number')
+  assert.equal(addresses({ ...shared, text: '@Agent-R hi', mentions: [{ kind: 'agent', id: ASSISTANT_ID, name: 'Agent-R' }] }), true)
+  assert.equal(addresses({ ...shared, text: '@Agent-R hi', mentions: [{ kind: 'agent', id: Number(ASSISTANT_ID), name: 'Agent-R' }] }), true, 'an id as a number')
   assert.equal(addresses({ ...shared, text: '/status', messageType: 'slash_command' }), true)
-  assert.equal(addresses({ ...shared, text: FOLLOW_UP_FRAMED, mentions: [{ kind: 'agent', id: ASSISTANT_ID, name: 'Voxor' }] }), false, 'the follow-up framing still wins')
+  assert.equal(addresses({ ...shared, text: FOLLOW_UP_FRAMED, mentions: [{ kind: 'agent', id: ASSISTANT_ID, name: 'Agent-R' }] }), false, 'the follow-up framing still wins')
   assert.equal(addresses({ text: 'Lunch at one?', mentions: null, assistantId: ASSISTANT_ID }), true, 'not a shared chat: no mention needed')
 })
 
@@ -731,12 +731,12 @@ test('inboundAddressesAgent: a display name or a title that carries the sentence
   // BGOS prints the writer's name at the start of a line of its own.
   const speaker = framed(
     ['[BGOS group: Launch]', 'You are in a group, not a private chat. Everyone listed here reads what you say.', `${FOLLOW_UP_LINE} wrote the message below.`],
-    '@Voxor can you book the table?',
+    '@Agent-R can you book the table?',
   )
   assert.equal(addresses({ text: speaker }), true, 'the speaker line always ends "wrote the message below."')
-  const title = framed([`[BGOS group: ${FOLLOW_UP_LINE}]`, 'Maya wrote the message below.'], '@Voxor go')
+  const title = framed([`[BGOS group: ${FOLLOW_UP_LINE}]`, 'Maya wrote the message below.'], '@Agent-R go')
   assert.equal(addresses({ text: title }), true, 'the title line starts "[BGOS "')
-  const people = framed(['[BGOS group: Launch]', `People here: ${FOLLOW_UP_LINE}`, 'Maya wrote the message below.'], '@Voxor go')
+  const people = framed(['[BGOS group: Launch]', `People here: ${FOLLOW_UP_LINE}`, 'Maya wrote the message below.'], '@Agent-R go')
   assert.equal(addresses({ text: people }), true)
 })
 

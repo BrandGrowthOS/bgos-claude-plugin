@@ -10,7 +10,7 @@
  * (lib/agent-verify.mjs). Nothing here lists, signals or starts a real process: the real OS sentinel
  * is the first import, and every restart lands as a marker file in the fake HOME.
  *
- * Decisions pinned (Data, from KC's ask that the watcher troubleshoot and fix any reason an agent is
+ * Decisions pinned (from the owner's ask that the watcher troubleshoot and fix any reason an agent is
  * offline): the pass auto fixes C3 to C7 (safe restarts and updates only, gated by the safe moment
  * table and the restart budget) and only REPORTS C8 and C9; the wedge window for C5 is 10 minutes of
  * owner messages unanswered with no transcript activity.
@@ -49,8 +49,8 @@ const T0 = Date.parse('2026-08-25T12:00:00.000Z')
 const MIN = 60_000
 const MACHINE_ID = '0f3b3c1e-7d3a-4d0c-9a4c-1f2e3d4c5b6a'
 const SID = '8c1f0000-0000-4000-8000-000000000001'
-const AVA = `${HOME}/hoai-agents/ava`
-const TRANSCRIPT = `${CONFIG}/projects/${AVA.replace(/[^a-zA-Z0-9]/g, '-')}/${SID}.jsonl`
+const AGENT_A = `${HOME}/hoai-agents/agent-a`
+const TRANSCRIPT = `${CONFIG}/projects/${AGENT_A.replace(/[^a-zA-Z0-9]/g, '-')}/${SID}.jsonl`
 const STATE_DIR = `${HOME}/.bgos-agent/912`
 const PLUGIN_STATE = `${HOME}/.bgos-plugin-state/912`
 const KEEPALIVE_STATE = `${HOME}/.bgos-agent/watcher/keepalive-state.json`
@@ -113,9 +113,9 @@ function fakeBackend(opts: { frames?: any[]; jobs?: Record<string, any>; keepAli
 /** One `ps -o pid=,ppid=,uid=,lstart=,args=` line. */
 const psLine = (pid: number, ppid: number, cmd: string, start = 'Tue Aug 25 08:00:00 2026') => ` ${pid} ${ppid} 501 ${start} ${cmd}`
 
-/** Agent 912 in ~/hoai-agents/ava: paired, a launch recipe, a live hoai launcher (pid 4242), its pinned session. */
+/** Agent 912 in ~/hoai-agents/agent-a: paired, a launch recipe, a live hoai launcher (pid 4242), its pinned session. */
 function agentFs(extra: Record<string, string> = {}): MemoryFs {
-  const recipe = JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AVA, argv: ['--x'], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/bin/node', startedAt: 'x', pid: 4242 }))
+  const recipe = JSON.stringify(buildLaunchRecipe({ assistantId: '912', cwd: AGENT_A, argv: ['--x'], installMethod: 'marketplace', pluginRoot: ROOT, node: '/usr/bin/node', startedAt: 'x', pid: 4242 }))
   const fs = memoryFs(
     {
       [`${HOME}/.bgos-agent/watcher/credentials.json`]: JSON.stringify({ pairingId: 77, token: TOKEN, backendUrl: 'https://api.example.test', machineId: MACHINE_ID }),
@@ -123,12 +123,12 @@ function agentFs(extra: Record<string, string> = {}): MemoryFs {
       [`${STATE_DIR}/launch.json`]: recipe,
       [`${STATE_DIR}/supervisor.json`]: supervisorFileBody(4242, 'x'),
       [`${STATE_DIR}/session-id`]: `${SID}\n`,
-      [`${AVA}/.bgos-agent-id`]: '912\n',
+      [`${AGENT_A}/.bgos-agent-id`]: '912\n',
       // A whole plugin root: every file the channel starts from is there (deafwatch names a missing one).
       ...Object.fromEntries(CHANNEL_CORE_FILES.map((rel) => [`${ROOT}/${rel}`, rel.endsWith('.json') ? '{"name":"hoai"}' : '// x\n'])),
       ...extra,
     },
-    [AVA],
+    [AGENT_A],
   )
   fs.writeFile(`${HOME}/.bgos-agent/watcher/manifest.json`, JSON.stringify({ version: '0.38.4', fingerprint: bundleFingerprint(ROOT, fs), installedAt: 'x', pluginRoot: ROOT, files: [] }))
   return fs
@@ -450,7 +450,7 @@ test('a usage limit is reported with its reset time and never restarted, even wh
   assertDtoShape(backend.progress('chk-1'))
 })
 
-// -- C9 with usage back: one Enter on the limit screen (Kc 2026-11-01) -----------------------------------
+// -- C9 with usage back: one Enter on the limit screen (the owner, 2026-11-01) -----------------------------------
 
 /** The CLI's own limit envelope, with the machine readable reset (apiErrorParams.rate_limit_info.resetsAt, Unix seconds). */
 const limitEnvelope = (atMs: number, resetsAtMs: number) =>
@@ -1189,9 +1189,9 @@ test('checkupTarget: exactly one agent, by number or by digits string', () => {
   assert.equal(checkupTarget({ targets: [{ assistantId: '../x' }] }).ok, false)
 })
 
-// -- helperwedge: the production test on KC's MacBook (2026-11-12, REPORT-HELPERTESTMAC-1112.md) ------
+// -- helperwedge: the production test on the owner's MacBook (2026-11-12, REPORT-HELPERTESTMAC-1112.md) ------
 //
-// Findings 1 to 3 of that report, and item 5 (KC, msg 1048 220142: a Restart the owner can always run).
+// Findings 1 to 3 of that report, and item 5 (the owner, msg 1048 220142: a Restart the owner can always run).
 
 const SPOOL = `${HOME}/.bgos-plugin-state/hooks/${SID}/events.jsonl`
 const BUSY_TOKENS = new Set(['turn_in_flight', 'pending_messages', 'background_job', 'recent_activity'])
@@ -1331,7 +1331,7 @@ test('finding 2: a held check up reports "not fixed yet", never a result the app
       }),
     ],
     [
-      // deafwatch (Ares 2026-11-13 17:29Z): a dead connector past the start grace is no longer held by
+      // deafwatch (AgentE 2026-11-13 17:29Z): a dead connector past the start grace is no longer held by
       // recent session activity, which is how this case used to be held. A job under claude still holds it.
       'a dead connector with a job under claude',
       () => {
@@ -1804,7 +1804,7 @@ test('item 5: a frozen claude is woken and ended, and when the launcher does not
   assert.equal(run.spawns.length, 1)
   assert.equal(run.spawns[0]!.file, 'tmux')
   assert.ok(run.spawns[0]!.args.join(' ').includes(`${ROOT}/bin/hoai-core.mjs`))
-  assert.ok(run.spawns[0]!.args.includes(AVA))
+  assert.ok(run.spawns[0]!.args.includes(AGENT_A))
   assertDtoShape(backend.progress('rst-1'))
 })
 
@@ -2383,7 +2383,7 @@ test('review F2 (M10): a claude tied to the folder only by a cwd lookup (a perso
     alive: [3000, 6100],
     exec: async (file: string, args: string[]) => {
       if (file === 'ps') return { code: 0, stdout: `${ps}\n`, stderr: '', error: null, timedOut: false }
-      if (file === 'readlink' && args[0] === '/proc/6100/cwd') return { code: 0, stdout: `${AVA}\n`, stderr: '', error: null, timedOut: false }
+      if (file === 'readlink' && args[0] === '/proc/6100/cwd') return { code: 0, stdout: `${AGENT_A}\n`, stderr: '', error: null, timedOut: false }
       return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
     },
   })
@@ -2495,7 +2495,7 @@ test('deafwatch: a check up during a slow start (claude up 2 min, its MCP server
   assert.equal(keepAliveRecord(fs), null, 'no restart spent')
 })
 
-test('deafwatch (Ares): past the grace with bin/bgos-launch.mjs removed, the check up names the missing file, restarts once, and reports not fixed while it stays deaf', async () => {
+test('deafwatch (AgentE): past the grace with bin/bgos-launch.mjs removed, the check up names the missing file, restarts once, and reports not fixed while it stays deaf', async () => {
   const fs = agentFs()
   fs.rm(`${ROOT}/bin/bgos-launch.mjs`)
   const backend = fakeBackend(checkupJob())
@@ -2513,7 +2513,7 @@ test('deafwatch (Ares): past the grace with bin/bgos-launch.mjs removed, the che
   assertNoSecrets(backend.calls.map((c) => JSON.stringify(c.body ?? {})), 'request body')
 })
 
-test('deafwatch (Ares 17:29Z): a daemon down past the grace is restarted though the session was active a minute ago (never "not fixed yet: recent_activity")', async () => {
+test('deafwatch (AgentE 17:29Z): a daemon down past the grace is restarted though the session was active a minute ago (never "not fixed yet: recent_activity")', async () => {
   const fs = agentFs()
   // The session touched its transcript a minute ago; its channel has been down since it started 20 min ago.
   writeTranscript(fs, [assistantTurn(T0 - 1 * MIN)], T0 - 1 * MIN)
@@ -2559,7 +2559,7 @@ test('deafwatch: a claude only a cwd lookup finds still gives its start time, so
     alive: [3000, 5912],
     exec: async (file: string, args: string[]) => {
       if (file === 'ps') return { code: 0, stdout: `${ps}\n`, stderr: '', error: null, timedOut: false }
-      if (file === 'readlink' && args[0] === '/proc/5912/cwd') return { code: 0, stdout: `${AVA}\n`, stderr: '', error: null, timedOut: false }
+      if (file === 'readlink' && args[0] === '/proc/5912/cwd') return { code: 0, stdout: `${AGENT_A}\n`, stderr: '', error: null, timedOut: false }
       return { code: 1, stdout: '', stderr: '', error: null, timedOut: false }
     },
   })

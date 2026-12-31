@@ -67,7 +67,7 @@ type State = {
 /** One user account: two HOMEs on it, one faked service layer, both HOMEs' PATH leading with its tools. */
 function account(os: Os) {
   const root = mkdtempSync(join(tmpdir(), 'hoai-homescope-'))
-  const owner = join(root, 'home', 'kc')
+  const owner = join(root, 'home', 'user')
   const scratch = join(root, 'rig', 'scratch-home')
   const shims = join(root, 'shims')
   const statePath = join(root, 'services.json')
@@ -90,7 +90,7 @@ function account(os: Os) {
   shim('bun', `[ "$1" = "install" ] && exit 0\ncase "$1" in */hoai-agent-service.mjs) [ -n "$HOAI_TEST_NO_HELPER" ] && exit 1 ;; esac\nexec '${process.execPath}' "$@"`)
   shim('node', 'exit 0')
   const workdir = (home: string) => {
-    const dir = join(home, 'agents', 'ava')
+    const dir = join(home, 'agents', 'agent-a')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { bgos: { command: 'bun', args: [join(repoRoot, 'server.ts')] } } }))
     return dir
@@ -100,7 +100,7 @@ function account(os: Os) {
       cwd: home,
       encoding: 'utf8',
       timeout: 100_000,
-      env: { HOME: home, USER: 'kc', LOGNAME: 'kc', NO_COLOR: '1', XDG_RUNTIME_DIR: join(root, 'run'), PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, ...extraEnv },
+      env: { HOME: home, USER: 'user', LOGNAME: 'user', NO_COLOR: '1', XDG_RUNTIME_DIR: join(root, 'run'), PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin`, ...extraEnv },
     })
     return { status: r.status, out: `${r.stdout}\n${r.stderr}` }
   }
@@ -141,7 +141,7 @@ function oldPlist(home: string) {
     '    <string>/bin/bash</string>',
     `    <string>${home}/.bgos-agent/${ID}/run.sh</string>`,
     '  </array>',
-    `  <key>WorkingDirectory</key><string>${home}/agents/ava</string>`,
+    `  <key>WorkingDirectory</key><string>${home}/agents/agent-a</string>`,
     '  <key>EnvironmentVariables</key>',
     '  <dict>',
     `    <key>HOME</key><string>${home}</string>`,
@@ -154,7 +154,7 @@ function oldPlist(home: string) {
 
 /** The unit 0.69.2's bin/bgos-agent wrote for this agent in that HOME. */
 function oldUnit(home: string) {
-  return ['[Unit]', `Description=BGOS Claude Code agent ${ID}`, '', '[Service]', 'Type=simple', `WorkingDirectory=${home}/agents/ava`, `ExecStart=/bin/bash "${home}/.bgos-agent/${ID}/run.sh"`, `Environment=HOME=${home}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n')
+  return ['[Unit]', `Description=BGOS Claude Code agent ${ID}`, '', '[Service]', 'Type=simple', `WorkingDirectory=${home}/agents/agent-a`, `ExecStart=/bin/bash "${home}/.bgos-agent/${ID}/run.sh"`, `Environment=HOME=${home}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n')
 }
 
 /** The owner's 0.69.2 agent: its old job loaded (macOS) or its old unit enabled and running (Linux), its tmux server up. */
@@ -418,7 +418,7 @@ for (const os of ['Darwin', 'Linux'] as const) {
     const a = account(os)
     t.after(a.cleanup)
     seedOldAgent(a, os)
-    const alias = join(a.root, 'alias-kc')
+    const alias = join(a.root, 'alias-user')
     symlinkSync(a.owner, alias)
     const r = a.install(alias)
     assert.equal(r.status, 0, r.out)
@@ -513,7 +513,7 @@ test('round 2 L6: a 0.69.2 tmux server orphaned on the old socket with its pane 
   if (!ready(t)) return
   const a = account('Darwin')
   t.after(a.cleanup)
-  const folder = join(a.owner, 'agents', 'ava')
+  const folder = join(a.owner, 'agents', 'agent-a')
   mkdirSync(folder, { recursive: true })
   a.setState((s) => {
     s.tmux.push(`hoai-${ID}`)
@@ -533,7 +533,7 @@ test('round 2 L6: a 0.69.2 tmux server orphaned on the old socket with its pane 
   t.after(b.cleanup)
   b.setState((s) => {
     s.tmux.push(`hoai-${ID}`)
-    s.panes = { [`hoai-${ID}`]: [join(b.scratch, 'agents', 'ava')] }
+    s.panes = { [`hoai-${ID}`]: [join(b.scratch, 'agents', 'agent-a')] }
   })
   assert.equal(b.install(b.owner).status, 0)
   assert.ok(b.state().tmux.includes(`hoai-${ID}`))
@@ -876,7 +876,7 @@ test('round 2: on Linux an install from a HOME that is not the user manager\'s i
   t.after(a.cleanup)
   const r = a.install(a.scratch)
   assert.notEqual(r.status, 0)
-  assert.match(r.out, /refused: this account's systemd --user manager reads its units from .*home\/kc.*, not from this HOME/)
+  assert.match(r.out, /refused: this account's systemd --user manager reads its units from .*home\/user.*, not from this HOME/)
   assert.equal(existsSync(join(a.scratch, '.bgos-agent', ID, 'run.sh')), false)
   assert.equal(existsSync(unitPath(a.scratch, unit(a.scratch))), false)
 })

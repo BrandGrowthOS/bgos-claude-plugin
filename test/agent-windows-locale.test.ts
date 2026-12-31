@@ -105,7 +105,7 @@ const opens = (fx: ReturnType<typeof renderingTmux>) => fx.execs.filter((c) => c
 
 test('darwin, no locale: a tmux that prints a tab in a format as _ (3.6a under launchd) still lets the pass find each agent session and open its Terminal', async () => {
   const fs = memoryFs()
-  const rows = [row('912', '/Users/person/hoai-agents/Wolf'), row('55', '/Users/person/hoai-agents/Nova', { supervisor: 'launcher-live' })]
+  const rows = [row('912', '/Users/person/hoai-agents/Agent-J'), row('55', '/Users/person/hoai-agents/Nova', { supervisor: 'launcher-live' })]
   const fx = renderingTmux(
     {
       'hoai-912': { sessions: [{ name: 'hoai-912', created: 1794619730 }], clients: [] },
@@ -126,7 +126,7 @@ test('darwin, no locale: a tmux that prints a tab in a format as _ (3.6a under l
 
 test('darwin, no locale: switched off, the read only viewer is detached and a person\'s read-write attach is left alone, though tmux printed every tab as _', async () => {
   const fs = memoryFs()
-  const rows = [row('912', '/Users/person/hoai-agents/Wolf')]
+  const rows = [row('912', '/Users/person/hoai-agents/Agent-J')]
   const fx = renderingTmux(
     {
       'hoai-912': {
@@ -164,7 +164,7 @@ test('darwin: every tmux the pass asks gets a UTF-8 LC_ALL when the watcher has 
 
 test('linux: an environment that already has a UTF-8 locale reaches tmux as it is (only TMUX and TMUX_PANE dropped, no LC_ALL added), and the terminal runs the same read only attach', async () => {
   const env = { PATH: '/usr/bin:/bin', HOME: '/home/person', LANG: 'en_US.UTF-8', DISPLAY: ':0', TMUX: '/tmp/tmux-1000/default,1,0', TMUX_PANE: '%1' }
-  const rows = [row('912', '/home/person/hoai-agents/Wolf', { stateDir: '/home/person/.bgos-agent/912' })]
+  const rows = [row('912', '/home/person/hoai-agents/Agent-J', { stateDir: '/home/person/.bgos-agent/912' })]
   const fx = renderingTmux({ 'hoai-912': { sessions: [{ name: 'hoai-912', created: 1794619730 }], clients: [] } }, 'locale')
   const out = await runWindowsPass({ ...ctx('linux', fx, memoryFs(), rows, true, env), home: '/home/person', hasCommand: (n: string) => n === 'gnome-terminal' } as any)
   assert.deepEqual(out.report, { mode: 'tmux', reason: 'showing' })
@@ -176,7 +176,7 @@ test('linux: an environment that already has a UTF-8 locale reaches tmux as it i
 
 test('linux, no locale: the tmux the pass asks gets LC_ALL=C.UTF-8, and the pass opens the window', async () => {
   const env = { PATH: '/usr/bin:/bin', HOME: '/home/person', DISPLAY: ':0' }
-  const rows = [row('912', '/home/person/hoai-agents/Wolf', { stateDir: '/home/person/.bgos-agent/912' })]
+  const rows = [row('912', '/home/person/hoai-agents/Agent-J', { stateDir: '/home/person/.bgos-agent/912' })]
   const fx = renderingTmux({ 'hoai-912': { sessions: [{ name: 'hoai-912', created: 1794619730 }], clients: [] } }, 'always')
   const out = await runWindowsPass({ ...ctx('linux', fx, memoryFs(), rows, true, env), home: '/home/person', hasCommand: (n: string) => n === 'gnome-terminal' } as any)
   assert.deepEqual(out.report, { mode: 'tmux', reason: 'showing' })

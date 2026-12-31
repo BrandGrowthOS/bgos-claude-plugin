@@ -86,11 +86,11 @@ test('acks, then always posts one result', async () => {
   ])
   assert.deepEqual(h.calls, [['list']])
 
-  await h.handler.handle(frame('add', { target: 'user', content: 'My name is Kc' }, 'r2'))
+  await h.handler.handle(frame('add', { target: 'user', content: 'My name is Riley' }, 'r2'))
   await h.handler.handle(frame('replace', { target: 'memory', oldText: 'likes tea', newContent: 'likes green tea' }, 'r3'))
   await h.handler.handle(frame('remove', { target: 'memory', oldText: 'likes tea' }, 'r4'))
   assert.deepEqual(h.calls.slice(1), [
-    ['add', 'user', 'My name is Kc'],
+    ['add', 'user', 'My name is Riley'],
     ['replace', 'memory', 'likes tea', 'likes green tea'],
     ['remove', 'memory', 'likes tea'],
   ])

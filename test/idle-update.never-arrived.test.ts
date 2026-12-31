@@ -1,5 +1,5 @@
 /**
- * A staged build that dies at import (Data's review of #291, follow up 1; board row 5a455021). The idle updater asks
+ * A staged build that dies at import (the review of #291, follow up 1; board row 5a455021). The idle updater asks
  * for the restart, the relaunch loads the new build, its daemon throws before it ever holds the pairing lock, and the
  * record still says `requested`. No daemon on the build is left to fail validation, so before this fix nothing rolled
  * it back: the install stayed on the build until the 25 min lease ran out, then a 24 h hold, and a reboot landed every

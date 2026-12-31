@@ -3,7 +3,7 @@
  * checkup") asks this daemon how it is. Until 0.75.0 the Claude Code daemon had
  * no handler at all, so every check up of a Claude Code agent waited out the
  * backend's ack deadline and read "the agent host did not respond" while the
- * agent was online and chatting (BGOS board row 01a16795, measured on Cho,
+ * agent was online and chatting (BGOS board row 01a16795, measured on one agent,
  * pairing 144, 2026-10-23 07:04:30Z: POST .../doctor answered 200, no ack and
  * no result ever arrived).
  *

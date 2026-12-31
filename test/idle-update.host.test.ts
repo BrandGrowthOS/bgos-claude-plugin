@@ -199,10 +199,10 @@ test('a keepalive is asked on the tmux server and session the daemon itself runs
   const m = need()
   const env = { TMUX: '/private/tmp/tmux-501/default,4242,0', TMUX_PANE: '%3' }
   const display = '-S /private/tmp/tmux-501/default display -p -t %3 #{session_name}'
-  const list = '-S /private/tmp/tmux-501/default list-clients -t =kc-agent -F #{client_readonly}'
-  const typing = tmuxExec({ [display]: { code: 0, stdout: 'kc-agent\n' }, [list]: { code: 0, stdout: '0\n' } })
+  const list = '-S /private/tmp/tmux-501/default list-clients -t =agent-a -F #{client_readonly}'
+  const typing = tmuxExec({ [display]: { code: 0, stdout: 'agent-a\n' }, [list]: { code: 0, stdout: '0\n' } })
   assert.equal(await m.readPersonAttached({ platform: 'darwin', sockets: SOCKETS, keepalive: true, keepaliveSession: 'a stale label', tmuxPath: '/usr/bin/tmux', exec: typing.exec, env }), true)
-  const viewing = tmuxExec({ [display]: { code: 0, stdout: 'kc-agent\n' }, [list]: { code: 0, stdout: '1\n' } })
+  const viewing = tmuxExec({ [display]: { code: 0, stdout: 'agent-a\n' }, [list]: { code: 0, stdout: '1\n' } })
   assert.equal(await m.readPersonAttached({ platform: 'darwin', sockets: SOCKETS, keepalive: true, keepaliveSession: null, tmuxPath: '/usr/bin/tmux', exec: viewing.exec, env }), false)
   const unnamed = tmuxExec({ [display]: { code: 1, stderr: 'no current target' } })
   assert.equal(await m.readPersonAttached({ platform: 'darwin', sockets: SOCKETS, keepalive: true, keepaliveSession: null, tmuxPath: '/usr/bin/tmux', exec: unnamed.exec, env }), null)

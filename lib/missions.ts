@@ -867,7 +867,7 @@ export function buildMissionCancelGoalPath(
 export const MISSION_GOAL_WORKING_REFRESH_MINUTES = 30
 
 /**
- * A held mark (KC 2026-11-17 msg 241497): the agent says the goal is being
+ * A held mark (the owner, 2026-11-17 msg 241497): the agent says the goal is being
  * worked on by background work that outlives its turn, such as workers it
  * started. The daemon keeps a held mark through Stop, SessionEnd, a new
  * prompt and idle time, refreshing it before the server's 30 minute lapse,

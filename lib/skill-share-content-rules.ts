@@ -30,7 +30,7 @@ export const SKILL_SHARE_MAX_FILE_BYTES = 64 * 1024
 export const SKILL_SHARE_MAX_TOTAL_BYTES = 256 * 1024
 const MAX_PATH_LENGTH = 255
 
-/** Text only (KC decision 3): scripts stay behind. */
+/** Text only (owner decision 3): scripts stay behind. */
 const TEXT_EXTENSIONS: ReadonlySet<string> = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.csv'])
 
 /** Claude Code frontmatter keys that grant tools or run commands. */

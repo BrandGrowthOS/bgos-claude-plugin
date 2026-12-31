@@ -33,8 +33,8 @@ import {
 } from '../lib/pair-required-server.mjs'
 import { decideHomeBinding, formatHomeBindingRefusal } from '../lib/agent-credentials.ts'
 
-const HOME = '/Users/kc/agents/ares'
-const STRAY = '/Users/kc/BGOS'
+const HOME = '/Users/user/agents/agent-e'
+const STRAY = '/Users/user/BGOS'
 const REASON = formatHomeBindingRefusal(
   decideHomeBinding({
     via: 'sole-per-assistant',

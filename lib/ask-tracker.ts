@@ -2,7 +2,7 @@
  * Every question group ask_user_input posts, kept until the owner has answered
  * or skipped every question of it, however late, and then handed over ONCE.
  *
- * WHY (Kc's card, 2026-10-27; Data approved option A, msg 161859). The tool
+ * WHY (the owner's card, 2026-10-27; the reviewer approved option A, msg 161859). The tool
  * used to block up to 600 s and then report every unanswered question as
  * skipped. The card itself stays answerable forever: the backend accepts a
  * late answer (no deadline), stamps it, and puts a buttons_answered entry on
@@ -42,7 +42,7 @@
  * lapsed until the asker has had time to write it again (ASK_TICK_GAP_MS). The
  * asker itself always delivers its own card; another live session's card is
  * never announced as answers here. Review of #282, item 1, its second to
- * fourth reviews, and Data's recheck.
+ * fourth reviews, and the reviewer's recheck.
  *
  * RETIRED, NEVER LEFT LIVE. Only the daemon holding the connection can hand
  * answers to a session. A group it may not announce is retired by it, as
@@ -55,7 +55,7 @@
  *     hand an answer to its session;
  *   - a group whose asker ended ASK_ORPHAN_GRACE_MS ago with no restart taking
  *     the connection and the card.
- * Otherwise the card stays live and the owner answers into nothing (Data's
+ * Otherwise the card stays live and the owner answers into nothing (the reviewer's
  * recheck of #282, item 1, and its fresh review).
  *
  * EXACTLY ONCE. Within a daemon life the shared announced-click set guards
@@ -537,7 +537,7 @@ export function buildAskAnsweredEvent(
 
 /**
  * Why the connected daemon retired a card another process asked
- * (AskTracker.retiredBecause; Data's gaps after #284, gap 2, and its fresh
+ * (AskTracker.retiredBecause; the reviewer's gaps after #284, gap 2, and its fresh
  * review, Important 1).
  */
 export type AskRetiredBecause = 'asker_disconnected' | 'asker_ended_beside' | 'asker_ended'
@@ -579,9 +579,9 @@ function retiredWhy(because: AskRetiredBecause | undefined): string {
  * questions were withdrawn from the chat. It starts a turn in this session,
  * which may or may not be the one that asked (the asker restarted, or a
  * session beside it), so it says neither and asks for nothing. Every meta
- * value is a string (Data's recheck of #282, item 1; its fresh review, Minor 3).
+ * value is a string (the reviewer's recheck of #282, item 1; its fresh review, Minor 3).
  * `toAsker`: the same event for the session that asked, still running without
- * the connection when its card was retired (Data's gate notes on #282, item 2).
+ * the connection when its card was retired (the reviewer's gate notes on #282, item 2).
  * `retiredBecause`: for the connected session, why (retiredWhy, and
  * meta.retired_because); unknown keeps the old words.
  */
@@ -643,7 +643,7 @@ export function buildAskWithdrawnEvent(
  */
 export const ASK_OWNER_OVERLAP_MS = 60_000
 
-/** How often a daemon writes on its own groups that it runs (the lease; Data's recheck of #282). */
+/** How often a daemon writes on its own groups that it runs (the lease; the reviewer's recheck of #282). */
 export const ASK_LEASE_REFRESH_MS = 15_000
 /** An asker that has not said it runs for this long has ended, whatever process has its pid now: two refreshes and a slow tick. */
 export const ASK_LEASE_MS = 2 * ASK_LEASE_REFRESH_MS + 5_000
@@ -652,13 +652,13 @@ export const ASK_LEASE_MS = 2 * ASK_LEASE_REFRESH_MS + 5_000
  * and one 5 s ask tick (a tick whose read is skipped can stretch it). A lease says the asker ran until at least this long
  * after it, so how long it ran beside a session is measured to there, never
  * to the lease itself, which can be that much older than the asker's end
- * (Data's gate notes on #282, item 1).
+ * (the reviewer's gate notes on #282, item 1).
  */
 export const ASK_LEASE_SPAN_MS = ASK_LEASE_REFRESH_MS + 5_000
 /**
  * A group whose asker ended, ran beside no daemon and was taken by no restart
  * for this long is retired by the connected daemon: a restart that takes the
- * connection in that time takes the card too (Data's recheck of #282, item 1).
+ * connection in that time takes the card too (the reviewer's recheck of #282, item 1).
  */
 export const ASK_ORPHAN_GRACE_MS = 10 * 60_000
 /**
@@ -666,7 +666,7 @@ export const ASK_ORPHAN_GRACE_MS = 10 * 60_000
  * between two looks means this process was not running (a sleep, a stalled
  * process), and so were others, maybe: until it has looked without such a gap
  * for ASK_LEASE_MS, it reads no live pid's lease as lapsed (fresh review of
- * Data's recheck of #282, Important 2).
+ * the reviewer's recheck of #282, Important 2).
  */
 export const ASK_TICK_GAP_MS = 20_000
 
@@ -694,7 +694,7 @@ function sameProcess(owner: AskOwner | undefined, self: AskOwner): boolean {
 /**
  * Whether a group's asker, another process, runs now: its pid is alive and it
  * said so within ASK_LEASE_MS. The pid alone is not enough: a dead asker's pid
- * may already be an unrelated process's (Data's recheck of #282). An observer
+ * may already be an unrelated process's (the reviewer's recheck of #282). An observer
  * that cannot judge a lease (leaseJudged false: it was not running for a
  * while) takes a live pid's lease as fresh.
  */
@@ -763,7 +763,7 @@ function answeredCount(ask: PendingAsk): number {
  * without the connection), kept on file for that asker to tell its own
  * session (takeRetiredOwn): the group as retired, with what was answered, and
  * how many open questions were withdrawn. Dropped ASK_ORPHAN_GRACE_MS after
- * (Data's gate notes on #282, item 2).
+ * (the reviewer's gate notes on #282, item 2).
  */
 export interface RetiredAsk {
   ask: PendingAsk
@@ -823,7 +823,7 @@ export class AskTracker {
   /**
    * Cards retired while their asker ran, on file (RetiredAsk); those of this
    * process whose tell to its session is out (handed out by takeRetiredOwn,
-   * not yet landed or failed); and those already told (Data's gaps after
+   * not yet landed or failed); and those already told (the reviewer's gaps after
    * #284, gap 1).
    */
   private retired_: RetiredAsk[] = []
@@ -1055,7 +1055,7 @@ export class AskTracker {
    * looked without a gap for ASK_LEASE_MS, so a live asker has had time to
    * write its lease since. After a sleep every process wakes with a stale
    * lease, and the first to look would otherwise take the others for ended
-   * (fresh review of Data's recheck of #282, Important 2).
+   * (fresh review of the reviewer's recheck of #282, Important 2).
    */
   private leaseJudged(): boolean {
     return this.now() - this.lookingSince >= ASK_LEASE_MS
@@ -1065,7 +1065,7 @@ export class AskTracker {
    * A group whose asker, another process, has ended and ran beside this
    * process for longer than ASK_OWNER_OVERLAP_MS: from this process's start
    * (or the post, if later) to the end of the asker's last lease
-   * (ASK_LEASE_SPAN_MS after it; Data's gate notes on #282, item 1), the
+   * (ASK_LEASE_SPAN_MS after it; the reviewer's gate notes on #282, item 1), the
    * latest lease this process has seen (latestLease). Read off the file, so
    * a daemon decides it the same whenever it looks, and a restart keeps its
    * card however late the answers come (third review of #282, Critical 1).
@@ -1106,7 +1106,7 @@ export class AskTracker {
    * ASK_LEASE_REFRESH_MS, after reading the file. Every daemon calls it on the
    * ask tick, armed, passive or draining (server.ts heartbeatAskTracker), so a
    * live asker is never taken for ended, and a dead one is, whoever has its
-   * pid (Data's recheck of #282). Nothing else is written: a group another
+   * pid (the reviewer's recheck of #282). Nothing else is written: a group another
    * process posted is never written on here.
    */
   heartbeat(): void {
@@ -1116,7 +1116,7 @@ export class AskTracker {
     for (const ask of this.asks.values()) {
       if (!ask.owner || !sameProcess(ask.owner, this.self)) continue
       // A clock stepped back reads the lease as written in the future: it is
-      // written again now, never left until the clock catches up (Data's gate
+      // written again now, never left until the clock catches up (the reviewer's gate
       // notes on #282, item 3). Measured from the lease itself, not the post:
       // a post the step left in the future would rewrite it every tick
       // (fresh review of the follow-up, Important 1).
@@ -1143,7 +1143,7 @@ export class AskTracker {
    *     the recheck, Minor 2);
    *   - of an ended asker, ASK_ORPHAN_GRACE_MS after its last lease.
    * Never this process's own, a held one, one being withdrawn, or one this
-   * daemon may announce (Data's recheck of #282, and its fresh review).
+   * daemon may announce (the reviewer's recheck of #282, and its fresh review).
    */
   retirable(connectedSince = Number.NEGATIVE_INFINITY): PendingAsk[] {
     this.look()
@@ -1203,7 +1203,7 @@ export class AskTracker {
    * The connected daemon retired a card no daemon may announce (server.ts
    * retireOrphanedAsks): withdrawn as withdraw does, and, when its asker is
    * another process still running, kept on file for that asker to tell its
-   * own session once (takeRetiredOwn). A dead asker leaves nothing (Data's
+   * own session once (takeRetiredOwn). A dead asker leaves nothing (the reviewer's
    * gate notes on #282, item 2). `tellAsker` is the connected daemon's own
    * lane verdict: a card it may not tell its session (a share recipient's
    * chat) is kept for no session, since a passive asker's lane state is as
@@ -1225,7 +1225,7 @@ export class AskTracker {
    * ran on without the connection: for this session's own ask_withdrawn
    * (lib/ask-retired-tell.ts, on the ask tick or a tool result). Each is
    * handed out once while its tell is out, and again after retiredTellFailed,
-   * until retiredTold or the record ages out with the orphan grace (Data's
+   * until retiredTold or the record ages out with the orphan grace (the reviewer's
    * gaps after #284, gap 1: marked told before the send, a failed send lost
    * it). Read from the file as last merged; never another process's.
    */
@@ -1254,7 +1254,7 @@ export class AskTracker {
 
   /**
    * Why the connected daemon retires this group, for the event its session
-   * gets (Data's gaps after #284, gap 2, and its fresh reviews, Important 1).
+   * gets (the reviewer's gaps after #284, gap 2, and its fresh reviews, Important 1).
    * Whether the asker runs is its lease, never its pid alone (askerRuns): a
    * dead asker's pid may already be another process's, and that session
    * must not be told its asker runs on (asker_disconnected) when it ended.

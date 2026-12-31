@@ -323,7 +323,7 @@ test('a subagent may use private tools only inside the turn that started it', (t
   assert.equal(call(browser, 'agent-b').status, 2)
 })
 
-// KC 2026-10-12: a peer agent's request is never a verified sender, and the refusal is COUNTED so the delegation
+// The owner, 2026-10-12: a peer agent's request is never a verified sender, and the refusal is COUNTED so the delegation
 // question can be decided on numbers (docs/proposals/peer-delegation-private-tools.md). The tracker remembers which
 // peer behind the turn, apart from the actor, and never lets it satisfy the gate.
 test('a peer turn is remembered for counting and still has no actor: the gate stays closed', () => {

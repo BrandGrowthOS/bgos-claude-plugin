@@ -74,7 +74,7 @@ export type Frame = Record<string, any>
 export function personFrame(chatId: number, userId: string, text: string): Frame {
   return {
     chatId, messageId: ++messageId, userId, text, files: [], messageType: 'text', senderType: 'user',
-    sender: { userId, displayName: userId === OWNER ? 'Kc' : 'Sam', relationship: userId === OWNER ? 'owner' : 'recipient' },
+    sender: { userId, displayName: userId === OWNER ? 'Riley' : 'Sam', relationship: userId === OWNER ? 'owner' : 'recipient' },
     sessionHandle: `sh_${messageId}`,
   }
 }
@@ -91,13 +91,13 @@ export function wakeFrame(chatId: number, scheduledTaskId: number, fireId: strin
       source: 'scheduler', title: 'Check the deploy',
       payload: { scheduledTaskId, fireId, actingUserId: OWNER, ack: 'Delivery ACK is automatic.', dueAt: new Date().toISOString(), missedCount: 1 },
     },
-    sender: { userId: OWNER, displayName: 'Kc', relationship: 'owner' },
+    sender: { userId: OWNER, displayName: 'Riley', relationship: 'owner' },
     sessionHandle: `sh_${messageId}`,
   }
 }
 /** A peer agent's message (its agentOrigin), in the side thread chat the backend opens for the two agents. */
 export function peerFrame(text: string, chatId = SIDE_CHAT): Frame {
-  return { chatId, messageId: ++messageId, userId: OWNER, text, files: [], messageType: 'text', senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Ares' }, sessionHandle: `sh_${messageId}` }
+  return { chatId, messageId: ++messageId, userId: OWNER, text, files: [], messageType: 'text', senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Agent-E' }, sessionHandle: `sh_${messageId}` }
 }
 /** An email from outside (senderType external_email): no person, no reason to send. */
 export function emailFrame(text: string): Frame {
@@ -461,7 +461,7 @@ export function agentHost(t: any, { rivals: rivalCount = 0, firstTick = true, vo
     },
     /**
      * server.ts's reply-overdue card (checkReplyOverdue): the daemon's own words. `owner_inbound` when the unanswered
-     * message it names was the owner's own (recordInbound, Data's review of #261 M1); `ownerInbound: false` for anyone
+     * message it names was the owner's own (recordInbound, the review of #261 M1); `ownerInbound: false` for anyone
      * else's (a share recipient, a peer agent).
      */
     replyOverdue(chatId = OWN_CHAT, repliedTo = messageId, { ownerInbound = true }: { ownerInbound?: boolean } = {}): string {
@@ -628,7 +628,7 @@ export function submitMixed(host: Host, outside: (host: Host) => string, printOw
 
 /**
  * An email_send reason as the server is told it (lib/agent-email-tools.ts posts its kind and id): its `fire` stays in
- * the daemon, for the drafts kept for the owner (Data's review of #261, M3), and the M3 tests read it themselves.
+ * the daemon, for the drafts kept for the owner (the review of #261, M3), and the M3 tests read it themselves.
  */
 export function toldTheServer(reason: unknown): unknown {
   if (!reason || typeof reason !== 'object') return reason

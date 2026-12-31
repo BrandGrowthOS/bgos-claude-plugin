@@ -9,7 +9,7 @@ import {
 } from '../lib/quiet-turn.mjs'
 import { createScheduleGrantRuns, holdChannelCardsDuringGrantedRun } from '../lib/schedule-grant-run.mjs'
 
-// A trusted turn is quiet (2026-11-11; option A of the voice call design, KC 2026-11-11, board row 01a1339a). While the
+// A trusted turn is quiet (2026-11-11; option A of the voice call design, the owner, 2026-11-11, board row 01a1339a). While the
 // owner's own turn runs (a stamped voice ask, a typed message, a scheduled wake), every other channel card waits at
 // the one choke point all cards pass, unbuilt, so it never reaches the private turn tracker and never ends the turn.
 // A card waits five minutes at most; then it is let in and the turn loses its trust exactly as it did before.

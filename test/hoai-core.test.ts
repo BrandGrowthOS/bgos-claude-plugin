@@ -67,10 +67,10 @@ import {
 import { scratchDir } from './helpers/scratch-dirs'
 
 const WIN_HOME = 'C:\\Users\\x'
-const POSIX_HOME = '/home/kc'
+const POSIX_HOME = '/home/user'
 const MARKETPLACE_SCRIPT_DIR =
   'C:\\Users\\x\\.claude\\plugins\\cache\\hoai\\hoai\\0.37.0\\bin'
-const CLONE_SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const CLONE_SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 
 // Both methods use the dev-channels flag (bgos-install-method.mjs
 // launchFlagArgs documents why --channels is a trap); only the spec differs.
@@ -115,7 +115,7 @@ test('resolveHoaiAction: the routing table', () => {
 })
 
 test('resolveHoaiAction: -c, --continue and --resume are synonyms of a bare hoai', () => {
-  // The gap KC hit: these three PRINTED THE HELP, so a user who typed the
+  // The gap the owner hit: these three PRINTED THE HELP, so a user who typed the
   // spelling they know got a dead end instead of their agent. They route to
   // run, and they are deliberately identical to each other and to bare hoai:
   // the run path already resumes this agent's OWN pinned session.
@@ -204,7 +204,7 @@ test('USAGE: says the run flags are the same thing, and gives the short restart 
 // -- buildRunPlan -------------------------------------------------------------
 
 test('buildRunPlan: folder pin + marketplace-shaped scriptDir launches plugin:hoai@hoai and needs no env pin', () => {
-  const cwd = 'C:\\agents\\ava'
+  const cwd = 'C:\\agents\\agent-a'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -224,7 +224,7 @@ test('buildRunPlan: folder pin + marketplace-shaped scriptDir launches plugin:ho
 })
 
 test('buildRunPlan: clone-shaped scriptDir launches server:bgos', () => {
-  const cwd = '/home/kc/agents/ava'
+  const cwd = '/home/user/agents/agent-a'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -248,7 +248,7 @@ test('buildRunPlan: clone-shaped scriptDir launches server:bgos', () => {
 // HOW this folder launches, so both belong in the plan.
 
 test('buildRunPlan: a clone launch carries the task tools flag AND the hook entries', () => {
-  const cwd = '/home/kc/agents/ava'
+  const cwd = '/home/user/agents/agent-a'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -267,7 +267,7 @@ test('buildRunPlan: a clone launch carries the task tools flag AND the hook entr
 })
 
 test('buildRunPlan: a marketplace launch registers nothing, so no hook fires twice', () => {
-  const cwd = 'C:\\agents\\ava'
+  const cwd = 'C:\\agents\\agent-a'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -293,7 +293,7 @@ test('hookRegistrationFor names the workspace settings file and this checkout\u2
 
 test('buildRunPlan: no pin + several credentials files refuses, naming both remedies', () => {
   const plan = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: {},
     home: POSIX_HOME,
     readFile: noFiles,
@@ -312,7 +312,7 @@ test('buildRunPlan: no pin + several credentials files refuses, naming both reme
 
 test('buildRunPlan: no pin + a single credentials file launches (the daemon self-resolves)', () => {
   const plan = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: {},
     home: POSIX_HOME,
     readFile: noFiles,
@@ -336,33 +336,33 @@ test('buildRunPlan: launching the sole agent from a folder that is not its home 
       JSON.stringify({ assistantId: 871, pairingToken: 'never-printed', homeDir, ...(homeSource ? { homeSource } : {}) }),
     )
   const away = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: {},
     home: POSIX_HOME,
-    readFile: creds('/home/kc/hoai-agents/ava', 'pairing'),
+    readFile: creds('/home/user/hoai-agents/agent-a', 'pairing'),
     listDir: () => ['credentials-871.json'],
     scriptDir: CLONE_SCRIPT_DIR,
   })
   assert.equal(away.ok, true, 'still launches: no new exit code for a supervisor to classify')
   if (!away.ok) return
   assert.match(away.note, /not agent 871's home/)
-  assert.ok(away.note.includes('/home/kc/hoai-agents/ava'), away.note)
+  assert.ok(away.note.includes('/home/user/hoai-agents/agent-a'), away.note)
   assert.match(away.note, /set by pairing/)
   assert.match(away.note, /echo 871 > \.bgos-agent-id/)
   assert.doesNotMatch(away.note, /never-printed/, 'never the token')
   // A home recorded by 0.64.3 or earlier is enforced too, so it is named too.
-  const old = buildRunPlan({ cwd: '/home/kc/somewhere', env: {}, home: POSIX_HOME, readFile: creds('/home/kc/hoai-agents/ava'), listDir: () => ['credentials-871.json'], scriptDir: CLONE_SCRIPT_DIR })
+  const old = buildRunPlan({ cwd: '/home/user/somewhere', env: {}, home: POSIX_HOME, readFile: creds('/home/user/hoai-agents/agent-a'), listDir: () => ['credentials-871.json'], scriptDir: CLONE_SCRIPT_DIR })
   assert.equal(old.ok && /not agent 871's home/.test(old.note) && /unconfirmed/.test(old.note), true)
   // From the home itself, or with no home recorded, nothing extra is said.
-  const atHome = buildRunPlan({ cwd: '/home/kc/hoai-agents/ava/', env: {}, home: POSIX_HOME, readFile: creds('/home/kc/hoai-agents/ava', 'pairing'), listDir: () => ['credentials-871.json'], scriptDir: CLONE_SCRIPT_DIR })
+  const atHome = buildRunPlan({ cwd: '/home/user/hoai-agents/agent-a/', env: {}, home: POSIX_HOME, readFile: creds('/home/user/hoai-agents/agent-a', 'pairing'), listDir: () => ['credentials-871.json'], scriptDir: CLONE_SCRIPT_DIR })
   assert.equal(atHome.ok && !/home/.test(atHome.note.split('\n').slice(1).join('\n')), true)
-  const none = buildRunPlan({ cwd: '/home/kc/somewhere', env: {}, home: POSIX_HOME, readFile: noFiles, listDir: () => ['credentials-871.json'], scriptDir: CLONE_SCRIPT_DIR })
+  const none = buildRunPlan({ cwd: '/home/user/somewhere', env: {}, home: POSIX_HOME, readFile: noFiles, listDir: () => ['credentials-871.json'], scriptDir: CLONE_SCRIPT_DIR })
   assert.equal(none.ok && !/not agent/.test(none.note), true)
 })
 
 test('buildRunPlan: no pin + no credentials at all still launches, hinting at pairing', () => {
   const plan = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: {},
     home: POSIX_HOME,
     readFile: noFiles,
@@ -376,7 +376,7 @@ test('buildRunPlan: no pin + no credentials at all still launches, hinting at pa
 
 test('buildRunPlan: an explicit BGOS_ASSISTANT_ID env pin suppresses the multi-agent refusal', () => {
   const plan = buildRunPlan({
-    cwd: '/home/kc/somewhere',
+    cwd: '/home/user/somewhere',
     env: { BGOS_ASSISTANT_ID: '902' },
     home: POSIX_HOME,
     readFile: noFiles,
@@ -390,7 +390,7 @@ test('buildRunPlan: an explicit BGOS_ASSISTANT_ID env pin suppresses the multi-a
 })
 
 test('buildRunPlan: a junk folder pin is ignored, never obeyed', () => {
-  const cwd = '/home/kc/somewhere'
+  const cwd = '/home/user/somewhere'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -406,7 +406,7 @@ test('buildRunPlan: a junk folder pin is ignored, never obeyed', () => {
 // -- Identity + path helpers --------------------------------------------------
 
 test('readFolderPin: trimmed digits only', () => {
-  const cwd = '/home/kc/agents/ava'
+  const cwd = '/home/user/agents/agent-a'
   const pinPath = `${cwd}/${FOLDER_PIN_FILE}`
   assert.equal(readFolderPin(cwd, readFileServing(pinPath, ' 871 \n')), '871')
   assert.equal(readFolderPin(cwd, readFileServing(pinPath, 'abc')), '')
@@ -439,7 +439,7 @@ test('hoaiLogPath mirrors lib/log-path.ts: BGOS_LOG_FILE wins, else the stable h
   )
   assert.equal(
     hoaiLogPath({ env: {}, home: POSIX_HOME, assistantId: '871' }),
-    '/home/kc/.bgos-agent/logs/bgos-plugin-871.log',
+    '/home/user/.bgos-agent/logs/bgos-plugin-871.log',
   )
   assert.equal(
     hoaiLogPath({ env: {}, home: WIN_HOME, assistantId: '' }),
@@ -448,7 +448,7 @@ test('hoaiLogPath mirrors lib/log-path.ts: BGOS_LOG_FILE wins, else the stable h
 })
 
 test('logsAssistantId: folder pin beats env pin beats unknown', () => {
-  const cwd = '/home/kc/agents/ava'
+  const cwd = '/home/user/agents/agent-a'
   const pinPath = `${cwd}/${FOLDER_PIN_FILE}`
   assert.equal(
     logsAssistantId({ cwd, env: { BGOS_ASSISTANT_ID: '902' }, readFile: readFileServing(pinPath, '871') }),
@@ -466,7 +466,7 @@ test('lastLines: tails at most n lines, dropping the trailing blank', () => {
 
 test('joinDir preserves the separator style of the directory', () => {
   assert.equal(joinDir('C:\\Users\\x\\bin', 'a.mjs'), 'C:\\Users\\x\\bin\\a.mjs')
-  assert.equal(joinDir('/home/kc/bin/', 'a.mjs'), '/home/kc/bin/a.mjs')
+  assert.equal(joinDir('/home/user/bin/', 'a.mjs'), '/home/user/bin/a.mjs')
 })
 
 // -- Spawn plumbing -----------------------------------------------------------
@@ -718,7 +718,7 @@ test('runSetup: no claude on this machine stops at step one with 127', async () 
 
 // -- Putting `hoai` itself on PATH --------------------------------------------
 //
-// KC, 2026-08-25: aliases created automatically at install, so people can type
+// The owner, 2026-08-25: aliases created automatically at install, so people can type
 // one word. The one-click bootstrap already installed the shim; the CLI
 // onboarding path (`hoai setup <CODE>`, the line the app hands out) did not.
 
@@ -728,7 +728,7 @@ test('resolveWrapperPluginRoot: the MARKETPLACE install path wins over this scri
   // this script's own root would be dead on arrival. The recorded marketplace
   // install path outlives the process, and is the very path a later one-click
   // update re-points the shim to (update-executor refreshAlias).
-  const installPath = '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3'
+  const installPath = '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3'
   const root = await resolveWrapperPluginRoot({
     env: {},
     home: POSIX_HOME,
@@ -747,7 +747,7 @@ test('resolveWrapperPluginRoot: falls back to this script own root when nothing 
     exists: (() => false) as never,
     observe: (async () => ({ installed: { installPath: null } })) as never,
   })
-  assert.equal(root, '/home/kc/bgos-claude-plugin')
+  assert.equal(root, '/home/user/bgos-claude-plugin')
 })
 
 test('resolveWrapperPluginRoot: an install path recorded but no longer on disk is not used', async () => {
@@ -758,7 +758,7 @@ test('resolveWrapperPluginRoot: an install path recorded but no longer on disk i
     exists: (() => false) as never,
     observe: (async () => ({ installed: { installPath: '/gone/hoai/0.1.0' } })) as never,
   })
-  assert.equal(root, '/home/kc/bgos-claude-plugin')
+  assert.equal(root, '/home/user/bgos-claude-plugin')
 })
 
 test('resolveWrapperPluginRoot: an unreadable config dir never throws', async () => {
@@ -771,7 +771,7 @@ test('resolveWrapperPluginRoot: an unreadable config dir never throws', async ()
       throw new Error('EACCES')
     }) as never,
   })
-  assert.equal(root, '/home/kc/bgos-claude-plugin')
+  assert.equal(root, '/home/user/bgos-claude-plugin')
 })
 
 test('installHoaiCli: hands the resolved root to the installer and reports the bin dir', async () => {
@@ -782,27 +782,27 @@ test('installHoaiCli: hands the resolved root to the installer and reports the b
     env: {},
     home: POSIX_HOME,
     scriptDir: CLONE_SCRIPT_DIR,
-    resolveRoot: async () => '/home/kc/bgos-claude-plugin',
+    resolveRoot: async () => '/home/user/bgos-claude-plugin',
     installImpl: ((opts: { pluginRoot: string }) => {
       seen.pluginRoot = opts.pluginRoot
       return {
         ok: true,
-        binDir: '/home/kc/.local/bin',
-        wrote: ['/home/kc/.local/bin/hoai'],
+        binDir: '/home/user/.local/bin',
+        wrote: ['/home/user/.local/bin/hoai'],
         notes: [],
         onPath: false,
-        profiles: ['/home/kc/.zshrc'],
+        profiles: ['/home/user/.zshrc'],
       }
     }) as never,
     print: (line: string) => prints.push(line),
   })
   assert.equal(outcome.ok, true)
-  assert.equal(seen.pluginRoot, '/home/kc/bgos-claude-plugin')
-  assert.ok(prints.some((line) => line.includes('/home/kc/.local/bin')))
+  assert.equal(seen.pluginRoot, '/home/user/bgos-claude-plugin')
+  assert.ok(prints.some((line) => line.includes('/home/user/.local/bin')))
   assert.ok(prints.some((line) => line.includes('.zshrc')))
 })
 
-// -- Ask or announce, never silently replace (KC, 2026-09-21) ----------------
+// -- Ask or announce, never silently replace (the owner, 2026-09-21) ----------------
 
 function installHoaiCliWith(kept: unknown[], force = false) {
   const prints: string[] = []
@@ -813,13 +813,13 @@ function installHoaiCliWith(kept: unknown[], force = false) {
     home: POSIX_HOME,
     scriptDir: CLONE_SCRIPT_DIR,
     force,
-    resolveRoot: async () => '/home/kc/bgos-claude-plugin',
+    resolveRoot: async () => '/home/user/bgos-claude-plugin',
     installImpl: ((opts: { force?: boolean }) => {
       seen.force = opts.force
       return {
         ok: true,
-        binDir: '/home/kc/.local/bin',
-        wrote: kept.length > 0 ? [] : ['/home/kc/.local/bin/hoai'],
+        binDir: '/home/user/.local/bin',
+        wrote: kept.length > 0 ? [] : ['/home/user/.local/bin/hoai'],
         notes: [],
         onPath: true,
         profiles: [],
@@ -838,17 +838,17 @@ test('installHoaiCli: a shim left alone is ANNOUNCED, never passed over in silen
   // their `hoai` actually runs. Silence is the one unacceptable outcome here.
   const { outcome, text } = await installHoaiCliWith([
     {
-      path: '/home/kc/.local/bin/hoai',
-      pointsAt: '/home/kc/other-checkout/bin/hoai',
-      wanted: '/home/kc/bgos-claude-plugin/bin/hoai',
+      path: '/home/user/.local/bin/hoai',
+      pointsAt: '/home/user/other-checkout/bin/hoai',
+      wanted: '/home/user/bgos-claude-plugin/bin/hoai',
       reason: 'foreign-link',
     },
   ])
   assert.equal(outcome.ok, true, 'declining is not a failure')
-  assert.match(text, /already points at \/home\/kc\/other-checkout\/bin\/hoai/)
+  assert.match(text, /already points at \/home\/user\/other-checkout\/bin\/hoai/)
   // It must say WHICH ONE WINS when the owner types the word.
   assert.match(text, /typing hoai will NOT run it/)
-  assert.match(text, /\/home\/kc\/bgos-claude-plugin\/bin\/hoai/)
+  assert.match(text, /\/home\/user\/bgos-claude-plugin\/bin\/hoai/)
   // And hand back the deliberate command rather than leaving them stuck.
   assert.match(text, /hoai install-cli --force/)
   assert.equal(outcome.kept.length, 1, 'the caller can see it too, not only the reader')
@@ -857,9 +857,9 @@ test('installHoaiCli: a shim left alone is ANNOUNCED, never passed over in silen
 test("installHoaiCli: a file the owner wrote gets its own wording, not a link's", async () => {
   const { text } = await installHoaiCliWith([
     {
-      path: '/home/kc/.local/bin/hoai',
-      pointsAt: '/home/kc/.local/bin/hoai',
-      wanted: '/home/kc/bgos-claude-plugin/bin/hoai',
+      path: '/home/user/.local/bin/hoai',
+      pointsAt: '/home/user/.local/bin/hoai',
+      wanted: '/home/user/bgos-claude-plugin/bin/hoai',
       reason: 'foreign-file',
     },
   ])
@@ -891,7 +891,7 @@ test('main(): install-cli --force is the deliberate ask, and a bare install-cli 
       scriptDir: CLONE_SCRIPT_DIR,
       installCliImpl: (async (o: { force?: boolean }) => {
         runs.push(o.force === true)
-        return { ok: true, binDir: '/home/kc/.local/bin', kept: [] }
+        return { ok: true, binDir: '/home/user/.local/bin', kept: [] }
       }) as never,
     } as never)
 
@@ -1087,7 +1087,7 @@ function hoaiWorkspace(name: string, extraServers: Record<string, unknown> = {})
     mcpServers: {
       [name]: {
         command: 'bun',
-        args: ['/home/kc/.bgos-agent/runtime/bgos-daemon-wrapper.mjs'],
+        args: ['/home/user/.bgos-agent/runtime/bgos-daemon-wrapper.mjs'],
         env: { BGOS_BACKEND_URL: 'https://api.brandgrowthos.ai/api/v1', BGOS_ASSISTANT_ID: '900' },
       },
       ...extraServers,
@@ -1098,9 +1098,9 @@ function hoaiWorkspace(name: string, extraServers: Record<string, unknown> = {})
 /** A marketplace install on a POSIX home, which is the shape the agent-900
  *  scenario actually has (a Mac). The file-level MARKETPLACE_SCRIPT_DIR is a
  *  win32 path and only reads as marketplace against WIN_HOME. */
-const POSIX_MARKETPLACE_SCRIPT_DIR = '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3/bin'
+const POSIX_MARKETPLACE_SCRIPT_DIR = '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3/bin'
 
-const AGENT_CWD = '/home/kc/.bgos-agent/900-workspace'
+const AGENT_CWD = '/home/user/.bgos-agent/900-workspace'
 
 test('channel: a workspace .mcp.json WINS over marketplace file detection (the deaf-agent bug)', () => {
   const resolution = resolveChannelSpec({
@@ -1351,7 +1351,7 @@ function serveMcpOnly(cwd: string, assistantId: string) {
 }
 
 test('superviseAssistantId: an agent declared only in .mcp.json IS supervised', () => {
-  const cwd = '/home/kc/BGOS'
+  const cwd = '/home/user/BGOS'
   // Before this, all three launcher readers came back empty here, so the agent
   // ran with no supervisor.json and therefore no launcher restart authority.
   assert.equal(
@@ -1401,7 +1401,7 @@ test('superviseAssistantId: an agent declared only in .mcp.json IS supervised', 
 })
 
 test('superviseAssistantId: a folder declaring TWO different ids supervises neither', () => {
-  const cwd = '/home/kc/BGOS'
+  const cwd = '/home/user/BGOS'
   const pinPath = `${cwd}/${FOLDER_PIN_FILE}`
   assert.equal(
     superviseAssistantId({
@@ -1416,7 +1416,7 @@ test('superviseAssistantId: a folder declaring TWO different ids supervises neit
 })
 
 test('buildRunPlan: launches an agent declared only in .mcp.json, and names that source', () => {
-  const cwd = '/home/kc/BGOS'
+  const cwd = '/home/user/BGOS'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -1437,7 +1437,7 @@ test('buildRunPlan: launches an agent declared only in .mcp.json, and names that
 })
 
 test('buildRunPlan: a folder declaring two different ids is refused as a CONFLICT, not a missing pin', () => {
-  const cwd = '/home/kc/BGOS'
+  const cwd = '/home/user/BGOS'
   const pinPath = `${cwd}/${FOLDER_PIN_FILE}`
   const plan = buildRunPlan({
     cwd,
@@ -1454,7 +1454,7 @@ test('buildRunPlan: a folder declaring two different ids is refused as a CONFLIC
 })
 
 test('buildRunPlan: the multi-agent refusal names BOTH folder sources, not only the pin', () => {
-  const cwd = '/home/kc/nowhere'
+  const cwd = '/home/user/nowhere'
   const plan = buildRunPlan({
     cwd,
     env: {},
@@ -1473,7 +1473,7 @@ test('buildRunPlan: the multi-agent refusal names BOTH folder sources, not only 
 })
 
 test('logsAssistantId: keyed by what the folder declares, from either source', () => {
-  const cwd = '/home/kc/BGOS'
+  const cwd = '/home/user/BGOS'
   assert.equal(logsAssistantId({ cwd, env: {}, readFile: serveMcpOnly(cwd, '900') }), '900')
   assert.equal(logsAssistantId({ cwd, env: {}, readFile: () => null }), 'unknown')
 })
@@ -1484,7 +1484,7 @@ test('logsAssistantId: keyed by what the folder declares, from either source', (
 //   npx -y --package github:BrandGrowthOS/bgos-claude-plugin hoai setup <CODE>
 // and the manual restart advice is "run hoai". When `hoai` is reached through
 // npx, scriptDir is npm's throwaway unpack dir
-//   /Users/alex/.npm/_npx/<hash>/node_modules/claude-channel-bgos/bin
+//   /Users/person/.npm/_npx/<hash>/node_modules/claude-channel-bgos/bin
 // which is not under the plugins dir. Detection used to read that as a local
 // checkout and launch `server:bgos`; on a marketplace install that connects
 // nothing and drops every inbound message with no error anywhere. The folder
@@ -1492,9 +1492,9 @@ test('logsAssistantId: keyed by what the folder declares, from either source', (
 // none), so PR #90's workspace preference has nothing to prefer.
 
 /** npm's real npx unpack shape, off a user's own doctor output. */
-const NPX_SCRIPT_DIR = '/Users/alex/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos/bin'
-const NPX_HOME = '/Users/alex'
-const NPX_CWD = '/Users/alex/my-agent'
+const NPX_SCRIPT_DIR = '/Users/person/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos/bin'
+const NPX_HOME = '/Users/person'
+const NPX_CWD = '/Users/person/my-agent'
 
 test('channel: hoai reached through npx with no install on disk resolves NO spec', () => {
   const resolution = resolveChannelSpec({
@@ -1600,7 +1600,7 @@ test('resolveWrapperPluginRoot: never points the hoai shim at an npx dir that is
     exists: () => false,
     observe: async () => ({ installed: { installPath: null } }) as never,
   })
-  assert.equal(cloneRoot, '/home/kc/bgos-claude-plugin')
+  assert.equal(cloneRoot, '/home/user/bgos-claude-plugin')
 })
 
 

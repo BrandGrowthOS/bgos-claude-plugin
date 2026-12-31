@@ -166,8 +166,8 @@ test('the claude of this launch is the first to start in this folder after it: n
     assert.deepEqual(activity({ '/c/sessions/100.json': sessionBody({ pid: 100, sessionId: OTHER, ...over }), ...own }, mtimes), [T0 + 9 * MIN], what)
     assert.deepEqual(activity({ ...own, '/c/sessions/99999.json': sessionBody({ pid: 99999, sessionId: OTHER, ...over }) }, mtimes), [T0 + 9 * MIN], `${what}, listed after it`)
   }
-  const win = { cwd: 'C:\\Agents\\Vera', sessionsDir: '/c/sessions' }
-  assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED, cwd: 'c:\\agents\\vera\\' }) }, mtimes, win), [T0 + 9 * MIN], 'Windows spells one folder in more than one way')
+  const win = { cwd: 'C:\\Agents\\Agent-D', sessionsDir: '/c/sessions' }
+  assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED, cwd: 'c:\\agents\\agent-d\\' }) }, mtimes, win), [T0 + 9 * MIN], 'Windows spells one folder in more than one way')
   assert.deepEqual(activity({ '/c/sessions/88534.json': sessionBody({ sessionId: CLEARED, cwd: '/users/owner/agents/1' }), '/c/sessions/7.json': sessionBody({ sessionId: OTHER }) }, mtimes), [T0 + 20 * MIN], 'elsewhere another case is another folder')
 })
 
@@ -209,7 +209,7 @@ test('asked by number, with nothing that names a chat for it: the newest transcr
 test('the same on the real disk, with the launcher\'s own paths', () => {
   const home = mkdtempSync(join(tmpdir(), 'hoai-sessions-'))
   try {
-    const cwd = join(home, 'agents', 'vera')
+    const cwd = join(home, 'agents', 'agent-d')
     const at = (id: string) => sessionTranscriptPath(home, cwd, id)
     const transcriptsDir = join(at(PIN), '..')
     const sessionsDir = join(home, '.claude', 'sessions')

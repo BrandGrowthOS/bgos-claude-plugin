@@ -41,10 +41,10 @@ const PS_FIXTURE = [
   '    1     0     0 Mon Oct  5 08:00:00 2026 /sbin/launchd',
   ' 4100     1   501 Tue Oct  6 17:59:58 2026 tmux new-session -d -s hoai-912',
   ' 4200  4100   501 Tue Oct  6 18:00:00 2026 claude --dangerously-skip-permissions --dangerously-load-development-channels plugin:hoai@hoai',
-  ' 4242  4200   501 Tue Oct  6 18:00:05 2026 node /Users/kc/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts',
-  " 4300  4200   501 Tue Oct  6 18:30:00 2026 /bin/zsh -c source /Users/kc/.claude/shell-snapshots/snapshot-zsh-1759777000-abc.sh && eval 'tail -f /tmp/x.log' < /dev/null",
+  ' 4242  4200   501 Tue Oct  6 18:00:05 2026 node /Users/user/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts',
+  " 4300  4200   501 Tue Oct  6 18:30:00 2026 /bin/zsh -c source /Users/user/.claude/shell-snapshots/snapshot-zsh-1759777000-abc.sh && eval 'tail -f /tmp/x.log' < /dev/null",
   ' 4301  4300   501 Tue Oct  6 18:30:01 2026 tail -f /tmp/x.log',
-  ' 5000     1   502 Tue Oct  6 17:00:00 2026 /Users/kc/.local/bin/claude',
+  ' 5000     1   502 Tue Oct  6 17:00:00 2026 /Users/user/.local/bin/claude',
   ' 5001  5000   502 Tue Oct  6 17:00:01 2026 ',
   '',
 ].join('\n')
@@ -118,15 +118,15 @@ test('win32: Get-CimInstance Win32_Process as JSON with ProcessId, ParentProcess
   const rows = parseWin32ProcessJson(
     JSON.stringify([
       { ProcessId: 4, ParentProcessId: 0, CreationDate: null, CommandLine: null },
-      { ProcessId: 900, ParentProcessId: 4, CreationDate: 1759773600000, CommandLine: '"C:\\Users\\kc\\.local\\bin\\claude.exe" --x' },
-      { ProcessId: 901, ParentProcessId: 900, CreationDate: '/Date(1759773605000)/', CommandLine: 'bash.exe -c source C:\\Users\\kc\\.claude\\shell-snapshots\\snapshot-bash-1.sh' },
+      { ProcessId: 900, ParentProcessId: 4, CreationDate: 1759773600000, CommandLine: '"C:\\Users\\user\\.local\\bin\\claude.exe" --x' },
+      { ProcessId: 901, ParentProcessId: 900, CreationDate: '/Date(1759773605000)/', CommandLine: 'bash.exe -c source C:\\Users\\user\\.claude\\shell-snapshots\\snapshot-bash-1.sh' },
       { ProcessId: 902, ParentProcessId: 900, CreationDate: '2026-10-06T18:00:10.000Z', CommandLine: 'node server.ts' },
     ]),
   )!
   assert.deepEqual(rows, [
     { pid: 4, ppid: 0, uid: null, startedAtMs: null, command: '' },
-    { pid: 900, ppid: 4, uid: null, startedAtMs: 1759773600000, command: '"C:\\Users\\kc\\.local\\bin\\claude.exe" --x' },
-    { pid: 901, ppid: 900, uid: null, startedAtMs: 1759773605000, command: 'bash.exe -c source C:\\Users\\kc\\.claude\\shell-snapshots\\snapshot-bash-1.sh' },
+    { pid: 900, ppid: 4, uid: null, startedAtMs: 1759773600000, command: '"C:\\Users\\user\\.local\\bin\\claude.exe" --x' },
+    { pid: 901, ppid: 900, uid: null, startedAtMs: 1759773605000, command: 'bash.exe -c source C:\\Users\\user\\.claude\\shell-snapshots\\snapshot-bash-1.sh' },
     { pid: 902, ppid: 900, uid: null, startedAtMs: Date.parse('2026-10-06T18:00:10.000Z'), command: 'node server.ts' },
   ])
   // ConvertTo-Json prints a lone object (not an array) when there is one process.
@@ -172,16 +172,16 @@ test('isClaudeCommand: the native binary by basename (posix or win32), the node-
   const yes = [
     'claude',
     'claude --dangerously-skip-permissions',
-    '/Users/kc/.local/bin/claude --resume 8c1f',
-    '"C:\\Users\\kc\\.local\\bin\\claude.exe" --x',
-    'C:\\Users\\kc\\.local\\bin\\claude.exe',
+    '/Users/user/.local/bin/claude --resume 8c1f',
+    '"C:\\Users\\user\\.local\\bin\\claude.exe" --x',
+    'C:\\Users\\user\\.local\\bin\\claude.exe',
     'node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --x',
     // win32 quotes the script path: the closing quote is not part of the name.
-    '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\kc\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js" --x',
+    '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js" --x',
   ]
   const no = [
-    'node /Users/kc/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts',
-    'tail -f /Users/kc/.claude/claude.log',
+    'node /Users/user/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts',
+    'tail -f /Users/user/.claude/claude.log',
     'claude-helper --x',
     'vim claude',
     '',
@@ -192,24 +192,24 @@ test('isClaudeCommand: the native binary by basename (posix or win32), the node-
 })
 
 test('parseLsofCwd: -Fn blocks (p<pid>, fcwd, n<path>) into pid -> cwd', () => {
-  const out = 'p4200\nfcwd\nn/Users/kc/hoai-agents/ava\np5000\nfcwd\nn/Users/kc/projects/other dir\n'
+  const out = 'p4200\nfcwd\nn/Users/user/hoai-agents/agent-a\np5000\nfcwd\nn/Users/user/projects/other dir\n'
   const map = parseLsofCwd(out)
-  assert.equal(map.get(4200), '/Users/kc/hoai-agents/ava')
-  assert.equal(map.get(5000), '/Users/kc/projects/other dir')
+  assert.equal(map.get(4200), '/Users/user/hoai-agents/agent-a')
+  assert.equal(map.get(5000), '/Users/user/projects/other dir')
   assert.equal(parseLsofCwd('').size, 0)
 })
 
 test('readProcessCwds: darwin asks lsof once for every pid; linux reads /proc/<pid>/cwd; a lookup that failed says so (never an empty answer that reads as "elsewhere")', async () => {
-  const mac = recordingExec({ lsof: { code: 1, stdout: 'p4200\nfcwd\nn/Users/kc/hoai-agents/ava\n' } })
+  const mac = recordingExec({ lsof: { code: 1, stdout: 'p4200\nfcwd\nn/Users/user/hoai-agents/agent-a\n' } })
   const macRes = await readProcessCwds({ platform: 'darwin', exec: mac.exec, pids: [4200, 5000] })
   assert.deepEqual(mac.calls.map((c) => [c.file, ...c.args]), [['lsof', '-a', '-d', 'cwd', '-p', '4200,5000', '-Fn']])
   assert.equal(macRes.ok, true)
-  assert.equal(macRes.cwds.get(4200), '/Users/kc/hoai-agents/ava', 'lsof exits 1 when one pid is gone and still prints the rest')
+  assert.equal(macRes.cwds.get(4200), '/Users/user/hoai-agents/agent-a', 'lsof exits 1 when one pid is gone and still prints the rest')
   // Nothing printed at all, a timeout (code null) or a throw: the lookup FAILED.
   for (const [name, answer] of [
     ['lsof exit 1 with no output', { code: 1, stdout: '' }],
     ['lsof timed out', { code: null as any, stdout: '' }],
-    ['lsof killed on its timeout after printing part of the answer', { code: null as any, stdout: 'p4200\nfcwd\nn/Users/kc/hoai-agents/ava\n' }],
+    ['lsof killed on its timeout after printing part of the answer', { code: null as any, stdout: 'p4200\nfcwd\nn/Users/user/hoai-agents/agent-a\n' }],
   ] as const) {
     const res = await readProcessCwds({ platform: 'darwin', exec: recordingExec({ lsof: answer as any }).exec, pids: [4200] })
     assert.equal(res.ok, false, name)
@@ -218,11 +218,11 @@ test('readProcessCwds: darwin asks lsof once for every pid; linux reads /proc/<p
     throw new Error('spawn lsof ENOENT')
   }
   assert.equal((await readProcessCwds({ platform: 'darwin', exec: throwing as any, pids: [4200] })).ok, false)
-  const linux = recordingExec({ 'readlink /proc/4200/cwd': { code: 0, stdout: '/home/kc/hoai-agents/ava\n' } })
+  const linux = recordingExec({ 'readlink /proc/4200/cwd': { code: 0, stdout: '/home/user/hoai-agents/agent-a\n' } })
   const linuxRes = await readProcessCwds({ platform: 'linux', exec: linux.exec, pids: [4200, 5000] })
   assert.deepEqual(linux.calls.map((c) => [c.file, ...c.args]), [['readlink', '/proc/4200/cwd'], ['readlink', '/proc/5000/cwd']])
   assert.equal(linuxRes.ok, true)
-  assert.equal(linuxRes.cwds.get(4200), '/home/kc/hoai-agents/ava')
+  assert.equal(linuxRes.cwds.get(4200), '/home/user/hoai-agents/agent-a')
   assert.equal(linuxRes.cwds.has(5000), false)
   assert.equal((await readProcessCwds({ platform: 'linux', exec: recordingExec({}).exec, pids: [4200] })).ok, false, 'every readlink failed')
   const win = recordingExec({})
@@ -237,23 +237,23 @@ test('readProcessCwds: darwin asks lsof once for every pid; linux reads /proc/<p
 test('findClaudePidsByCwd: every claude whose cwd is the agent folder (trailing slash tolerant), nothing else', () => {
   const rows = parsePsOutput(PS_FIXTURE)!
   const cwds = new Map([
-    [4200, '/Users/kc/hoai-agents/ava'],
-    [5000, '/Users/kc/projects/other'],
-    [4242, '/Users/kc/hoai-agents/ava'],
+    [4200, '/Users/user/hoai-agents/agent-a'],
+    [5000, '/Users/user/projects/other'],
+    [4242, '/Users/user/hoai-agents/agent-a'],
   ])
-  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds, cwd: '/Users/kc/hoai-agents/ava/' }), [4200])
-  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds, cwd: '/Users/kc/hoai-agents/nobody' }), [])
+  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds, cwd: '/Users/user/hoai-agents/agent-a/' }), [4200])
+  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds, cwd: '/Users/user/hoai-agents/nobody' }), [])
   assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds, cwd: '' }), [])
   // The kernel reports the PHYSICAL path; the folder may be recorded through a
   // symlink or in another letter case: both sides compare by their realpath.
-  const physical = new Map([[4200, '/Volumes/Data/kc/hoai-agents/ava']])
-  const realpath = (p: string) => (p === '/Users/kc/hoai-agents/ava' ? '/Volumes/Data/kc/hoai-agents/ava' : p)
-  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds: physical, cwd: '/Users/kc/hoai-agents/ava' }), [], 'without realpath: no match')
-  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds: physical, cwd: '/Users/kc/hoai-agents/ava', realpath }), [4200])
+  const physical = new Map([[4200, '/Volumes/Data/user/hoai-agents/agent-a']])
+  const realpath = (p: string) => (p === '/Users/user/hoai-agents/agent-a' ? '/Volumes/Data/user/hoai-agents/agent-a' : p)
+  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds: physical, cwd: '/Users/user/hoai-agents/agent-a' }), [], 'without realpath: no match')
+  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds: physical, cwd: '/Users/user/hoai-agents/agent-a', realpath }), [4200])
   const throwing = () => {
     throw new Error('ENOENT')
   }
-  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds, cwd: '/Users/kc/hoai-agents/ava', realpath: throwing }), [4200], 'a realpath that fails falls back to the spelling')
+  assert.deepEqual(findClaudePidsByCwd({ processes: rows, cwds, cwd: '/Users/user/hoai-agents/agent-a', realpath: throwing }), [4200], 'a realpath that fails falls back to the spelling')
 })
 
 test('nearestClaudeAncestor: the claude above a pid (the agent daemon is claude\'s MCP child), on any platform; none is null; cycle safe', () => {
@@ -265,7 +265,7 @@ test('nearestClaudeAncestor: the claude above a pid (the agent daemon is claude\
   const win = parseWin32ProcessJson(
     JSON.stringify([
       { ProcessId: 4100, ParentProcessId: 1, CreationDate: null, CommandLine: 'cmd.exe' },
-      { ProcessId: 5912, ParentProcessId: 4100, CreationDate: null, CommandLine: '"C:\\Users\\kc\\.local\\bin\\claude.exe" --resume x' },
+      { ProcessId: 5912, ParentProcessId: 4100, CreationDate: null, CommandLine: '"C:\\Users\\user\\.local\\bin\\claude.exe" --resume x' },
       { ProcessId: 6000, ParentProcessId: 5912, CreationDate: null, CommandLine: 'node bgos-launch.mjs server.ts' },
       { ProcessId: 4912, ParentProcessId: 6000, CreationDate: null, CommandLine: 'bun server.ts' },
     ]),
@@ -302,31 +302,31 @@ test('findAgentClaudePids (board row 69337efa): a claude of the agent by its pin
     parseWin32ProcessJson(JSON.stringify(rows.map(([ProcessId, ParentProcessId, CreationDate, CommandLine]) => ({ ProcessId, ParentProcessId, CreationDate, CommandLine }))))!
   const base: Array<[number, number, number | null, string]> = [
     [4100, 1, T - 600_000, 'C:\\Windows\\System32\\cmd.exe'],
-    [8100, 4100, T - 600_000, `"C:\\Users\\kc\\.local\\bin\\claude.exe" --resume 8c1f0000-0000-4000-8000-000000000077`],
+    [8100, 4100, T - 600_000, `"C:\\Users\\user\\.local\\bin\\claude.exe" --resume 8c1f0000-0000-4000-8000-000000000077`],
     [8200, 8100, T - 600_000, 'bun C:\\x\\server.ts'],
   ]
   const look = (rows: Array<[number, number, number | null, string]>, extra: Record<string, unknown> = {}) =>
-    findAgentClaudePids({ processes: win([...base, ...rows]), sessionIds: [PIN], cwd: 'C:\\Users\\kc\\hoai-agents\\ava', ...extra } as any)
+    findAgentClaudePids({ processes: win([...base, ...rows]), sessionIds: [PIN], cwd: 'C:\\Users\\user\\hoai-agents\\agent-a', ...extra } as any)
   const find = (rows: Array<[number, number, number | null, string]>, extra: Record<string, unknown> = {}) => look(rows, extra).pids
 
   assert.deepEqual(find([]), [], 'another agent\'s claude (its own pin) is not this agent\'s')
   // hoai-core starts claude with --resume <pin> or --session-id <pin> (bin/hoai-core.mjs sessionArgsFor).
-  assert.deepEqual(find([[5912, 4100, T, `"C:\\Users\\kc\\.local\\bin\\claude.exe" --resume ${PIN} --dangerously-load-development-channels server:hoai`]]), [5912])
+  assert.deepEqual(find([[5912, 4100, T, `"C:\\Users\\user\\.local\\bin\\claude.exe" --resume ${PIN} --dangerously-load-development-channels server:hoai`]]), [5912])
   assert.deepEqual(find([[5912, 4100, T, `claude.exe --session-id ${PIN.toUpperCase()}`]]), [5912], 'case-insensitive')
   assert.deepEqual(find([[5912, 4100, T, `node C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js --resume=${PIN}`]]), [5912], 'the npm install, --flag=value')
-  assert.deepEqual(find([[6100, 4100, T, `notepad.exe C:\\Users\\kc\\.claude\\projects\\x\\${PIN}.jsonl`]]), [], 'only a claude counts')
+  assert.deepEqual(find([[6100, 4100, T, `notepad.exe C:\\Users\\user\\.claude\\projects\\x\\${PIN}.jsonl`]]), [], 'only a claude counts')
   assert.deepEqual(find([[5912, 4100, T, `claude.exe --resume ${PIN}`]], { sessionIds: [null, '', 'not-a-session', '8c1f'] }), [], 'only a real session id is looked for (a short one would match anything)')
   // Its folder on the command line, either slash, any case, as a whole path.
-  assert.deepEqual(find([[5913, 4100, T, '"C:\\Users\\kc\\.local\\bin\\claude.exe" --add-dir "c:/users/kc/hoai-agents/ava"']]), [5913])
-  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir=C:\\Users\\kc\\hoai-agents\\ava\\']]), [5913])
-  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir "C:\\Users\\kc\\hoai-agents\\ava\\\\"']]), [5913], 'trailing slashes, then the quote')
-  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir C:\\Users\\kc\\hoai-agents\\ava2']]), [], 'another folder that only starts the same')
-  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir C:\\Users\\kc\\hoai-agents\\ava\\notes']]), [], 'a folder below it is another folder')
+  assert.deepEqual(find([[5913, 4100, T, '"C:\\Users\\user\\.local\\bin\\claude.exe" --add-dir "c:/users/user/hoai-agents/agent-a"']]), [5913])
+  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir=C:\\Users\\user\\hoai-agents\\agent-a\\']]), [5913])
+  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir "C:\\Users\\user\\hoai-agents\\agent-a\\\\"']]), [5913], 'trailing slashes, then the quote')
+  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir C:\\Users\\user\\hoai-agents\\agent-a2']]), [], 'another folder that only starts the same')
+  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir C:\\Users\\user\\hoai-agents\\agent-a\\notes']]), [], 'a folder below it is another folder')
   // Review: an agent whose folder holds a claude install (a home folder agent, the pairing default
   // before 2026-09-21) is not "run" by every claude under it: only a whole argument names the folder.
-  assert.deepEqual(find([], { cwd: 'C:\\Users\\kc' }), [], 'claude.exe installed under C:\\Users\\kc is not a claude run in it')
-  assert.deepEqual(find([[5916, 4100, T, 'node C:\\Users\\kc\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js']], { cwd: 'C:\\Users\\kc' }), [])
-  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir D:\\backup\\C:\\Users\\kc\\hoai-agents\\ava']]), [], 'nor one that only ends the same')
+  assert.deepEqual(find([], { cwd: 'C:\\Users\\user' }), [], 'claude.exe installed under C:\\Users\\user is not a claude run in it')
+  assert.deepEqual(find([[5916, 4100, T, 'node C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js']], { cwd: 'C:\\Users\\user' }), [])
+  assert.deepEqual(find([[5913, 4100, T, 'claude.exe --add-dir D:\\backup\\C:\\Users\\user\\hoai-agents\\agent-a']]), [], 'nor one that only ends the same')
   assert.deepEqual(find([[5913, 4100, T, 'claude.exe C:\\']], { cwd: 'C:\\' }), [], 'a drive root names no agent folder')
   // A process of record (its last state's claudePid or daemon, its lock holder) that still runs:
   // the claude itself, or the claude above the daemon.

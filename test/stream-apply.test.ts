@@ -90,7 +90,7 @@ test('a poll-row-shaped payload (message envelope) normalizes identically', () =
 test('a hydrated peer target keeps origin while the source stays assistant-authored', () => {
   const agentOrigin = {
     sourceAssistantId: 900,
-    sourceName: 'Data',
+    sourceName: 'Agent-O',
     targetAssistantId: 901,
     peerConversationId: 4595,
     messageId: 47820,
@@ -139,7 +139,7 @@ test('an explicit assistant sender wins over agent origin on a caller-side row',
         senderType: 'agent',
         agentOrigin: {
           sourceAssistantId: 900,
-          sourceName: 'Data',
+          sourceName: 'Agent-O',
           targetAssistantId: 901,
           peerConversationId: 4595,
           messageId: 47820,
@@ -675,7 +675,7 @@ test('stream inbound meta carries peer origin fields as strings', () => {
     backlog: false,
     agentOrigin: {
       sourceAssistantId: 900,
-      sourceName: 'Data',
+      sourceName: 'Agent-O',
       targetAssistantId: 901,
       peerConversationId: 4595,
       messageId: 47820,

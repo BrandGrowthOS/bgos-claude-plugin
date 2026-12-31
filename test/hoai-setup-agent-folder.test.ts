@@ -130,9 +130,9 @@ test('EXIT_SETUP_FOLDER is pinned: a wrapper tells a folder refusal from every o
 test('setupFolderSlug: the installer folder_slug output for the names its own parity guard uses', () => {
   // Expected values were produced by running hoai-install.sh's folder_slug in bash on these names.
   const cases: Array<[string, string]> = [
-    ['Zeus', 'zeus'],
+    ['Agent-L', 'agent-l'],
     ['Mini B', 'mini-b'],
-    ['  Ava  ', 'ava'],
+    ['  Agent-A  ', 'agent-a'],
     ['a__b--c', 'a-b-c'],
     ['UPPER Case.Name', 'upper-case-name'],
     ['\u00c9mile the 2nd', 'mile-the-2nd'],
@@ -148,11 +148,11 @@ test('setupFolderSlug: the installer folder_slug output for the names its own pa
 // -- argument handling -------------------------------------------------------------------------------
 
 test('parseSetupArgs: --agent-name is taken for the folder and never passed on to pairing', () => {
-  assert.deepEqual(parseSetupArgs(['BGOS-EKAG-AG', '--assistant-id', '1313', '--agent-name', 'Zeus']), {
+  assert.deepEqual(parseSetupArgs(['BGOS-EKAG-AG', '--assistant-id', '1313', '--agent-name', 'Agent-L']), {
     ok: true,
     code: 'BGOS-EKAG-AG',
     pairArgs: ['BGOS-EKAG-AG', '--assistant-id', '1313'],
-    agentName: 'Zeus',
+    agentName: 'Agent-L',
   })
   assert.deepEqual(parseSetupArgs(['BGOS-EKAG-AG', '--agent-name=Mini B', '--backend', 'http://x']), {
     ok: true,
@@ -199,13 +199,13 @@ test('from home: makes ~/hoai-agents/agent-<id> before anything else and pairs i
 })
 
 test('from home: --agent-name names the folder and is not passed to pairing', async () => {
-  const h = harness({ agentName: 'Zeus' })
+  const h = harness({ agentName: 'Agent-L' })
   const code = await h.run(['BGOS-EKAG-AG', '--assistant-id', '1313'])
   assert.equal(code, 0)
-  assert.deepEqual(h.mkdirs, [agentDir(h.home, 'zeus')])
-  assert.equal(h.spawns[0]!.options.cwd, agentDir(h.home, 'zeus'))
+  assert.deepEqual(h.mkdirs, [agentDir(h.home, 'agent-l')])
+  assert.equal(h.spawns[0]!.options.cwd, agentDir(h.home, 'agent-l'))
   assert.ok(!h.spawns[0]!.args.includes('--agent-name'))
-  assert.ok(h.prints.includes('[hoai]   cd ~/hoai-agents/zeus && hoai'))
+  assert.ok(h.prints.includes('[hoai]   cd ~/hoai-agents/agent-l && hoai'))
 })
 
 test('from home: a name that leaves no slug falls back to agent-<id>, and no id to my-agent', async () => {
@@ -260,7 +260,7 @@ test('from home: every name up to the limit pinned to others is refused before a
 })
 
 test('from home: the last name, -SETUP_FOLDER_SUFFIX_LIMIT, is still taken when every name before it is pinned', async () => {
-  // Data's review of #480: the refusal test pins every name, so a loop that
+  // The review of #480: the refusal test pins every name, so a loop that
   // stops one short (n < limit) refused it too and survived. Here the last
   // name is free, so only a loop that reaches it takes it.
   const h = harness()
@@ -322,18 +322,18 @@ test('Windows paths: a case-folded home is home, and the folder is joined with b
   // Pure: no disk is touched (the pin reader is a stub and nothing is made), so a Windows path string is safe here.
   const plan = await planSetupFolder({
     pairArgs: ['BGOS-EKAG-AG', '--assistant-id', '1313'],
-    cwd: 'c:\\users\\KC\\',
-    home: 'C:\\Users\\kc',
+    cwd: 'c:\\users\\USER\\',
+    home: 'C:\\Users\\user',
     platform: 'win32',
     readFile: () => null,
   })
-  assert.deepEqual(plan, { kind: 'agent-folder', dir: 'C:\\Users\\kc\\hoai-agents\\agent-1313', name: 'agent-1313' })
+  assert.deepEqual(plan, { kind: 'agent-folder', dir: 'C:\\Users\\user\\hoai-agents\\agent-1313', name: 'agent-1313' })
   const taken = resolveSetupAgentFolder({
-    home: 'C:\\Users\\kc',
+    home: 'C:\\Users\\user',
     assistantId: '1313',
-    readFile: (path: string) => (path === 'C:\\Users\\kc\\hoai-agents\\agent-1313\\.bgos-agent-id' ? '8\r\n' : null),
+    readFile: (path: string) => (path === 'C:\\Users\\user\\hoai-agents\\agent-1313\\.bgos-agent-id' ? '8\r\n' : null),
   })
-  assert.deepEqual(taken, { ok: true, dir: 'C:\\Users\\kc\\hoai-agents\\agent-1313-2', name: 'agent-1313-2', base: 'agent-1313' })
+  assert.deepEqual(taken, { ok: true, dir: 'C:\\Users\\user\\hoai-agents\\agent-1313-2', name: 'agent-1313-2', base: 'agent-1313' })
 })
 
 test('from home: a pairing that fails does not repeat the start line after it', async () => {
@@ -361,12 +361,12 @@ test('from a home reached through a link: still home, and the folder is made thr
 // -- every other folder is exactly as before ---------------------------------------------------------
 
 for (const [label, inHome] of [
-  ['an agent folder', ['hoai-agents', 'ava']],
+  ['an agent folder', ['hoai-agents', 'agent-a']],
   ['a project folder', ['work']],
 ] as const) {
   test(`from ${label}: nothing is made and pairing runs where it was started`, async () => {
     const home = tempHome()
-    const h = harness({ home, cwd: join(home, ...inHome), agentName: 'Zeus' })
+    const h = harness({ home, cwd: join(home, ...inHome), agentName: 'Agent-L' })
     const code = await h.run(['BGOS-EKAG-AG', '--assistant-id', '1313'])
     assert.equal(code, 0)
     assert.deepEqual(h.mkdirs, [])
@@ -386,7 +386,7 @@ test('from a filesystem root: nothing is made, pairing runs there and refuses it
 })
 
 test('from home with --allow-home: the old behaviour, pairing runs in home', async () => {
-  const h = harness({ agentName: 'Zeus' })
+  const h = harness({ agentName: 'Agent-L' })
   const code = await h.run(['BGOS-EKAG-AG', '--assistant-id', '1313', '--allow-home'])
   assert.equal(code, 0)
   assert.deepEqual(h.mkdirs, [])
@@ -406,7 +406,7 @@ test('from home with a flag pairing does not know: no folder is made, pairing re
 test('main: setup gets the terminal folder, the agent name, and the pair argv without --agent-name', async () => {
   const home = tempHome()
   const calls: Array<{ pairArgs: string[]; opts: Record<string, unknown> }> = []
-  const code = await main(['setup', 'BGOS-EKAG-AG', '--assistant-id', '1313', '--agent-name', 'Zeus'], {
+  const code = await main(['setup', 'BGOS-EKAG-AG', '--assistant-id', '1313', '--agent-name', 'Agent-L'], {
     cwd: home,
     home,
     platform: 'linux',
@@ -425,6 +425,6 @@ test('main: setup gets the terminal folder, the agent name, and the pair argv wi
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0]!.pairArgs, ['BGOS-EKAG-AG', '--assistant-id', '1313'])
   assert.equal(calls[0]!.opts.cwd, home)
-  assert.equal(calls[0]!.opts.agentName, 'Zeus')
+  assert.equal(calls[0]!.opts.agentName, 'Agent-L')
   assert.equal(calls[0]!.opts.home, home)
 })

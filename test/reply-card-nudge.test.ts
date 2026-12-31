@@ -65,14 +65,14 @@ const VOICE_PROBABLY_DELIVERED =
 const VOICE_WORDS = [VOICE_SENT, VOICE_AS_TEXT, VOICE_MAYBE_TEXT, 'Voice note requested']
 
 const EMAIL_DRAFT = [
-  'Here is the draft for Sarah, ready to paste:',
+  'Here is the draft for Robin, ready to paste:',
   '',
   '```',
-  'To: sarah.lee@pjprestaurants.com',
-  'Cc: ahmad@pjprestaurants.com',
+  'To: robin.lee@example.com',
+  'Cc: jamie@example.com',
   'Subject: October LTO results and the November plan',
   '',
-  'Hi Sarah,',
+  'Hi Robin,',
   '',
   'The October LTO closed at 4.2 percent over plan across the 38 stores, with the',
   'strongest lift in the Dubai cluster. I have attached the store level sheet.',
@@ -81,7 +81,7 @@ const EMAIL_DRAFT = [
   'delivery apps. Can we review on Tuesday?',
   '',
   'Best,',
-  'Kc',
+  'Riley',
   '```',
 ].join('\n')
 
@@ -98,7 +98,7 @@ const TABLE = [
   'Dubai and Sharjah carried the week; Abu Dhabi is down on delivery.',
 ].join('\n')
 
-const PROSE = 'Done. The sheet is updated and I sent the link to Ahmad. Anything else?'
+const PROSE = 'Done. The sheet is updated and I sent the link to Jamie. Anything else?'
 
 /** The reply case of the tool switch, wrapped in a function of its own. */
 function liftReplyCase(): string {

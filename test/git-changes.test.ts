@@ -261,7 +261,7 @@ function memFs(entries: Record<string, MemEntry>, realpaths: Record<string, stri
   return { fs: fs as unknown as ChangesFs, lstats, reads, events, wholeReads }
 }
 
-const BASE_ENV = { PATH: '/usr/bin', HOME: '/home/kc' }
+const BASE_ENV = { PATH: '/usr/bin', HOME: '/home/user' }
 
 async function collect(
   opts: {
@@ -319,7 +319,7 @@ function emptyAnswer(state: string, folder: string) {
 
 test('a folder that is not a repository answers not_git with its basename', async () => {
   const { result, calls } = await collect({
-    workdir: 'C:\\Users\\kc\\notes',
+    workdir: 'C:\\Users\\user\\notes',
     reply: (args) =>
       same(args, ARGV_TOPLEVEL)
         ? { code: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
@@ -1293,7 +1293,7 @@ test('sends the basename, never the absolute path', async () => {
   const drive = await collect({ workdir: 'D:/billing-export/api', reply: repoReply([[ARGV_TOPLEVEL, ok('D:/billing-export/\n')]]) })
   assert.equal(drive.result.ok && drive.result.payload.folder, 'billing-export')
   const notGit = await collect({
-    workdir: 'C:\\Users\\kc\\agents\\nova\\',
+    workdir: 'C:\\Users\\user\\agents\\nova\\',
     reply: () => ({ code: 128, stderr: 'fatal: not a git repository' }),
   })
   assert.equal(notGit.result.ok && notGit.result.payload.folder, 'nova')

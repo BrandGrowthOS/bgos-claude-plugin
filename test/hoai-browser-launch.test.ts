@@ -159,7 +159,7 @@ test('THE INVARIANT. no pairing env is ever produced without an assistant id', (
   // assistant leaves the relay OFF rather than configuring a guaranteed 400.
   const r = resolveRelayEnv({
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsAll,
     dir: BIN,
@@ -205,7 +205,7 @@ test('resolveRelayEnv: a pre-set HOAI_RELAY_BACKEND_URL wins and the resolver ne
   let ran = false
   const r = resolveRelayEnv({
     env: { HOAI_RELAY_BACKEND_URL: 'https://staging.example', HOAI_RELAY_PAIRING_TOKEN: 'operator-token', PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsAll,
     dir: BIN,
@@ -221,7 +221,7 @@ test('resolveRelayEnv: a pre-set HOAI_RELAY_BACKEND_URL wins and the resolver ne
 })
 
 test('resolveRelayEnv: no bun means no relay, with a reason that names bun', () => {
-  const r = resolveRelayEnv({ env: { PATH: '/usr/bin' }, home: '/home/kc', platform: 'linux', exists: () => false, dir: BIN })
+  const r = resolveRelayEnv({ env: { PATH: '/usr/bin' }, home: '/home/user', platform: 'linux', exists: () => false, dir: BIN })
   assert.equal(r.env, null)
   assert.match(r.reason as string, /bun was not found/)
   assert.equal(r.via, 'no-bun')
@@ -231,7 +231,7 @@ test('resolveRelayEnv: a pairing credentials line becomes the pairing lane, and 
   const calls: any[] = []
   const r = resolveRelayEnv({
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsAll,
     dir: BIN,
@@ -254,7 +254,7 @@ test('resolveRelayEnv: a pairing credentials line becomes the pairing lane, and 
 })
 
 test('resolveRelayEnv: a timeout, a non-zero exit, a spawn error and unparseable output each turn the relay off with a reason', () => {
-  const base = { env: { PATH: '/usr/bin' }, home: '/home/kc', platform: 'linux', exists: existsAll, dir: BIN }
+  const base = { env: { PATH: '/usr/bin' }, home: '/home/user', platform: 'linux', exists: existsAll, dir: BIN }
   const timedOut = resolveRelayEnv({ ...base, spawnSyncImpl: (() => ({ status: null, signal: 'SIGTERM', stdout: '', stderr: '' })) as any })
   assert.equal(timedOut.env, null)
   assert.equal(timedOut.via, 'timeout')
@@ -302,7 +302,7 @@ test('main: the shim is spawned with node, the relay env, inherited stdio, and t
   const errs: string[] = []
   const pending = main([], {
     env: { PATH: '/usr/bin', EXISTING: 'keep-me' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsAll,
     dir: BIN,
@@ -328,7 +328,7 @@ test('main: the shim is spawned with node, the relay env, inherited stdio, and t
 test('main: managed paired launches always enable fresh profile discovery while legacy API credentials cannot select it',async()=>{
   for(const mode of ['pairing','apikey']){
     const {calls,impl}=spawnRecorder()
-    const pending=main([],{env:{HOAI_RELAY_MANAGED:'1',HOAI_RELAY_PROFILE_SYNC:'0'},home:'/home/kc',platform:'linux',exists:existsAll,dir:BIN,nodePath:'/usr/bin/node',spawnImpl:impl,writeErr:()=>{},onSignal:()=>{},spawnSyncImpl:resolverPrinting({backendUrl:'https://api.brandgrowthos.ai',pairingToken:mode==='pairing'?'synthetic-pair':'',apiKey:mode==='apikey'?'synthetic-api':'',assistantId:'42',ownerUserId:'user_owner',contextFile:'/synthetic/private-context.json',mode,complete:true})})
+    const pending=main([],{env:{HOAI_RELAY_MANAGED:'1',HOAI_RELAY_PROFILE_SYNC:'0'},home:'/home/user',platform:'linux',exists:existsAll,dir:BIN,nodePath:'/usr/bin/node',spawnImpl:impl,writeErr:()=>{},onSignal:()=>{},spawnSyncImpl:resolverPrinting({backendUrl:'https://api.brandgrowthos.ai',pairingToken:mode==='pairing'?'synthetic-pair':'',apiKey:mode==='apikey'?'synthetic-api':'',assistantId:'42',ownerUserId:'user_owner',contextFile:'/synthetic/private-context.json',mode,complete:true})})
     assert.equal(calls[0].opts.env.HOAI_RELAY_PROFILE_SYNC,mode==='pairing'?'1':'0')
     assert.equal(calls[0].opts.env.HOAI_RELAY_CONTEXT_FILE,'/synthetic/private-context.json')
     calls[0].child.emit('exit',0,null);assert.equal(await pending,0)
@@ -341,7 +341,7 @@ test('main: on a Node older than 22.12.0 the launcher says so in one plain line 
   for (const [nodeVersion, expectLine] of [['18.20.8', true], ['22.11.9', true], ['22.12.0', false], ['24.16.0', false]] as const) {
     const { calls, impl } = spawnRecorder()
     const errs: string[] = []
-    const pending = main([], { env: { PATH: '/usr/bin' }, home: '/home/kc', platform: 'linux', exists: existsAll, dir: BIN, nodePath: '/usr/bin/node', spawnImpl: impl, writeErr: (t: string) => errs.push(t), onSignal: () => {}, nodeVersion,
+    const pending = main([], { env: { PATH: '/usr/bin' }, home: '/home/user', platform: 'linux', exists: existsAll, dir: BIN, nodePath: '/usr/bin/node', spawnImpl: impl, writeErr: (t: string) => errs.push(t), onSignal: () => {}, nodeVersion,
       spawnSyncImpl: resolverPrinting({ backendUrl: 'https://api.brandgrowthos.ai', pairingToken: 'pair-abc', apiKey: '', assistantId: '7', mode: 'pairing', complete: true }) })
     assert.equal(calls.length, 1, `${nodeVersion}: the shim starts either way`)
     if (expectLine) assert.deepEqual(errs, [`[hoai-browser] This machine runs Node.js ${nodeVersion}, and the HOAI Agent Browser needs Node.js 22.12.0 or newer: install a current Node.js 22 or 24 LTS release from https://nodejs.org, then restart this agent.\n`])
@@ -356,7 +356,7 @@ test('main: an incomplete agent still gets the shim, with no relay env and one s
   const errs: string[] = []
   const pending = main([], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsAll,
     dir: BIN,
@@ -385,7 +385,7 @@ test('THE INVARIANT. a pairing agent with no assistant id spawns the shim with n
   const errs: string[] = []
   const pending = main([], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsAll,
     dir: BIN,
@@ -420,7 +420,7 @@ test('main: an operator HOAI_RELAY_* env reaches the shim exactly as it was set'
   const errs: string[] = []
   const pending = main([], {
     env: { PATH: '/usr/bin', HOAI_RELAY_BACKEND_URL: 'https://staging.example/', HOAI_RELAY_PAIRING_TOKEN: 'operator-token' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsAll,
     dir: BIN,
@@ -442,7 +442,7 @@ test('main: a signal death maps to 128 + n, and SIGTERM is forwarded to the shim
   const handlers: Record<string, () => void> = {}
   const pending = main([], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: () => false,
     dir: BIN,
@@ -464,7 +464,7 @@ test('main: a shim that cannot be spawned reports 1 with a plain line, not a sta
   const errs: string[] = []
   const pending = main([], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: () => false,
     dir: BIN,

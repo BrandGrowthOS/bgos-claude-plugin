@@ -434,7 +434,7 @@ test('server.ts publishes the real daemon state, from the lock holder, and remov
 // ── Finding F1 (mission 104 code review): an agent without the hook rail ────
 //
 // Every turn signal the daemon published came from consumed hook events. A
-// clone agent whose folder registers no BGOS hooks (KC's whole fleet on the M6
+// clone agent whose folder registers no BGOS hooks (the owner's whole fleet on the M6
 // today) therefore published a FRESH file with turnInFlight false, sessionId
 // null and a lastActivityAt frozen at boot or its last inbound, and the
 // watcher's 10 minute window passed in the middle of a long Read/Edit/Task
@@ -447,7 +447,7 @@ const SUB = '1d2e3f4a-5b6c-4d7e-8f90-a1b2c3d4e5f6'
 
 function transcriptFixture() {
   const root = tempDir()
-  const agent = '/Users/kc/agents/vexa'
+  const agent = '/Users/user/agents/agent-q'
   const projectDir = join(root, 'projects', mungeCwd(agent))
   mkdirSync(projectDir, { recursive: true })
   const write = (path: string, atMs: number) => {
@@ -718,9 +718,9 @@ const winExec = (rows: WinRow[] | string, code = 0) => {
   }
   return { exec, calls }
 }
-const DAEMON = winRow(4912, 4800, 'bun.exe', 'C:\\Users\\kc\\.bun\\bin\\bun.exe C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\0.62.0\\server.ts')
-const LAUNCH = winRow(4800, 4700, 'node.exe', '"C:\\Program Files\\nodejs\\node.exe" C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\0.62.0\\bin\\bgos-launch.mjs C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\0.62.0\\server.ts')
-const NATIVE = winRow(4700, 1000, 'claude.exe', '"C:\\Users\\kc\\.local\\bin\\claude.exe" --dangerously-load-development-channels server:bgos')
+const DAEMON = winRow(4912, 4800, 'bun.exe', 'C:\\Users\\user\\.bun\\bin\\bun.exe C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\0.62.0\\server.ts')
+const LAUNCH = winRow(4800, 4700, 'node.exe', '"C:\\Program Files\\nodejs\\node.exe" C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\0.62.0\\bin\\bgos-launch.mjs C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\0.62.0\\server.ts')
+const NATIVE = winRow(4700, 1000, 'claude.exe', '"C:\\Users\\user\\.local\\bin\\claude.exe" --dangerously-load-development-channels server:bgos')
 const EXPLORER = winRow(1000, 900, 'explorer.exe', 'C:\\WINDOWS\\Explorer.EXE')
 
 test('win32: the ancestry is one PowerShell call that follows ParentProcessId up from this process', () => {
@@ -752,7 +752,7 @@ test('win32: the nearest claude.exe ancestor is the claude pid', () => {
 })
 
 test('win32: a node running Claude Code cli.js (the npm install) is a claude, quoted or not', () => {
-  const npm = winRow(4600, 4500, 'node.exe', '"C:\\Program Files\\nodejs\\node.exe"  "C:\\Users\\kc\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js" --resume x')
+  const npm = winRow(4600, 4500, 'node.exe', '"C:\\Program Files\\nodejs\\node.exe"  "C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js" --resume x')
   const shim = winRow(4500, 1000, 'cmd.exe', 'C:\\WINDOWS\\system32\\cmd.exe /d /s /c "claude --resume x"')
   const { exec } = winExec([DAEMON, { ...LAUNCH, ParentProcessId: 4600 }, npm, shim, EXPLORER])
   assert.equal(nearestClaudeAncestorWin32(4912, exec), 4600)

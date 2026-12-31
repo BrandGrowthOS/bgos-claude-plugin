@@ -66,9 +66,9 @@ const fixed = core as unknown as {
   fileMtimeMs?: (path: string) => number | null
 }
 
-const HOME = 'C:\\Users\\mark'
+const HOME = 'C:\\Users\\person'
 const CWD = 'C:\\agents\\888'
-const SCRIPT_DIR = 'C:\\Users\\mark\\.claude\\plugins\\cache\\hoai\\hoai\\0.71.1\\bin'
+const SCRIPT_DIR = 'C:\\Users\\person\\.claude\\plugins\\cache\\hoai\\hoai\\0.71.1\\bin'
 const COMSPEC = 'C:\\Windows\\system32\\cmd.exe'
 const STATE_DIR = `${HOME}\\.bgos-agent\\888`
 const STATUS_PATH = `${STATE_DIR}\\${LAUNCH_STATUS_FILE_NAME}`
@@ -390,9 +390,9 @@ test('posix is unchanged: a marker relaunch is a plain kill, no tree ender', asy
   const done = superviseClaude(BASE_ARGS, {
     platform: 'linux',
     env: { PATH: '/usr/bin' },
-    home: '/home/mark',
+    home: '/home/person',
     cwd: '/agents/888',
-    scriptDir: '/home/mark/bgos-claude-plugin/bin',
+    scriptDir: '/home/person/bgos-claude-plugin/bin',
     readFile: (p: string) => (p === `/agents/888/${FOLDER_PIN_FILE}` ? '888' : files.get(p) ?? null),
     listDir: () => [],
     spawnImpl: ((file: string, args: readonly string[]) => {
@@ -421,7 +421,7 @@ test('posix is unchanged: a marker relaunch is a plain kill, no tree ender', asy
     generateId: () => PIN,
   } as never)
   await waitUntil(() => spawns.length === 1, 'the first launch')
-  files.set('/home/mark/.bgos-agent/888/restart-requested.json', '{}')
+  files.set('/home/person/.bgos-agent/888/restart-requested.json', '{}')
   await waitUntil(() => spawns.length === 2, 'the relaunch')
   assert.equal(spawns[0]!.killed, true)
   assert.deepEqual(treeEnds, [])
@@ -934,7 +934,7 @@ test('a heartbeat in time never asks about the login', async () => {
 
 // -- 5. the detector: the newest login record across every agent of this credential store ----------
 
-const CONFIG = 'C:\\Users\\mark\\.claude'
+const CONFIG = 'C:\\Users\\person\\.claude'
 const PROJECTS = `${CONFIG}\\projects`
 const NOW = T0
 

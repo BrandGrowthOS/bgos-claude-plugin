@@ -2,9 +2,9 @@
  * The session pin: the daemon records the LIVE Claude session it serves into
  * ~/.bgos-agent/<id>/session-id (finding 7, design section 4).
  *
- * WHY (finding 7, Data supervising five real agents on kc-server,
+ * WHY (finding 7, supervising five real agents on server-a,
  * 2026-10-06). `bgos-agent install --always-on` started a FRESH conversation;
- * Ava had to add `--resume <pinned session id>` to each spawn line by hand so
+ * the operator had to add `--resume <pinned session id>` to each spawn line by hand so
  * her agent kept its memory. The product supervisor now runs hoai, which
  * already owns resumption (bin/hoai-core.mjs: resume the pin when its
  * transcript exists, create it with that exact id when it does not, never

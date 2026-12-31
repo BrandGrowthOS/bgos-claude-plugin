@@ -31,7 +31,7 @@ import {
   superviseClaude,
 } from '../bin/hoai-core.mjs'
 
-const CLONE_SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const CLONE_SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 const SUPERVISED = { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '871' }
 
 interface Spawned {
@@ -50,8 +50,8 @@ function exitingChild(code = 0) {
 function launch(platform: 'linux' | 'win32', env: Record<string, string | undefined>) {
   const spawns: Spawned[] = []
   const files = new Map<string, string>()
-  const home = platform === 'win32' ? 'C:\\Users\\kc' : '/home/kc'
-  const cwd = platform === 'win32' ? 'C:\\agents\\athena' : '/agents/athena'
+  const home = platform === 'win32' ? 'C:\\Users\\user' : '/home/user'
+  const cwd = platform === 'win32' ? 'C:\\agents\\agent-a' : '/agents/agent-a'
   const pin = platform === 'win32' ? `${cwd}\\${FOLDER_PIN_FILE}` : `${cwd}/${FOLDER_PIN_FILE}`
   const done = superviseClaude(['--dangerously-skip-permissions'], {
     platform,

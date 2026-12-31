@@ -32,10 +32,10 @@ import {
 } from '../bin/hoai-core.mjs'
 import { buildDeclaredSupervisorBody } from '../lib/update-readiness.ts'
 
-const HOAI_CMD = '/opt/homebrew/bin/node /Users/kc/.claude/plugins/cache/hoai/hoai/0.62.0/bin/hoai-core.mjs'
-const HOME = '/home/kc'
-const CWD = '/agents/athena'
-const SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const HOAI_CMD = '/opt/homebrew/bin/node /Users/user/.claude/plugins/cache/hoai/hoai/0.62.0/bin/hoai-core.mjs'
+const HOME = '/home/user'
+const CWD = '/agents/agent-a'
+const SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 const SUPERVISOR_PATH = `${HOME}/.bgos-agent/871/${SUPERVISOR_FILE_NAME}`
 const BASE = ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'server:bgos']
 const STALE = supervisorFileBody(626, '2026-10-06T00:00:00.000Z')
@@ -205,8 +205,8 @@ const STAMP = '2026-10-06T21:00:00.000Z'
 const STAMP_MS = Date.parse(STAMP)
 const TMUX_OTHER =
   'tmux -f /dev/null -L hoai-913 new-session -d -s hoai-913 -x 200 -y 50 -c /agents/b /bin/sh -c err=$1; shift; exec "$@" 2>>"$err" ' +
-  'hoai-stderr /home/kc/.bgos-agent/913/hoai.err /usr/bin/env HOAI_SUPERVISED=1 HOAI_SUPERVISED_ASSISTANT_ID=913 /opt/homebrew/bin/node ' +
-  '/Users/kc/.claude/plugins/cache/hoai/hoai/0.62.0/bin/hoai-core.mjs'
+  'hoai-stderr /home/user/.bgos-agent/913/hoai.err /usr/bin/env HOAI_SUPERVISED=1 HOAI_SUPERVISED_ASSISTANT_ID=913 /opt/homebrew/bin/node ' +
+  '/Users/user/.claude/plugins/cache/hoai/hoai/0.62.0/bin/hoai-core.mjs'
 
 test('F1: decideSupervisorArming proves the writer: a pid that started after the file was written is reused, whatever it runs', () => {
   const stale = supervisorFileBody(626, STAMP)
@@ -250,7 +250,7 @@ test('F3: decideSupervisorArming: the daemon\'s declared-launcher record refuses
   const body = buildDeclaredSupervisorBody({ declared: { kind: 'launcher', handle: null, restartCommand: null }, pid: 4912, startedAt: STAMP })
   const arm = (proc: { command: string | null; startedAtMs: number | null } | null) =>
     decideSupervisorArming({ existingRaw: body, ownPid: 100, pidAlive: () => true, pidProcess: () => proc } as never)
-  const daemon = 'bun /Users/kc/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts'
+  const daemon = 'bun /Users/user/.claude/plugins/cache/hoai/hoai/0.62.0/server.ts'
   assert.deepEqual(arm({ command: daemon, startedAtMs: STAMP_MS - 2000 }), { arm: false, ownerPid: 4912 })
   assert.deepEqual(arm({ command: null, startedAtMs: STAMP_MS - 2000 }), { arm: false, ownerPid: 4912 })
   assert.deepEqual(arm({ command: daemon, startedAtMs: STAMP_MS + 3_600_000 }), { arm: true, reclaimedStale: true })

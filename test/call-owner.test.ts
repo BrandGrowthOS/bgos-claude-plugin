@@ -6,7 +6,7 @@
  * Coverage:
  *   - Minimal body (assistantId only).
  *   - chatId inclusion / omission (finite vs undefined/null/NaN).
- *   - reason normalization: the ring-screen rule (Kc, 2026-09-03). One or
+ *   - reason normalization: the ring-screen rule (the owner, 2026-09-03). One or
  *     two plain sentences, at most 140 characters, no markdown or line
  *     breaks, cut at a word boundary, never an added ellipsis. The backend
  *     applies the same rule (BGOS backend/src/voice/call-reason.ts); the
@@ -116,8 +116,8 @@ test('buildCallOwnerBody: newlines and whitespace runs collapse to single spaces
 
 test('buildCallOwnerBody: markdown emphasis, code ticks and leading list markers are stripped', () => {
   assert.deepEqual(
-    buildCallOwnerBody({ assistantId: 900, reason: '**Standup** in _five_ with `Ava`' }),
-    { assistantId: 900, reason: 'Standup in five with Ava' },
+    buildCallOwnerBody({ assistantId: 900, reason: '**Standup** in _five_ with `Dana`' }),
+    { assistantId: 900, reason: 'Standup in five with Dana' },
   )
   assert.deepEqual(
     buildCallOwnerBody({ assistantId: 900, reason: '- Review the deck' }),

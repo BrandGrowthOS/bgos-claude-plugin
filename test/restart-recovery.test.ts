@@ -10,10 +10,10 @@
  * no cursor at all, and the restart hands the new session nothing.
  *
  * THE CLEAN EXEMPLAR, and it is why this is not a corner case. On 2026-09-24
- * Argus's session was running on an account that had hit its weekly limit. KC
+ * one agent's session was running on an account that had hit its weekly limit. The owner
  * wrote at 14:29:00Z; the daemon forwarded it; every model call the session
  * made was refused, including the reply overdue nudge and the liveness probe.
- * It was restarted at 14:49:46Z, came up, and SAT IDLE with KC's question still
+ * It was restarted at 14:49:46Z, came up, and SAT IDLE with that question still
  * unanswered, because the restart was given nothing. It answered at 14:53:45Z
  * only after a person noticed and asked again. A shared account running out is
  * a fleet wide event, so every message that arrives during one is consumed by a
@@ -59,7 +59,7 @@ const recover = (rows: FirstPollRow[], lastSeen: number, maxForward = 10) =>
 
 // ── The case this exists for ─────────────────────────────────────────────────
 
-test('the Argus case: a consumed, unanswered message below the cursor comes back', () => {
+test('the 2026-09-24 case: a consumed, unanswered message below the cursor comes back', () => {
   // The cursor advanced past 42 when it was forwarded. Nothing answered it.
   const rows = [row(40, 'user'), row(41, 'assistant'), row(42, 'user')]
   assert.deepEqual(recover(rows, 42), [42])
@@ -218,16 +218,16 @@ test('the recovery runs on the BOOT poll only, and its result is framed as backl
   )
 })
 
-// ── Email is read, not answered (Data, 2026-12-14) ──────────────────────────
+// ── Email is read, not answered (2026-12-14) ──────────────────────────
 //
 // An agent's email chat stores inbound mail as sender 'user', the person
 // shape, and an agent rightly answers no newsletter. So a mail the previous
 // session was already handed sat "unanswered" below the cursor, and every
-// restart offered it again as backlog (Ava 871, chat 20396, message 382428).
+// restart offered it again as backlog (agent 871, chat 20396, message 382428).
 // Mail that came in while the agent was down sits ABOVE the cursor and is the
 // delta path's row; it still arrives.
 //
-// ONLY MAIL THE SESSION WAS HANDED (Data's review of #479): socket delivery
+// ONLY MAIL THE SESSION WAS HANDED (the review of #479): socket delivery
 // moves the cursor before the card is written, and a card held for an owner
 // turn can be dropped on exit. That mail sits below the cursor and was never
 // handed, so it must come back. `emailHanded` is true only for an id in the

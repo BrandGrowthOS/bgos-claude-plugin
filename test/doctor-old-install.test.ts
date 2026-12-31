@@ -1,6 +1,6 @@
 /**
  * "The doctor fails on Node 26" (HOAI board row 05893eed, finding B; the
- * Helper production test on KC's MacBook, 2026-11-12).
+ * Helper production test on the owner's MacBook, 2026-11-12).
  *
  * The doctor's row read: `MCP handshake (initialize): server exited (code 1)
  * before answering initialize ... Node.js v26.0.0`. Node 26 was not the cause.
@@ -99,7 +99,7 @@ test('B: a server that crashes shows node\'s error line, never only the version 
   }
 })
 
-// Round 2 (Data, finding 4): the FIRST Error line won, so a harmless error
+// Round 2 (review finding 4): the FIRST Error line won, so a harmless error
 // logged early hid the reason the server exited, which base still showed.
 test('B: an early harmless error never hides the reason the server exited', async () => {
   assert.equal(

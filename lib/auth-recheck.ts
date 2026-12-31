@@ -4,7 +4,7 @@
  *
  * The daemon resolves auth exactly ONCE at startup (server.ts freezes AUTH),
  * and the boot log line then masquerades as current truth for the whole
- * process lifetime. On kc-server an agent kept printing a pairing-file
+ * process lifetime. On server-a an agent kept printing a pairing-file
  * resolution from a boot that preceded TWO rewrites of the file underneath
  * it. This module re-runs the same pure resolveCredentialsPath + resolveAuth
  * logic on a slow cadence, compares the OUTCOME (mode, source, assistantId,

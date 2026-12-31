@@ -55,7 +55,7 @@ import {
   supervisedServiceId,
 } from '../bin/hoai-core.mjs'
 
-const CLONE_SCRIPT_DIR = '/home/kc/bgos-claude-plugin/bin'
+const CLONE_SCRIPT_DIR = '/home/user/bgos-claude-plugin/bin'
 const SUPERVISED = { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '900' }
 
 test('isSupervisedLaunch and supervisedServiceId: exactly "1", and digits only', () => {
@@ -72,13 +72,13 @@ test('supervised expect script: fail-count settle first, then spawn, trap, the s
   const script = buildGateAutoAcceptExpect({
     claudePath: 'claude',
     args: ['--dangerously-skip-permissions', '--resume', 'abc'],
-    supervised: { stateDir: '/home/kc/.bgos-agent/900', interactive: false, compact: 'compact=off reason=no-tmux' },
+    supervised: { stateDir: '/home/user/.bgos-agent/900', interactive: false, compact: 'compact=off reason=no-tmux' },
   })
   assert.ok(script.includes(block), 'the shared block, byte for byte')
   const pre = script.slice(0, script.indexOf(block))
   const tail = script.slice(script.indexOf(block) + block.length)
   // run.sh's fail count drives the extra settle (a launch that lost the startup race waits longer next time).
-  assert.match(pre, /set hoai_statedir "\/home\/kc\/\.bgos-agent\/900"/)
+  assert.match(pre, /set hoai_statedir "\/home\/user\/\.bgos-agent\/900"/)
   assert.match(pre, /set hoai_extra_settle 0/)
   assert.match(pre, /open "\$hoai_statedir\/failcount"/)
   assert.match(pre, /\$hoai_fails >= 5 \? 10 : 2 \* \$hoai_fails/)
@@ -753,7 +753,7 @@ test('hostHasExpect: the well-known paths AND every PATH directory, because the 
   // A Nix or Linuxbrew expect, found only through PATH: refusing it as "expect-missing" would
   // keep an agent down on a host where the installer had just found it.
   assert.equal(
-    hostHasExpect({ platform: 'linux', env: { PATH: '/home/kc/.nix-profile/bin:/usr/bin' }, exists: only(['/home/kc/.nix-profile/bin/expect']) }),
+    hostHasExpect({ platform: 'linux', env: { PATH: '/home/user/.nix-profile/bin:/usr/bin' }, exists: only(['/home/user/.nix-profile/bin/expect']) }),
     true,
   )
   assert.equal(hostHasExpect({ platform: 'linux', env: { PATH: '/a:/b' }, exists: only([]) }), false)

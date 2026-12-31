@@ -1,7 +1,7 @@
 /**
  * WHO may answer a plan card, and what happens to a tap from anyone else.
  *
- * THE DEFECT (Data's blocker on #150). `applyPlanAnswer` took no clicker id,
+ * THE DEFECT (the reviewer's blocker on #150). `applyPlanAnswer` took no clicker id,
  * while the permission intake beside it has always passed `clickerUserId` and
  * applied #142's rule. So on a SHARED assistant any person who could see the
  * chat could tap Go ahead on a plan proposed to someone else, and the agent was

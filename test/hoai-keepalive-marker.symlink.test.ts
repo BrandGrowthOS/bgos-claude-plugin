@@ -1,8 +1,8 @@
 /**
  * Board bbbf3438: a connector update reported agent_deaf_after_update for an
  * agent it never restarted. The keepalive launcher (run.sh) calls
- * bin/hoai-keepalive-marker.mjs through an ALIASED path (/Users/fitecho is the
- * same directory as /Users/bgos). The script's main-guard compared the
+ * bin/hoai-keepalive-marker.mjs through an ALIASED path (/Users/alias is the
+ * same directory as /Users/real). The script's main-guard compared the
  * module's resolved URL with the alias in argv[1], so main() never ran: exit 0,
  * no output, keepalive.json never refreshed, and the update had no live
  * session to restart.

@@ -1,7 +1,7 @@
 /**
  * THE CHECK UP IS ANSWERED BY A RUNNING DAEMON (BGOS board row 01a16795).
  *
- * Production, 2026-10-23 07:04:30Z: KC ran the check up for Cho (pairing 144,
+ * Production, 2026-10-23 07:04:30Z: the owner ran the check up for one agent (pairing 144,
  * plugin 0.74.0, online). POST /api/v1/integrations/pairings/144/doctor
  * answered 200, the backend emitted `doctor_rpc` to the pairing room, and no
  * POST doctor-rpc/:rpcId/ack or /result ever arrived: the daemon had no
@@ -129,16 +129,16 @@ test('a doctor_rpc frame from the backend is acked and answered by the running d
     io.emit('doctor_rpc', { rpcId: 'not-mine', op: 'run', assistantId: 7, payload: {} })
     // The frame exactly as DoctorRpcService.start builds it today.
     const sentAt = Date.now()
-    io.emit('doctor_rpc', { rpcId: 'rpc-cho', op: 'run', payload: {} })
+    io.emit('doctor_rpc', { rpcId: 'rpc-one', op: 'run', payload: {} })
 
-    await waitQuietly(() => posts.some((p) => p.path === 'integrations/doctor-rpc/rpc-cho/result'), 15_000)
+    await waitQuietly(() => posts.some((p) => p.path === 'integrations/doctor-rpc/rpc-one/result'), 15_000)
     const tail = `\nposts: ${JSON.stringify(posts)}\nstderr tail:\n${stderr.slice(-15).join('\n')}`
 
-    const ack = posts.find((p) => p.path === 'integrations/doctor-rpc/rpc-cho/ack')
+    const ack = posts.find((p) => p.path === 'integrations/doctor-rpc/rpc-one/ack')
     assert.ok(ack, `no ack arrived (the production silence)${tail}`)
     assert.ok(ack.at - sentAt < BACKEND_ACK_DEADLINE_MS, `the ack missed the backend's 10 s deadline${tail}`)
 
-    const result = posts.find((p) => p.path === 'integrations/doctor-rpc/rpc-cho/result')
+    const result = posts.find((p) => p.path === 'integrations/doctor-rpc/rpc-one/result')
     assert.ok(result, `no result arrived${tail}`)
     const body = result.body as { ok: boolean; payload?: { result: string; checks: Array<Record<string, string>> } }
     assert.equal(body.ok, true)
@@ -159,7 +159,7 @@ test('a doctor_rpc frame from the backend is acked and answered by the running d
       `a frame for another agent was answered${tail}`,
     )
     assert.equal(
-      posts.filter((p) => p.path === 'integrations/doctor-rpc/rpc-cho/result').length,
+      posts.filter((p) => p.path === 'integrations/doctor-rpc/rpc-one/result').length,
       1,
       'one result per frame',
     )

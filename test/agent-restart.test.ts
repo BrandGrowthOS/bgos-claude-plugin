@@ -31,20 +31,20 @@ import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeAgentTasks } from './helpers/fake-agent-tasks.ts'
 
 const SESSION = '11111111-1111-4111-8111-111111111111'
-const ROOT = '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3'
-const WIN_ROOT = 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.38.3'
+const ROOT = '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3'
+const WIN_ROOT = 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.38.3'
 
 function agentRow(overrides: Record<string, unknown> = {}) {
   return {
     assistantId: '912',
-    cwd: '/home/kc/hoai-agents/ava',
+    cwd: '/home/user/hoai-agents/agent-a',
     recipe: {
       schemaVersion: 1,
       assistantId: '912',
-      cwd: '/home/kc/hoai-agents/ava',
+      cwd: '/home/user/hoai-agents/agent-a',
       argv: ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'plugin:hoai@hoai'],
       installMethod: 'marketplace',
-      pluginRoot: '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.2',
+      pluginRoot: '/home/user/.claude/plugins/cache/hoai/hoai/0.38.2',
       node: '/usr/local/bin/node',
       startedAt: '2026-08-25T00:00:00.000Z',
       launcher: 'hoai',
@@ -54,10 +54,10 @@ function agentRow(overrides: Record<string, unknown> = {}) {
     running: false,
     serviceFile: null,
     sessionId: SESSION,
-    stateDir: '/home/kc/.bgos-agent/912',
-    pluginStateDir: '/home/kc/.bgos-plugin-state/912',
-    liveMarkerPath: '/home/kc/.bgos-plugin-state/912/channel-live.json',
-    credentialsPath: '/home/kc/.bgos-agent/credentials-912.json',
+    stateDir: '/home/user/.bgos-agent/912',
+    pluginStateDir: '/home/user/.bgos-plugin-state/912',
+    liveMarkerPath: '/home/user/.bgos-plugin-state/912/channel-live.json',
+    credentialsPath: '/home/user/.bgos-agent/credentials-912.json',
     notes: [],
     ...overrides,
   }
@@ -95,7 +95,7 @@ function recordingExec(code = 0, stderr = '', readBack: ((file: string, args: re
 
 /**
  * What a real host answers when a canonical agent service is read back before its restart
- * (lib/agent-service.mjs readBackAgentService, board row d6198bb6): THIS HOME's (/home/kc, the
+ * (lib/agent-service.mjs readBackAgentService, board row d6198bb6): THIS HOME's (/home/user, the
  * rows' state dir) own registration of agent 912 under the name asked for. darwin: the
  * `launchctl print gui/<uid>/<label>` shape test/helpers/fake-service-host.ts prints (its plist
  * path, HOME and run.sh name the HOME); linux: `systemctl --user show` (its fragment under
@@ -110,20 +110,20 @@ function ownServiceReadBack(file: string, args: readonly string[]): ExecAnswer |
       [
         `${target} = {`,
         '\tactive count = 1',
-        `\tpath = /home/kc/Library/LaunchAgents/${label}.plist`,
+        `\tpath = /home/user/Library/LaunchAgents/${label}.plist`,
         '\ttype = LaunchAgent',
         '\tstate = running',
         '',
         '\tprogram = /bin/bash',
         '\targuments = {',
         '\t\t/bin/bash',
-        '\t\t/home/kc/.bgos-agent/912/run.sh',
+        '\t\t/home/user/.bgos-agent/912/run.sh',
         '\t}',
         '',
-        '\tworking directory = /home/kc/hoai-agents/ava',
+        '\tworking directory = /home/user/hoai-agents/agent-a',
         '',
         '\tenvironment = {',
-        '\t\tHOME => /home/kc',
+        '\t\tHOME => /home/user',
         `\t\tXPC_SERVICE_NAME => ${label}`,
         '\t}',
         '}',
@@ -133,34 +133,34 @@ function ownServiceReadBack(file: string, args: readonly string[]): ExecAnswer |
   }
   if (file === 'systemctl' && args[0] === '--user' && args[1] === 'show') {
     const unit = String(args.at(-1))
-    return ok(['LoadState=loaded', 'ActiveState=active', `FragmentPath=/home/kc/.config/systemd/user/${unit}.service`, 'WorkingDirectory=/home/kc/hoai-agents/ava', 'Environment=HOME=/home/kc', ''].join('\n'))
+    return ok(['LoadState=loaded', 'ActiveState=active', `FragmentPath=/home/user/.config/systemd/user/${unit}.service`, 'WorkingDirectory=/home/user/hoai-agents/agent-a', 'Environment=HOME=/home/user', ''].join('\n'))
   }
   return null
 }
 
 /**
- * The unit file bin/bgos-agent writes (install_systemd) for agent 912 installed from /home/kc, at
+ * The unit file bin/bgos-agent writes (install_systemd) for agent 912 installed from /home/user, at
  * the FragmentPath ownServiceReadBack names for `unit`: the read-back reads the HOME and run.sh from
  * this file (readProbe, agentServiceRecord), as on a real host, not from the Environment= property.
  */
 function ownUnitFile(unit: string): Record<string, string> {
   return {
-    [`/home/kc/.config/systemd/user/${unit}.service`]: [
+    [`/home/user/.config/systemd/user/${unit}.service`]: [
       '[Unit]',
       'Description=BGOS Claude Code agent 912',
       'StartLimitIntervalSec=0',
       '',
       '[Service]',
       'Type=simple',
-      'WorkingDirectory=/home/kc/hoai-agents/ava',
-      'ExecStart=/bin/bash "/home/kc/.bgos-agent/912/run.sh"',
+      'WorkingDirectory=/home/user/hoai-agents/agent-a',
+      'ExecStart=/bin/bash "/home/user/.bgos-agent/912/run.sh"',
       'Restart=always',
       'RestartSec=10',
       'Environment=PATH=/usr/local/bin:/usr/bin:/bin',
-      'Environment=HOME=/home/kc',
+      'Environment=HOME=/home/user',
       'Environment=TERM=xterm-256color',
-      'Environment=USER=kc',
-      'Environment=LOGNAME=kc',
+      'Environment=USER=user',
+      'Environment=LOGNAME=user',
       'Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1',
       'StandardOutput=journal',
       'StandardError=journal',
@@ -223,53 +223,53 @@ test('serviceRestartCommand: immediate kickstart -k (darwin) / systemctl --user 
 })
 
 test('recipeLaunchCommand posix: tmux when available (detached session named hoai-<id>, -c cwd, one shell-quoted command)', () => {
-  const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/kc/hoai-agents/ava', nodePath: '/usr/local/bin/node', pluginRoot: ROOT, hasTmux: true, hasScript: true })
+  const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/user/hoai-agents/agent-a', nodePath: '/usr/local/bin/node', pluginRoot: ROOT, hasTmux: true, hasScript: true })
   assert.deepEqual(cmd, {
     how: 'recipe-tmux',
     file: 'tmux',
-    args: ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`],
-    spawnOpts: { cwd: '/home/kc/hoai-agents/ava', windowsHide: true },
+    args: ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/user/hoai-agents/agent-a', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`],
+    spawnOpts: { cwd: '/home/user/hoai-agents/agent-a', windowsHide: true },
   })
   assertNoSessionArgs(cmd!.args)
 })
 
 test('recipeLaunchCommand darwin: script -q /dev/null node core when no tmux', () => {
-  const cmd = recipeLaunchCommand({ platform: 'darwin', assistantId: '912', cwd: '/Users/kc/ava', nodePath: '/opt/homebrew/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: true })
+  const cmd = recipeLaunchCommand({ platform: 'darwin', assistantId: '912', cwd: '/Users/user/agent-a', nodePath: '/opt/homebrew/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: true })
   assert.deepEqual(cmd, {
     how: 'recipe-script',
     file: 'script',
     args: ['-q', '/dev/null', '/opt/homebrew/bin/node', `${ROOT}/bin/hoai-core.mjs`],
-    spawnOpts: { cwd: '/Users/kc/ava', windowsHide: true },
+    spawnOpts: { cwd: '/Users/user/agent-a', windowsHide: true },
   })
 })
 
 test('recipeLaunchCommand linux: script -qc "<node> <core>" /dev/null when no tmux', () => {
-  const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/kc/ava', nodePath: '/usr/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: true })
+  const cmd = recipeLaunchCommand({ platform: 'linux', assistantId: '912', cwd: '/home/user/agent-a', nodePath: '/usr/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: true })
   assert.deepEqual(cmd, {
     how: 'recipe-script',
     file: 'script',
     args: ['-qc', `'/usr/bin/node' '${ROOT}/bin/hoai-core.mjs'`, '/dev/null'],
-    spawnOpts: { cwd: '/home/kc/ava', windowsHide: true },
+    spawnOpts: { cwd: '/home/user/agent-a', windowsHide: true },
   })
 })
 
 test('recipeLaunchCommand posix: no tmux and no script is null, never a visible Terminal or terminal emulator (every agent starts hidden)', () => {
   for (const platform of ['darwin', 'linux']) {
     assert.equal(
-      recipeLaunchCommand({ platform, assistantId: '912', cwd: '/home/kc/ava', nodePath: '/usr/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: false, hasCommand: () => true } as any),
+      recipeLaunchCommand({ platform, assistantId: '912', cwd: '/home/user/agent-a', nodePath: '/usr/bin/node', pluginRoot: ROOT, hasTmux: false, hasScript: false, hasCommand: () => true } as any),
       null,
       platform,
     )
   }
 })
 
-const WIN_STATE = 'C:\\Users\\kc\\.bgos-agent\\912'
+const WIN_STATE = 'C:\\Users\\user\\.bgos-agent\\912'
 
 test('recipeLaunchCommand win32: wscript //B <statedir>\\launch-hidden.vbs starts node <core> once in a HIDDEN console (style 0, no wait), unattended as this agent; never cmd /k', () => {
   const cmd = recipeLaunchCommand({
     platform: 'win32',
     assistantId: '912',
-    cwd: 'C:\\Users\\kc\\hoai-agents\\ava',
+    cwd: 'C:\\Users\\user\\hoai-agents\\agent-a',
     nodePath: 'C:\\Program Files\\nodejs\\node.exe',
     pluginRoot: WIN_ROOT,
     stateDir: WIN_STATE,
@@ -280,11 +280,11 @@ test('recipeLaunchCommand win32: wscript //B <statedir>\\launch-hidden.vbs start
     how: 'recipe-hidden',
     file: 'wscript.exe',
     args: ['//B', launcher],
-    spawnOpts: { cwd: 'C:\\Users\\kc\\hoai-agents\\ava', windowsHide: true },
+    spawnOpts: { cwd: 'C:\\Users\\user\\hoai-agents\\agent-a', windowsHide: true },
     files: [
       {
         path: launcher,
-        content: hiddenLauncherVbs({ assistantId: '912', cwd: 'C:\\Users\\kc\\hoai-agents\\ava', nodePath: 'C:\\Program Files\\nodejs\\node.exe', corePath: `${WIN_ROOT}\\bin\\hoai-core.mjs` }),
+        content: hiddenLauncherVbs({ assistantId: '912', cwd: 'C:\\Users\\user\\hoai-agents\\agent-a', nodePath: 'C:\\Program Files\\nodejs\\node.exe', corePath: `${WIN_ROOT}\\bin\\hoai-core.mjs` }),
       },
     ],
   })
@@ -300,7 +300,7 @@ test('recipeLaunchCommand win32: wscript //B <statedir>\\launch-hidden.vbs start
       'Set env = shell.Environment("PROCESS")',
       'env("HOAI_SUPERVISED") = "1"',
       'env("HOAI_SUPERVISED_ASSISTANT_ID") = "912"',
-      'shell.CurrentDirectory = "C:\\Users\\kc\\hoai-agents\\ava"',
+      'shell.CurrentDirectory = "C:\\Users\\user\\hoai-agents\\agent-a"',
       `shell.Run """C:\\Program Files\\nodejs\\node.exe"" ""${WIN_ROOT}\\bin\\hoai-core.mjs""", 0, False`,
       '',
     ].join('\r\n'),
@@ -309,13 +309,13 @@ test('recipeLaunchCommand win32: wscript //B <statedir>\\launch-hidden.vbs start
   // A double quote cannot be embedded in the launch line; a percent sign in it would be expanded by WshShell.Run.
   for (const bad of [{ cwd: 'C:\\x"y' }, { nodePath: 'C:\\x"y\\node.exe' }, { nodePath: 'C:\\%TEMP%\\node.exe' }, { pluginRoot: 'C:\\a%b' }]) {
     assert.equal(
-      recipeLaunchCommand({ platform: 'win32', assistantId: '912', cwd: 'C:\\Users\\kc\\ava', nodePath: 'node', pluginRoot: WIN_ROOT, stateDir: WIN_STATE, ...bad } as any),
+      recipeLaunchCommand({ platform: 'win32', assistantId: '912', cwd: 'C:\\Users\\user\\agent-a', nodePath: 'node', pluginRoot: WIN_ROOT, stateDir: WIN_STATE, ...bad } as any),
       null,
       JSON.stringify(bad),
     )
   }
   // No state dir to hold the launch file: no launch.
-  assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '912', cwd: 'C:\\Users\\kc\\ava', nodePath: 'node', pluginRoot: WIN_ROOT } as any), null)
+  assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '912', cwd: 'C:\\Users\\user\\agent-a', nodePath: 'node', pluginRoot: WIN_ROOT } as any), null)
 })
 
 test('hiddenLauncherVbs: a non-ASCII folder or plugin root is written as pure ASCII (WSH reads a .vbs as ANSI)', () => {
@@ -331,8 +331,8 @@ test('restartAgent: launcher-live writes the restart marker ({}) and nothing els
   const { spawns, spawnDetached } = recordingSpawn()
   const { calls, exec } = recordingExec()
   const result = await restartAgent(agentRow({ supervisor: 'launcher-live', running: true }), { ...BASE_DEPS, platform: 'linux', fs, exec, spawnDetached })
-  assert.deepEqual(result, { ok: true, how: 'marker', message: 'restart marker written; the live hoai launcher relaunches the agent as itself', detail: { path: '/home/kc/.bgos-agent/912/restart-requested.json' } })
-  assert.equal(fs.files.get('/home/kc/.bgos-agent/912/restart-requested.json'), '{}')
+  assert.deepEqual(result, { ok: true, how: 'marker', message: 'restart marker written; the live hoai launcher relaunches the agent as itself', detail: { path: '/home/user/.bgos-agent/912/restart-requested.json' } })
+  assert.equal(fs.files.get('/home/user/.bgos-agent/912/restart-requested.json'), '{}')
   assert.equal(spawns.length, 0)
   assert.equal(calls.length, 0)
 })
@@ -380,8 +380,8 @@ test('restartAgent: recipe-only on linux launches node <CURRENT pluginRoot>/bin/
   assert.equal(result.how, 'recipe-tmux')
   assert.equal(spawns.length, 1)
   assert.equal(spawns[0]!.file, 'tmux')
-  assert.deepEqual(spawns[0]!.args, ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/kc/hoai-agents/ava', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`])
-  assert.equal(spawns[0]!.opts.cwd, '/home/kc/hoai-agents/ava')
+  assert.deepEqual(spawns[0]!.args, ['new-session', '-d', '-s', 'hoai-912', '-c', '/home/user/hoai-agents/agent-a', `'/usr/local/bin/node' '${ROOT}/bin/hoai-core.mjs'`])
+  assert.equal(spawns[0]!.opts.cwd, '/home/user/hoai-agents/agent-a')
   assert.equal(spawns[0]!.args.join(' ').includes('0.38.2'), false, 'the recipe plugin root (old version) must not be used')
   assertNoSessionArgs(spawns[0]!.args)
 })
@@ -390,8 +390,8 @@ test('restartAgent: recipe-only on win32 writes the hidden launcher into the age
   const { spawns, spawnDetached } = recordingSpawn()
   const fs = memoryFs()
   const agent = agentRow({
-    cwd: 'C:\\Users\\kc\\hoai-agents\\ava',
-    recipe: { ...agentRow().recipe, cwd: 'C:\\Users\\kc\\hoai-agents\\ava', pluginRoot: WIN_ROOT, node: 'C:\\Program Files\\nodejs\\node.exe' },
+    cwd: 'C:\\Users\\user\\hoai-agents\\agent-a',
+    recipe: { ...agentRow().recipe, cwd: 'C:\\Users\\user\\hoai-agents\\agent-a', pluginRoot: WIN_ROOT, node: 'C:\\Program Files\\nodejs\\node.exe' },
     stateDir: WIN_STATE,
   })
   const deps = { ...BASE_DEPS, platform: 'win32', pluginRoot: WIN_ROOT, nodePath: 'C:\\Program Files\\nodejs\\node.exe', exec: recordingExec().exec }
@@ -401,7 +401,7 @@ test('restartAgent: recipe-only on win32 writes the hidden launcher into the age
   assert.equal(spawns.length, 1)
   assert.equal(spawns[0]!.file, 'wscript.exe')
   assert.deepEqual(spawns[0]!.args, ['//B', `${WIN_STATE}\\launch-hidden.vbs`])
-  assert.deepEqual(spawns[0]!.opts, { cwd: 'C:\\Users\\kc\\hoai-agents\\ava', windowsHide: true, env: {} })
+  assert.deepEqual(spawns[0]!.opts, { cwd: 'C:\\Users\\user\\hoai-agents\\agent-a', windowsHide: true, env: {} })
   const vbs = fs.files.get(`${WIN_STATE}\\launch-hidden.vbs`)!
   const code = vbs.split('\r\n').filter((l) => !l.startsWith("'"))
   assert.equal(code.at(-2), `shell.Run """C:\\Program Files\\nodejs\\node.exe"" ""${WIN_ROOT}\\bin\\hoai-core.mjs""", 0, False`, 'style 0, no wait')
@@ -423,7 +423,7 @@ test('restartAgent: recipe-only falls back to the recipe node/pluginRoot when de
   const { spawns, spawnDetached } = recordingSpawn()
   const result = await restartAgent(agentRow(), { platform: 'darwin', env: {}, now: Date.now, uid: 501, fs: memoryFs(), exec: recordingExec().exec, spawnDetached, hasTmux: false, hasScript: true })
   assert.equal(result.how, 'recipe-script')
-  assert.deepEqual(spawns[0]!.args, ['-q', '/dev/null', '/usr/local/bin/node', '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.2/bin/hoai-core.mjs'])
+  assert.deepEqual(spawns[0]!.args, ['-q', '/dev/null', '/usr/local/bin/node', '/home/user/.claude/plugins/cache/hoai/hoai/0.38.2/bin/hoai-core.mjs'])
 })
 
 test('restartAgent: a spawn failure is a named failure; no pty or terminal is a named failure', async () => {
@@ -435,7 +435,7 @@ test('restartAgent: a spawn failure is a named failure; no pty or terminal is a 
   assert.equal(failed.how, 'recipe-tmux')
   assert.match(failed.message, /spawn tmux ENOENT/)
   const nothing = await restartAgent(agentRow(), { ...BASE_DEPS, platform: 'linux', fs: memoryFs(), exec: recordingExec().exec, spawnDetached: recordingSpawn().spawnDetached, hasTmux: false, hasScript: false, hasCommand: () => false })
-  assert.deepEqual(nothing, { ok: false, how: 'none', message: 'no_pty_available: install tmux (preferred) or script, or start the agent by hand: cd /home/kc/hoai-agents/ava && hoai' })
+  assert.deepEqual(nothing, { ok: false, how: 'none', message: 'no_pty_available: install tmux (preferred) or script, or start the agent by hand: cd /home/user/hoai-agents/agent-a && hoai' })
 })
 
 test('restartAgent: no supervisor and no usable recipe is manual_restart_required, nothing spawned', async () => {
@@ -446,25 +446,25 @@ test('restartAgent: no supervisor and no usable recipe is manual_restart_require
 })
 
 test("envForRecipe: the relaunch carries the AGENT's claudeConfigDir, and drops the watcher's when the recipe has none", () => {
-  assert.deepEqual(envForRecipe({ CLAUDE_CONFIG_DIR: '/home/kc/.claude-a', PATH: 'x' }, { claudeConfigDir: '/home/kc/.claude-b' }), { CLAUDE_CONFIG_DIR: '/home/kc/.claude-b', PATH: 'x' })
-  assert.deepEqual(envForRecipe({ CLAUDE_CONFIG_DIR: '/home/kc/.claude-a', PATH: 'x' }, { claudeConfigDir: null }), { PATH: 'x' })
+  assert.deepEqual(envForRecipe({ CLAUDE_CONFIG_DIR: '/home/user/.claude-a', PATH: 'x' }, { claudeConfigDir: '/home/user/.claude-b' }), { CLAUDE_CONFIG_DIR: '/home/user/.claude-b', PATH: 'x' })
+  assert.deepEqual(envForRecipe({ CLAUDE_CONFIG_DIR: '/home/user/.claude-a', PATH: 'x' }, { claudeConfigDir: null }), { PATH: 'x' })
   assert.deepEqual(envForRecipe({ PATH: 'x' }, null), { PATH: 'x' })
 })
 
 test("restartAgent: a recipe relaunch runs under the recipe's CLAUDE_CONFIG_DIR, never the watcher's", async () => {
   const { spawns, spawnDetached } = recordingSpawn()
-  const agent = agentRow({ recipe: { ...agentRow().recipe, claudeConfigDir: '/home/kc/.claude-b' } })
-  const result = await restartAgent(agent, { ...BASE_DEPS, env: { CLAUDE_CONFIG_DIR: '/home/kc/.claude-a', PATH: '/usr/bin' }, platform: 'linux', fs: memoryFs(), exec: recordingExec().exec, spawnDetached, hasTmux: true, hasScript: true })
+  const agent = agentRow({ recipe: { ...agentRow().recipe, claudeConfigDir: '/home/user/.claude-b' } })
+  const result = await restartAgent(agent, { ...BASE_DEPS, env: { CLAUDE_CONFIG_DIR: '/home/user/.claude-a', PATH: '/usr/bin' }, platform: 'linux', fs: memoryFs(), exec: recordingExec().exec, spawnDetached, hasTmux: true, hasScript: true })
   assert.equal(result.ok, true, result.message)
-  assert.equal(spawns[0]!.opts.env.CLAUDE_CONFIG_DIR, '/home/kc/.claude-b')
+  assert.equal(spawns[0]!.opts.env.CLAUDE_CONFIG_DIR, '/home/user/.claude-b')
   assert.equal(spawns[0]!.opts.env.PATH, '/usr/bin')
 })
 
 test('recipeLaunchCommand win32: no cmd.exe is involved any more, so & | ^ % and parentheses in a FOLDER launch; a quote anywhere is refused (null)', () => {
-  for (const cwd of ['C:\\Users\\kc\\R&D Agent', 'C:\\Users\\kc\\a|b', 'C:\\Users\\kc\\a^b', 'C:\\Users\\kc\\hoai agents (2)', 'C:\\Users\\kc\\100%']) {
+  for (const cwd of ['C:\\Users\\user\\R&D Agent', 'C:\\Users\\user\\a|b', 'C:\\Users\\user\\a^b', 'C:\\Users\\user\\hoai agents (2)', 'C:\\Users\\user\\100%']) {
     assert.notEqual(recipeLaunchCommand({ platform: 'win32', assistantId: '912', cwd, nodePath: 'C:\\Program Files\\nodejs\\node.exe', pluginRoot: WIN_ROOT, stateDir: WIN_STATE } as any), null, cwd)
   }
-  assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '912', cwd: 'C:\\Users\\kc\\a"b', nodePath: 'C:\\Program Files\\nodejs\\node.exe', pluginRoot: WIN_ROOT, stateDir: WIN_STATE } as any), null)
+  assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '912', cwd: 'C:\\Users\\user\\a"b', nodePath: 'C:\\Program Files\\nodejs\\node.exe', pluginRoot: WIN_ROOT, stateDir: WIN_STATE } as any), null)
 })
 
 test('restartAgent: a DISCOVERED supervisor is kickstarted by ITS label, never the canonical one', async () => {
@@ -476,12 +476,12 @@ test('restartAgent: a DISCOVERED supervisor is kickstarted by ITS label, never t
   const mac = await restartAgent(
     agentRow({
       supervisor: 'service',
-      serviceFile: '/home/kc/Library/LaunchAgents/ai.bgos.session.912.plist',
+      serviceFile: '/home/user/Library/LaunchAgents/ai.bgos.session.912.plist',
       service: {
         kind: 'launchd',
         handle: 'ai.bgos.session.912',
         via: 'working-directory',
-        file: '/home/kc/Library/LaunchAgents/ai.bgos.session.912.plist',
+        file: '/home/user/Library/LaunchAgents/ai.bgos.session.912.plist',
       },
     }),
     { ...BASE_DEPS, platform: 'darwin', fs: memoryFs(), exec, spawnDetached: recordingSpawn().spawnDetached },
@@ -493,12 +493,12 @@ test('restartAgent: a DISCOVERED supervisor is kickstarted by ITS label, never t
   await restartAgent(
     agentRow({
       supervisor: 'service',
-      serviceFile: '/home/kc/.config/systemd/user/vexa-agent.service',
-      service: { kind: 'systemd', handle: 'vexa-agent.service', via: 'state-dir', file: null },
+      serviceFile: '/home/user/.config/systemd/user/agent-q.service',
+      service: { kind: 'systemd', handle: 'agent-q.service', via: 'state-dir', file: null },
     }),
     { ...BASE_DEPS, platform: 'linux', fs: memoryFs(), exec: linux.exec, spawnDetached: recordingSpawn().spawnDetached },
   )
-  assert.deepEqual(linux.calls, [{ file: 'systemctl', args: ['--user', 'restart', 'vexa-agent.service'] }])
+  assert.deepEqual(linux.calls, [{ file: 'systemctl', args: ['--user', 'restart', 'agent-q.service'] }])
 })
 
 test('restartAgent: a service row whose handle is not command-line safe runs NO command', async () => {
@@ -522,7 +522,7 @@ test('restartAgent: a service row whose handle is not command-line safe runs NO 
 // -- the keepalive tier and the Windows agent task (design 5, G7, G11) ----------------------------
 
 const KEEPALIVE = { pid: 33108, claudePid: 33200, tmuxSession: 'agent-912' }
-const BESPOKE = { kind: 'launchd', handle: 'ai.bgos.session.912', via: 'working-directory', file: '/home/kc/Library/LaunchAgents/ai.bgos.session.912.plist' }
+const BESPOKE = { kind: 'launchd', handle: 'ai.bgos.session.912', via: 'working-directory', file: '/home/user/Library/LaunchAgents/ai.bgos.session.912.plist' }
 
 function recordingKill(error: NodeJS.ErrnoException | null = null) {
   const kills: Array<[number, string]> = []
@@ -578,23 +578,23 @@ test('restartAgent: a SIGTERM that fails (the session already gone) is a named k
 })
 
 // The win32 agent task as lib/agent-inventory.mjs now names it (board row d6198bb6): this HOME's
-// name, the old one carried for the read-back. 66ede649 = watcherHomeId('C:\\Users\\kc', 'win32')
-// (hashed as c:\users\kc), the HOME the win32 rows' state dir is under.
-const TASK_NAME = 'HOAI Agent 912 home-66ede649'
-const TASK = { kind: 'schtasks', handle: TASK_NAME, legacyHandle: 'HOAI Agent 912', via: 'canonical-file', file: 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs' }
-const WIN_ROW = { stateDir: 'C:\\Users\\kc\\.bgos-agent\\912', cwd: 'C:\\Users\\kc\\hoai-agents\\ava' }
+// name, the old one carried for the read-back. f46cb28a = watcherHomeId('C:\\Users\\user', 'win32')
+// (hashed as c:\users\user), the HOME the win32 rows' state dir is under.
+const TASK_NAME = 'HOAI Agent 912 home-f46cb28a'
+const TASK = { kind: 'schtasks', handle: TASK_NAME, legacyHandle: 'HOAI Agent 912', via: 'canonical-file', file: 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs' }
+const WIN_ROW = { stateDir: 'C:\\Users\\user\\.bgos-agent\\912', cwd: 'C:\\Users\\user\\hoai-agents\\agent-a' }
 /** The read-back the task tier runs first (lib/agent-task-win32.mjs runAgentTask): the task script's probe of this HOME's name. */
-const TASK_PROBE = { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\kc\\.bgos-agent\\912\\install-agent-task.ps1', '-Action', 'probe'] }
+const TASK_PROBE = { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\user\\.bgos-agent\\912\\install-agent-task.ps1', '-Action', 'probe'] }
 
 /**
  * This HOME's own agent task, registered as the current install registers it (its description and
- * its launcher name C:\Users\kc), on a faked Task Scheduler that answers the read-back from the task
+ * its launcher name C:\Users\user), on a faked Task Scheduler that answers the read-back from the task
  * script the restart writes into `fs` (test/helpers/fake-agent-tasks.ts). `fail` makes the matching
  * commands fail; calls are recorded as { file, args } like recordingExec.
  */
 function ownTaskHost(fs: MemoryFs, fail: Array<{ match: string; code?: number; stderr?: string }> = []) {
   const host = fakeAgentTasks({ fs, fail })
-  host.seed.task(TASK_NAME, TASK.file, { description: 'HOAI agent 912, installed from home=C:\\Users\\kc' })
+  host.seed.task(TASK_NAME, TASK.file, { description: 'HOAI agent 912, installed from home=C:\\Users\\user' })
   const calls: Array<{ file: string; args: string[] }> = []
   const exec = async (file: string, args: readonly string[]) => {
     calls.push({ file, args: [...args] })
@@ -607,7 +607,7 @@ test('restartAgent win32: the agent task with a LIVE launcher restarts through t
   const fs = memoryFs()
   const live = await restartAgent(agentRow({ ...WIN_ROW, supervisor: 'service', service: TASK, launcherLive: true }), { ...BASE_DEPS, platform: 'win32', fs, exec: recordingExec().exec, spawnDetached: recordingSpawn().spawnDetached })
   assert.equal(live.how, 'marker')
-  assert.equal(fs.files.get('C:\\Users\\kc\\.bgos-agent\\912\\restart-requested.json'), '{}')
+  assert.equal(fs.files.get('C:\\Users\\user\\.bgos-agent\\912\\restart-requested.json'), '{}')
   const deadFs = memoryFs()
   const { calls, exec } = ownTaskHost(deadFs)
   const { spawns, spawnDetached } = recordingSpawn()
@@ -646,11 +646,11 @@ test('restartAgent: the service and task commands are BOUNDED (RESTART_EXEC_TIME
     }
   const argv = (calls: Array<{ file: string; args: string[] }>) => calls.map((c) => [c.file, ...c.args])
   const spawnDetached = recordingSpawn().spawnDetached
-  // This HOME's own canonical service of agent 912 (its new name, home-dc88e57d = the home id of
-  // /home/kc on darwin and linux), on a row that carries that HOME.
-  const SYSTEMD_OWN = { kind: 'systemd', handle: 'bgos-agent-912-home-dc88e57d', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912-home-dc88e57d.service' }
-  const LAUNCHD_OWN = { kind: 'launchd', handle: 'ai.bgos.agent.912.home-dc88e57d', via: 'canonical-file', file: '/home/kc/Library/LaunchAgents/ai.bgos.agent.912.home-dc88e57d.plist' }
-  const canonicalRow = (service: Record<string, string>) => agentRow({ home: '/home/kc', supervisor: 'service', service })
+  // This HOME's own canonical service of agent 912 (its new name, home-b98d692c = the home id of
+  // /home/user on darwin and linux), on a row that carries that HOME.
+  const SYSTEMD_OWN = { kind: 'systemd', handle: 'bgos-agent-912-home-b98d692c', via: 'canonical-file', file: '/home/user/.config/systemd/user/bgos-agent-912-home-b98d692c.service' }
+  const LAUNCHD_OWN = { kind: 'launchd', handle: 'ai.bgos.agent.912.home-b98d692c', via: 'canonical-file', file: '/home/user/Library/LaunchAgents/ai.bgos.agent.912.home-b98d692c.plist' }
+  const canonicalRow = (service: Record<string, string>) => agentRow({ home: '/home/user', supervisor: 'service', service })
   await restartAgent(agentRow({ supervisor: 'service', serviceFile: '/x.service' }), { ...BASE_DEPS, platform: 'linux', fs: memoryFs(), exec: exec(false), spawnDetached })
   await restartAgent(agentRow({ supervisor: 'service', serviceFile: '/x.plist' }), { ...BASE_DEPS, platform: 'darwin', fs: memoryFs(), exec: exec(false), spawnDetached })
   const linuxOwn = await restartAgent(canonicalRow(SYSTEMD_OWN), { ...BASE_DEPS, platform: 'linux', fs: memoryFs(ownUnitFile(SYSTEMD_OWN.handle)), exec: exec(false, null, ownServiceReadBack), spawnDetached })
@@ -677,7 +677,7 @@ test('restartAgent: the service and task commands are BOUNDED (RESTART_EXEC_TIME
   const task = await restartAgent(agentRow({ ...WIN_ROW, supervisor: 'service', service: TASK, launcherLive: false }), { ...BASE_DEPS, platform: 'win32', fs: hungFs, exec: exec(true, ownTaskHost(hungFs)), spawnDetached })
   assert.equal(task.ok, false)
   assert.equal(task.how, 'task')
-  assert.match(task.message, /^schtasks\.exe \/Run \/TN HOAI Agent 912 home-66ede649 failed \(rc null, timed out\)/)
+  assert.match(task.message, /^schtasks\.exe \/Run \/TN HOAI Agent 912 home-f46cb28a failed \(rc null, timed out\)/)
   // The read-back itself hangs (a user bus or launchd that never answers): it is cut at the bound and
   // read as unknown, so the restart is a named refusal and no kickstart or restart is sent.
   const readBackHangs = (file: string, args: readonly string[]) => ((file === 'launchctl' && args[0] === 'print') || (file === 'systemctl' && args[1] === 'show') ? HUNG : null)
@@ -725,8 +725,8 @@ test('restartAgent win32 (F4): a dead launcher whose agent session is still live
   })
   const row = agentRow({ ...WIN_ROW, supervisor: 'service', service: TASK, launcherLive: false })
   const cases: Array<[string, Record<string, string>]> = [
-    ['a fresh agent-state.json from a live daemon', { '/home/kc/.bgos-plugin-state/912/agent-state.json': state }],
-    ['a daemon too old to publish state, holding the pairing lock', { '/home/kc/.bgos-agent/credentials-912.json.lock': JSON.stringify({ pid: 4912, heartbeatAt: NOW - 3_000 }) }],
+    ['a fresh agent-state.json from a live daemon', { '/home/user/.bgos-plugin-state/912/agent-state.json': state }],
+    ['a daemon too old to publish state, holding the pairing lock', { '/home/user/.bgos-agent/credentials-912.json.lock': JSON.stringify({ pid: 4912, heartbeatAt: NOW - 3_000 }) }],
   ]
   for (const [name, files] of cases) {
     const { calls, exec } = recordingExec()
@@ -746,8 +746,8 @@ test('restartAgent win32 (F4): a dead launcher whose agent session is still live
 
 test('restartAgent posix: a LIVE hoai launcher restarts through the marker even when a canonical service exists (a run.sh waiting behind it would restart nothing)', async () => {
   const CANONICAL: Record<string, Record<string, string>> = {
-    darwin: { kind: 'launchd', handle: 'ai.bgos.agent.912', via: 'canonical-file', file: '/home/kc/Library/LaunchAgents/ai.bgos.agent.912.plist' },
-    linux: { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912.service' },
+    darwin: { kind: 'launchd', handle: 'ai.bgos.agent.912', via: 'canonical-file', file: '/home/user/Library/LaunchAgents/ai.bgos.agent.912.plist' },
+    linux: { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/user/.config/systemd/user/bgos-agent-912.service' },
   }
   for (const platform of ['darwin', 'linux']) {
     const fs = memoryFs()
@@ -756,7 +756,7 @@ test('restartAgent posix: a LIVE hoai launcher restarts through the marker even 
     const live = await restartAgent(agentRow({ supervisor: 'service', service: CANONICAL[platform], launcherLive: true, running: true }), { ...BASE_DEPS, platform, fs, exec, spawnDetached })
     assert.equal(live.ok, true, platform)
     assert.equal(live.how, 'marker', platform)
-    assert.equal(fs.files.get('/home/kc/.bgos-agent/912/restart-requested.json'), '{}', platform)
+    assert.equal(fs.files.get('/home/user/.bgos-agent/912/restart-requested.json'), '{}', platform)
     assert.deepEqual(calls, [], `${platform}: no kickstart -k / systemctl restart`)
     assert.deepEqual(spawns, [], platform)
     // A dead launcher leaves the service as the authority, exactly as before: read back first (this
@@ -767,7 +767,7 @@ test('restartAgent posix: a LIVE hoai launcher restarts through the marker even 
     const dead = await restartAgent(agentRow({ supervisor: 'service', service: CANONICAL[platform], launcherLive: false }), { ...BASE_DEPS, platform, fs: deadFs, exec: svc.exec, spawnDetached })
     assert.equal(dead.how, 'service', platform)
     assert.equal(dead.ok, true, `${platform}: ${dead.message}`)
-    if (platform === 'linux') assert.ok(deadFs.reads.includes('/home/kc/.config/systemd/user/bgos-agent-912.service'), `the unit file was read: ${deadFs.reads.join(', ')}`)
+    if (platform === 'linux') assert.ok(deadFs.reads.includes('/home/user/.config/systemd/user/bgos-agent-912.service'), `the unit file was read: ${deadFs.reads.join(', ')}`)
     assert.deepEqual(
       svc.calls,
       platform === 'darwin'
@@ -779,14 +779,14 @@ test('restartAgent posix: a LIVE hoai launcher restarts through the marker even 
 })
 
 test('restartAgent posix (design): a live hoai that is the canonical v2 service\'s OWN child is restarted through the SERVICE (run.sh resolves the current root, so hoai itself moves onto the installed code); a hand-run hoai keeps the marker', async () => {
-  const LAUNCHD = { kind: 'launchd', handle: 'ai.bgos.agent.912', via: 'canonical-file', file: '/home/kc/Library/LaunchAgents/ai.bgos.agent.912.plist' }
-  const SYSTEMD = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912.service' }
-  const SUP = '/home/kc/.bgos-agent/912/supervisor.json'
-  const STATUS = '/home/kc/.bgos-agent/912/launch-status'
+  const LAUNCHD = { kind: 'launchd', handle: 'ai.bgos.agent.912', via: 'canonical-file', file: '/home/user/Library/LaunchAgents/ai.bgos.agent.912.plist' }
+  const SYSTEMD = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/user/.config/systemd/user/bgos-agent-912.service' }
+  const SUP = '/home/user/.bgos-agent/912/supervisor.json'
+  const STATUS = '/home/user/.bgos-agent/912/launch-status'
   const row = (service: any, extra: Record<string, unknown> = {}) => agentRow({ supervisor: 'service', service, launcherLive: true, running: true, supervisorGeneration: 2, ...extra })
   const proc = (pid: number, ppid: number, command: string) => ({ pid, ppid, uid: 501, startedAtMs: null, command })
-  const underTmux = [proc(1, 0, '/sbin/launchd'), proc(2900, 1, 'tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c /home/kc/hoai-agents/ava /usr/bin/env HOAI_SUPERVISED=1 node /x/bin/hoai-core.mjs'), proc(3000, 2900, 'node /x/bin/hoai-core.mjs'), proc(3100, 3000, 'claude --resume x')]
-  const underRunSh = [proc(1, 0, '/sbin/launchd'), proc(2800, 1, '/bin/bash /home/kc/.bgos-agent/912/run.sh'), proc(3000, 2800, 'node /x/bin/hoai-core.mjs')]
+  const underTmux = [proc(1, 0, '/sbin/launchd'), proc(2900, 1, 'tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c /home/user/hoai-agents/agent-a /usr/bin/env HOAI_SUPERVISED=1 node /x/bin/hoai-core.mjs'), proc(3000, 2900, 'node /x/bin/hoai-core.mjs'), proc(3100, 3000, 'claude --resume x')]
+  const underRunSh = [proc(1, 0, '/sbin/launchd'), proc(2800, 1, '/bin/bash /home/user/.bgos-agent/912/run.sh'), proc(3000, 2800, 'node /x/bin/hoai-core.mjs')]
   const byHand = [proc(1, 0, '/sbin/launchd'), proc(2700, 1, '-zsh'), proc(3000, 2700, 'node /x/bin/hoai-core.mjs')]
   // Linux shows a tmux server by the title tmux gives it, which names its socket path.
   const titled = [proc(1, 0, '/sbin/init'), proc(2900, 1, 'tmux: server (/tmp/tmux-501/hoai-912)'), proc(3000, 2900, 'node /x/bin/hoai-core.mjs')]
@@ -816,11 +816,11 @@ test('restartAgent posix (design): a live hoai that is the canonical v2 service\
     if (how === 'service') {
       // The read-back and the restart, of the same name, by full argv.
       assert.deepEqual(calls, readBackThenRestart(platform, service.handle), name)
-      if (platform === 'linux') assert.ok(fs.reads.includes(`/home/kc/.config/systemd/user/${service.handle}.service`), `${name}: the unit file was read`)
-      assert.equal(fs.files.has('/home/kc/.bgos-agent/912/restart-requested.json'), false, name)
+      if (platform === 'linux') assert.ok(fs.reads.includes(`/home/user/.config/systemd/user/${service.handle}.service`), `${name}: the unit file was read`)
+      assert.equal(fs.files.has('/home/user/.bgos-agent/912/restart-requested.json'), false, name)
     } else {
       assert.deepEqual(calls, [], name)
-      assert.equal(fs.files.get('/home/kc/.bgos-agent/912/restart-requested.json'), '{}', name)
+      assert.equal(fs.files.get('/home/user/.bgos-agent/912/restart-requested.json'), '{}', name)
     }
   }
   // launch-status written by the supervised launch AFTER this launcher armed says so too.
@@ -854,12 +854,12 @@ test('restartAgent posix (design): a live hoai that is the canonical v2 service\
 })
 
 test('restartAgent posix (design): the service\'s own hoai still restarts through the MARKER while its tmux server holds anything else (run.sh\'s trap kills that whole server), or when no process table can be read', async () => {
-  const LAUNCHD = { kind: 'launchd', handle: 'ai.bgos.agent.912', via: 'canonical-file', file: '/home/kc/Library/LaunchAgents/ai.bgos.agent.912.plist' }
-  const SYSTEMD = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912.service' }
-  const SUP = '/home/kc/.bgos-agent/912/supervisor.json'
+  const LAUNCHD = { kind: 'launchd', handle: 'ai.bgos.agent.912', via: 'canonical-file', file: '/home/user/Library/LaunchAgents/ai.bgos.agent.912.plist' }
+  const SYSTEMD = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/user/.config/systemd/user/bgos-agent-912.service' }
+  const SUP = '/home/user/.bgos-agent/912/supervisor.json'
   const row = (service: any) => agentRow({ supervisor: 'service', service, launcherLive: true, running: true, supervisorGeneration: 2 })
   const proc = (pid: number, ppid: number, command: string) => ({ pid, ppid, uid: 501, startedAtMs: null, command })
-  const server = proc(2900, 1, 'tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c /home/kc/hoai-agents/ava /usr/bin/env HOAI_SUPERVISED=1 node /x/bin/hoai-core.mjs')
+  const server = proc(2900, 1, 'tmux -L hoai-912 new-session -d -s hoai-912 -x 200 -y 50 -c /home/user/hoai-agents/agent-a /usr/bin/env HOAI_SUPERVISED=1 node /x/bin/hoai-core.mjs')
   const hoai = [proc(3000, 2900, 'node /x/bin/hoai-core.mjs'), proc(3100, 3000, 'claude --resume x')]
   const supervisorFile = { [SUP]: JSON.stringify({ pid: 3000, capabilities: ['relaunch'], startedAt: 'x' }) }
   const cases: Array<[string, any, Record<string, string>, any[], string]> = [
@@ -883,11 +883,11 @@ test('restartAgent posix (design): the service\'s own hoai still restarts throug
       assert.equal(out.ok, true, `${name}: ${out.message}`)
       assert.deepEqual(calls, readBackThenRestart(platform, service.handle), name)
       // Linux: the read-back judged the unit file its FragmentPath names (read, not the Environment= fallback).
-      if (platform === 'linux') assert.ok(fs.reads.includes(`/home/kc/.config/systemd/user/${service.handle}.service`), `${name}: the unit file was read: ${fs.reads.join(', ')}`)
+      if (platform === 'linux') assert.ok(fs.reads.includes(`/home/user/.config/systemd/user/${service.handle}.service`), `${name}: the unit file was read: ${fs.reads.join(', ')}`)
     }
     if (how === 'marker') {
       assert.deepEqual(calls, [], `${name}: no service restart`)
-      assert.equal(fs.files.get('/home/kc/.bgos-agent/912/restart-requested.json'), '{}', name)
+      assert.equal(fs.files.get('/home/user/.bgos-agent/912/restart-requested.json'), '{}', name)
     }
   }
   // supervisor.json says supervised, but ps cannot answer: what else the server holds is unknown, so the marker.
@@ -909,11 +909,11 @@ test('restartAgent win32 (review, F4 for the one shot): a session this agent sti
   const NOW = BASE_DEPS.now()
   const lock = JSON.stringify({ pid: 4912, heartbeatAt: NOW - 3_000 })
   const agent = agentRow({
-    cwd: 'C:\\Users\\kc\\hoai-agents\\ava',
-    recipe: { ...agentRow().recipe, cwd: 'C:\\Users\\kc\\hoai-agents\\ava', pluginRoot: WIN_ROOT, node: 'C:\\Program Files\\nodejs\\node.exe' },
+    cwd: 'C:\\Users\\user\\hoai-agents\\agent-a',
+    recipe: { ...agentRow().recipe, cwd: 'C:\\Users\\user\\hoai-agents\\agent-a', pluginRoot: WIN_ROOT, node: 'C:\\Program Files\\nodejs\\node.exe' },
     stateDir: WIN_STATE,
   })
-  const fs = memoryFs({ '/home/kc/.bgos-agent/credentials-912.json.lock': lock })
+  const fs = memoryFs({ '/home/user/.bgos-agent/credentials-912.json.lock': lock })
   const { spawns, spawnDetached } = recordingSpawn()
   const out = await restartAgent(agent, { ...BASE_DEPS, platform: 'win32', pluginRoot: WIN_ROOT, nodePath: 'C:\\Program Files\\nodejs\\node.exe', fs, exec: recordingExec().exec, spawnDetached, pidAlive: (pid: number) => pid === 4912 } as any)
   assert.equal(out.ok, false)
@@ -932,7 +932,7 @@ test('recipeLaunchCommand win32: an id that is not digits is never written into 
 })
 
 test('round 16: whoever asks for a restart has the last word in the same step as the act itself, on every way there is to start an agent: a no there does nothing at all', async () => {
-  const unit = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912.service' }
+  const unit = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/user/.config/systemd/user/bgos-agent-912.service' }
   const winRecipe = { ...agentRow().recipe, cwd: WIN_ROW.cwd, pluginRoot: WIN_ROOT, node: 'C:\\Program Files\\nodejs\\node.exe' }
   const ways: Array<{ how: string; platform: string; row: Record<string, unknown>; files?: Record<string, string>; act: string; deps?: Record<string, unknown> }> = [
     { how: 'marker', platform: 'linux', row: { supervisor: 'launcher-live', running: true }, act: 'write restart-requested.json' },
@@ -977,7 +977,7 @@ test('round 16: whoever asks for a restart has the last word in the same step as
 })
 
 test('round 16: a service or a task that did not answer in time may have been started all the same: the answer says so, and not where it said no', async () => {
-  const unit = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912.service' }
+  const unit = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/user/.config/systemd/user/bgos-agent-912.service' }
   for (const [how, platform, row, files] of [
     ['service', 'linux', { supervisor: 'service', serviceFile: unit.file, service: unit }, ownUnitFile('bgos-agent-912')],
     ['task', 'win32', { ...WIN_ROW, supervisor: 'service', service: TASK, launcherLive: false }, {}],

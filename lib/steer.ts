@@ -2,7 +2,7 @@
 //
 // The app's "Send now" on a queued follow up sends a slash_command
 // `/steer {text}` when this agent's synced catalog registers `steer`. What the
-// owner means by it (KC 2026-10-03, msg 98508): send it NOW and interrupt the
+// owner means by it (2026-10-03, msg 98508): send it NOW and interrupt the
 // turn that is running, not "queue it behind the turn".
 //
 // A channel notification cannot do that on its own. Proven on a real session

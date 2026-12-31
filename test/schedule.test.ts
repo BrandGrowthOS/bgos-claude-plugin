@@ -416,7 +416,7 @@ test('cancel: rejects empty, missing, and non-finite ids', () => {
 
 // ── regression: a recurrence/everyHours OBJECT serialized to a JSON string by
 // the MCP client is recovered, not run through the one-shot ISO validator
-// (David 873 repro, 2026-07-11: object forms rejected as "not a valid ISO").
+// (agent 873 repro, 2026-07-11: object forms rejected as "not a valid ISO").
 test('when: a stringified recurrence object is recovered to recurrence', () => {
   const body = okBody(
     base({ when: JSON.stringify({ freq: 'daily', atMinute: 480, tz: 'Asia/Dubai' }) }),

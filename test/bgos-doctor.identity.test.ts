@@ -1,7 +1,7 @@
 /**
  * hoai doctor finds the agent's identity the way the daemon does (0.65.2).
  *
- * THE DEFECT. kc-server runs seven agents under systemd. Each is identified by
+ * THE DEFECT. server-a runs seven agents under systemd. Each is identified by
  * an env pin in its own .mcp.json (BGOS_ASSISTANT_ID, or BGOS_CREDENTIALS_PATH)
  * and holds its own credentials-<id>.json; no folder carries a .bgos-agent-id.
  * `hoai doctor` run in one agent's folder started its handshake child WITHOUT
@@ -34,8 +34,8 @@ import { scratchDir } from './helpers/scratch-dirs.ts'
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const CREDENTIALS_LIB = pathToFileURL(join(REPO_ROOT, 'lib', 'agent-credentials.ts')).href
 
-/** The seven agents of the kc-server shape; 867 is the one the doctor runs for. */
-const KC_IDS = [861, 862, 863, 864, 865, 866, 867]
+/** The seven agents of the server-a shape; 867 is the one the doctor runs for. */
+const SERVER_IDS = [861, 862, 863, 864, 865, 866, 867]
 
 // A stand-in for bin/bgos-launch.mjs + server.ts. Identity is decided by the
 // real library functions server.ts calls at boot, in the order it calls them
@@ -133,7 +133,7 @@ function pair(fx: Fixture, id: number, opts: { homeDir?: string | null; file?: s
   writeFileSync(join(fx.home, '.bgos-agent', opts.file ?? `credentials-${id}.json`), JSON.stringify(body))
 }
 
-function pairAll(fx: Fixture, ids: number[] = KC_IDS) {
+function pairAll(fx: Fixture, ids: number[] = SERVER_IDS) {
   for (const id of ids) pair(fx, id)
 }
 
@@ -225,9 +225,9 @@ async function runDoctor(fx: Fixture, folder: string, extraEnv: Record<string, s
 
 const SLOW = { timeout: 90_000 }
 
-// ── The kc-server shape: 7 agents, the pin is the env block of the agent's .mcp.json ──
+// ── The server-a shape: 7 agents, the pin is the env block of the agent's .mcp.json ──
 
-test('kc-server: BGOS_ASSISTANT_ID in the agent .mcp.json, 7 credentials files, no folder pin: the doctor finds the agent and the handshake passes', SLOW, async () => {
+test('server-a: BGOS_ASSISTANT_ID in the agent .mcp.json, 7 credentials files, no folder pin: the doctor finds the agent and the handshake passes', SLOW, async () => {
   const fx = fixture()
   pairAll(fx)
   const folder = agentFolder(fx, 867)
@@ -245,7 +245,7 @@ test('kc-server: BGOS_ASSISTANT_ID in the agent .mcp.json, 7 credentials files, 
   assert.ok(credentials.detail.includes(`home ${folder}, set by pairing`), `the home and its source: ${credentials.detail}`)
 })
 
-test('kc-server: BGOS_CREDENTIALS_PATH in the agent .mcp.json names the file, and that file is the one read', SLOW, async () => {
+test('server-a: BGOS_CREDENTIALS_PATH in the agent .mcp.json names the file, and that file is the one read', SLOW, async () => {
   const fx = fixture()
   pairAll(fx)
   const folder = agentFolder(fx, 867)
@@ -263,7 +263,7 @@ test('kc-server: BGOS_CREDENTIALS_PATH in the agent .mcp.json names the file, an
   assert.ok(credentials.detail.includes('BGOS_CREDENTIALS_PATH'), credentials.detail)
 })
 
-test('kc-server: the pin in the launch env (the shell the doctor runs in), no .mcp.json pin: still found', SLOW, async () => {
+test('server-a: the pin in the launch env (the shell the doctor runs in), no .mcp.json pin: still found', SLOW, async () => {
   const fx = fixture()
   pairAll(fx)
   const folder = agentFolder(fx, 867)
@@ -275,7 +275,7 @@ test('kc-server: the pin in the launch env (the shell the doctor runs in), no .m
   assert.ok(row('credentials').detail.includes('credentials-867.json'), row('credentials').detail)
 })
 
-test('kc-server: an env pinned agent run from a folder that is not its recorded home is not refused (the env route is never refused)', SLOW, async () => {
+test('server-a: an env pinned agent run from a folder that is not its recorded home is not refused (the env route is never refused)', SLOW, async () => {
   const fx = fixture()
   pairAll(fx)
   pair(fx, 867, { homeDir: join(fx.root, 'somewhere-else') })
@@ -305,7 +305,7 @@ test('the .mcp.json block outranks the shell, as it does for the daemon Claude C
   assert.ok(credentials.detail.includes('861'), `the overridden shell value is named: ${credentials.detail}`)
 })
 
-// ── The folder-pinned shape: Guru may be writing .bgos-agent-id into the 7 folders ──
+// ── The folder-pinned shape: an agent may be writing .bgos-agent-id into the 7 folders ──
 
 test('folder pin only, 7 agents, no env: found through the pin', SLOW, async () => {
   const fx = fixture()
@@ -500,14 +500,14 @@ test('the doctor never prints a token and never writes a pin or credentials file
   assert.ok(!readdirSync(folder).includes('.bgos-agent-id'), 'the doctor wrote a pin')
   assert.deepEqual(
     readdirSync(join(fx.home, '.bgos-agent')).sort(),
-    KC_IDS.map((id) => `credentials-${id}.json`),
+    SERVER_IDS.map((id) => `credentials-${id}.json`),
     'the doctor added or removed a credentials file',
   )
 })
 
 // ── board row 84296679, fix 6: no agent named, not in an agent folder, several paired agents ──
 
-test('kc-server: --all-agents checks every paired agent in turn, each as itself, wherever it is run from', SLOW, async () => {
+test('server-a: --all-agents checks every paired agent in turn, each as itself, wherever it is run from', SLOW, async () => {
   const fx = fixture()
   pairAll(fx, [863, 871, 874])
   const outside = join(fx.root, 'elsewhere')

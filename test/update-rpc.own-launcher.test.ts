@@ -4,7 +4,7 @@
  * they may use (docs/idle-update/DESIGN.md, "The own launcher rung").
  *
  * A gen-2 bgos-agent job (launchd or systemd) starts hoai inside a detached
- * tmux server, so the job never owns the daemon and the ladder stages: Alex's
+ * tmux server, so the job never owns the daemon and the ladder stages: one owner's
  * 15 agents. For the idle update only, a hoai launcher PROVEN to supervise
  * this very session gets the restart marker instead. No job is kickstarted,
  * ever (the 2026-09-11 mute). A click, the scheduled update and the hook
@@ -139,9 +139,9 @@ test('a keepalive authority is signalled, a launcher authority gets its own mark
   assert.equal(await needEntry(k.handler, 'restartForStagedUpdate')('0.81.0', PROOF), true)
   assert.deepEqual(k.signals, [4242])
   assert.deepEqual(k.markers, [])
-  const l = harness({ authority: { kind: 'launcher', markerPath: 'C:\\Users\\kc\\.bgos-agent\\912\\restart-requested.json' } })
+  const l = harness({ authority: { kind: 'launcher', markerPath: 'C:\\Users\\user\\.bgos-agent\\912\\restart-requested.json' } })
   assert.equal(await needEntry(l.handler, 'restartForStagedUpdate')('0.81.0', null), true)
-  assert.deepEqual(l.markers, ['C:\\Users\\kc\\.bgos-agent\\912\\restart-requested.json'])
+  assert.deepEqual(l.markers, ['C:\\Users\\user\\.bgos-agent\\912\\restart-requested.json'])
   const s = harness({ authority: { kind: 'staged' } })
   assert.equal(await needEntry(s.handler, 'restartForStagedUpdate')('0.81.0', PROOF), false)
   assert.deepEqual(s.markers, [])

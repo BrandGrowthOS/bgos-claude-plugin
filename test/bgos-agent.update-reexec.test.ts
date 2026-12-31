@@ -2,7 +2,7 @@
  * `bgos-agent update` pulls with `git reset --hard`, which REPLACES the script
  * that is running. The shell had already read the old function bodies, so the
  * rest of the update (the hook registration 0.67.2 added, the restart) ran as
- * it was before the pull: on KC's Mac the first update to 0.67.2 registered
+ * it was before the pull: on the owner's Mac the first update to 0.67.2 registered
  * nothing and a second run did (board bbbf3438 follow-up, 2026-10-12).
  *
  * This runs the REAL bin/bgos-agent against a local bare "origin": the checkout
