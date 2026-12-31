@@ -340,9 +340,10 @@ test('a card answered in a group reaches its group lane with what was entered, a
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText
   const sent: Array<{ text: string; key: string; transport: string }> = []
-  const route = new Function('routeGroupDelivery', 'groupTapKey', 'groupTapLine', 'cardAnswerClickOf', 'rememberAnnouncedClick', js)(
+  const announcedClickIds = new Set<number>()
+  const route = new Function('routeGroupDelivery', 'groupTapKey', 'groupTapLine', 'cardAnswerClickOf', 'rememberAnnouncedClick', 'announcedClickIds', 'groupRouteOf', 'groupLanesOn', js)(
     (_rows: unknown[], input: { text: string; key: string }, transport: string) => { sent.push({ text: input.text, key: input.key, transport }); return true },
-    groupTapKey, groupTapLine, cardAnswerClickOf, () => {},
+    groupTapKey, groupTapLine, cardAnswerClickOf, () => {}, announcedClickIds, groupRouteOf, () => true,
   ) as { routeGroupPollTaps: (announced: Set<number>, rows: unknown[]) => void; routeGroupStreamTap: (view: unknown) => boolean }
 
   const answerPayload = {
@@ -368,6 +369,13 @@ test('a card answered in a group reaches its group lane with what was entered, a
   sent.length = 0
   route.routeGroupPollTaps(new Set([503]), [{ message: { id: 503, answerPayload: { callbackData: 'yes', buttonText: 'Yes' } } }])
   assert.equal(sent[0]!.text, '[Button tap in this group] Someone pressed "Yes" on your message.')
+
+  // A group's tap the poll announced first is still the group's, and is sent to nobody again.
+  sent.length = 0
+  announcedClickIds.add(504)
+  const again = viewStreamMessage({ seq: 2, kind: 'buttons_answered', chatId: 123, messageId: 504, payload: { lane: 'group:123', groupThread: { chatId: 123 }, answerPayload: { callbackData: 'yes', buttonText: 'Yes' } } })
+  assert.equal(route.routeGroupStreamTap(again), true)
+  assert.deepEqual(sent, [])
 })
 
 test('groupTapLine: a card answer from a credential is named so, and a card click with no values keeps the plain line', () => {

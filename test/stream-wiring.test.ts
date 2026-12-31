@@ -89,8 +89,14 @@ test('the apply callback IS the legacy delivery function', () => {
   )
 })
 
-test('no inbound_click WS listener was added (single-announce stays with the poll)', () => {
-  assert.ok(!/realtimeSocket\.on\(\s*['"]inbound_click['"]/.test(serverSource))
+test('inbound_click routes stamped taps through the consumer, and every tap through the one intake', () => {
+  const body = handlerBody('inbound_click')
+  assert.ok(body.includes("whenArmed('inbound_click'"), 'a stood down daemon acts on no tap')
+  const drain = body.indexOf('if (updateDrainMode) return')
+  const other = body.indexOf('String(frame.assistantId) !== String(ASSISTANT_ID)) return')
+  const routed = body.indexOf('if (routeStampedInbound(frame, deliver)) return')
+  const direct = body.indexOf('deliver(frame)', routed + 1)
+  assert.ok(drain !== -1 && drain < other && other < routed && routed < direct, 'drain, addressee, stream arithmetic, then the direct path')
 })
 
 // ── Reconnect: one chain instead of 600 requests, legacy fallback intact ─────

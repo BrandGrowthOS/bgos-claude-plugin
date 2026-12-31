@@ -682,11 +682,12 @@ export function planStatusClearBody(): Record<string, unknown> {
 /**
  * How long a chat with an unanswered plan stays on the 2 s poll.
  *
- * THIS NUMBER IS THE HONEST PART OF THE PLAN WAIT. A click has ONE transport on
- * this plugin and it is the poll: no `inbound_click` socket listener is
- * registered, and the Agent Update Stream is off unless BGOS_UPDATE_STREAM is
- * "true". Inside the fast scope a tap lands in seconds; outside it, on the
- * healthy full sweep, a tap can sit unheard for five minutes.
+ * THIS NUMBER IS THE HONEST PART OF THE PLAN WAIT. A click is pushed on the
+ * socket (`inbound_click`) and lands at once. When that push is missed, or
+ * never sent (an unpaired agent), the poll is what hears it: the Agent Update
+ * Stream is off unless BGOS_UPDATE_STREAM is "true". Inside the fast scope such
+ * a tap lands in seconds; outside it, on the healthy full sweep, it can sit
+ * unheard for five minutes.
  *
  * A plan wait has no end, so it cannot bound its own scope the way a permission
  * request does (PENDING_PERMISSION_FAST_MAX_MS is built from the request's

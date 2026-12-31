@@ -638,14 +638,13 @@ export function isBrowserDownloadCard(approvalMeta: unknown): boolean {
  * Decide which button clicks THIS poll should announce to the agent, and what
  * the chat's unanswered-button set becomes.
  *
- * THE SINGLE-ANNOUNCE CONTRACT. This poll is the ONLY path by which a Claude
- * Code agent learns about a button tap: the daemon registers no `inbound_click`
- * WS listener, and the backend correspondingly withholds that push from
- * unpaired assistants (backend `message.service.ts`, `if (pairingId !== null)`,
- * pinned by `message.service.click-delivery.spec.ts`). A tap must therefore be
- * announced exactly once here, no matter how many times the message is polled
- * afterwards, and anyone adding a WS listener must retire this detector in the
- * same change or the agent hears every tap twice.
+ * THE SINGLE-ANNOUNCE CONTRACT. A tap reaches the daemon three ways: this poll,
+ * the socket's `inbound_click` (sent to a paired agent only) and the update
+ * stream. Whichever comes first claims the message id in server.ts's shared
+ * announcedClickIds, and pollChat drops a claimed id from what this returns.
+ * This poll stays the way a tap is heard when the push was missed or never
+ * sent, so it must itself announce a tap exactly once, no matter how many
+ * times the message is polled afterwards.
  *
  * The rule (extracted verbatim from pollChat, behaviour unchanged): announce a
  * message only on a real live transition, i.e. we saw THIS id unanswered on a
@@ -807,11 +806,12 @@ export const BUTTON_PROMPT_FAST_CAP = 8
 
 /**
  * Which chats currently earn 2s polling because this daemon sent an inline
- * button prompt there and has not seen the tap yet. Why this exists: without
- * the Agent Update Stream (off unless BGOS_UPDATE_STREAM=true) a click can
- * only reach the daemon on the chat sweep, and the WS-healthy sweep is a five
- * minute cycle (globalIntervalMs). Text rides the WS at once; a tap waited
- * up to five minutes. Kc saw 4.5 and 5.5 minutes on 2026-09-05.
+ * button prompt there and has not seen the tap yet. Why this exists: a tap
+ * whose `inbound_click` push was missed, or never sent (an unpaired agent),
+ * reaches the daemon only on the chat sweep while the Agent Update Stream is
+ * off (it is unless BGOS_UPDATE_STREAM=true), and the WS-healthy sweep is a
+ * five minute cycle (globalIntervalMs): 4.5 and 5.5 minutes were seen on
+ * 2026-09-05, before the daemon listened for that push.
  */
 export function activeButtonPromptChatIds(
   prompts: ReadonlyMap<string, ButtonPromptRecord>,

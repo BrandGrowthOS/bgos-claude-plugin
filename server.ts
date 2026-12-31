@@ -602,6 +602,7 @@ import {
   HumanMessageEdits,
   humanEditTime,
   streamCardRowId,
+  inboundClickUpdate,
   viewStreamMessage,
   type StreamMessageView,
 } from './lib/stream-apply.js'
@@ -17145,8 +17146,13 @@ function routeGroupPollTaps(announced: Set<number>, rows: ChatMessage[]): void {
   }
 }
 
-/** A tap stamped for a group becomes a short turn line in that group's lane. */
+/**
+ * A tap stamped for a group becomes a short turn line in that group's lane.
+ * One the poll announced first is taken here and told to nobody again: the
+ * history rows carry no lane stamp, so the lane's own dedupe never saw it.
+ */
 function routeGroupStreamTap(view: StreamMessageView): boolean {
+  if (announcedClickIds.has(view.messageId) && groupRouteOf([view.raw], groupLanesOn()) !== null) return true
   const answer = view.answerPayload
   return routeGroupDelivery([view.raw], {
     key: groupTapKey(view.messageId, answer?.callbackData, answer?.customText),
@@ -20481,6 +20487,21 @@ function connectWebsocket(): void {
     if (routeStampedInbound(payload, deliver)) return
     void trackMessageOperation(() => applyHumanEdit(payload))
       .catch((err) => log(`message_edited delivery failed: ${err}`))
+  }))
+
+  // A button tap, pushed as it is made. In a group or channel this is the only
+  // route while the update stream is off: such a chat is not on the inbox, so
+  // no sweep reads it, and a card leaves the fast poll after ten minutes. The
+  // stream's own intake takes it, so the shared announcedClickIds claim holds
+  // and the poll and the stream never announce the same tap again.
+  realtimeSocket.on('inbound_click', whenArmed('inbound_click', (frame: any) => {
+    if (updateDrainMode) return
+    if (frame?.assistantId != null && String(frame.assistantId) !== String(ASSISTANT_ID)) return
+    // The intake's own lines say "stream" for both; this one says the tap came on the socket.
+    log(`inbound_click on the socket: message ${String(frame?.messageId)} in chat ${String(frame?.chatId)}`)
+    const deliver = (click: unknown) => applyStreamButtonsAnswered(inboundClickUpdate(click))
+    if (routeStampedInbound(frame, deliver)) return
+    deliver(frame)
   }))
 
   realtimeSocket.on('inbound_reaction', whenArmed('inbound_reaction', (frame: any) => {

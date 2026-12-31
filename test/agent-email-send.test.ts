@@ -1725,14 +1725,15 @@ test('the owner\'s tap hands its approval on: only an Allow once of a pending ca
   assert.equal(a.answeredEmailSendApproval({ answeredAt: null, answerPayload: { emailSendApproval: APPROVAL_CLICK } }), null)
 })
 
-test('server.ts reads the tap\'s approval on every lane it learns of a tap, through the one shared resolver, and adds no inbound_click listener', () => {
+test('server.ts reads the tap\'s approval on every lane it learns of a tap, through the one shared resolver', () => {
   // Release 0.69.0: both intakes read the server's tapper first (#233, shared agents Phase 0, item 0.8).
   assert.match(SRC, /resolvePermissionClick\(\{\n\s*callbackData,\n\s*clickerUserId: readTapperUserId\(payload\) \?\? senderUserIdOf\(payload\),\n\s*pending: pendingPermissions,\n\s*emailSendApproval: payload\.emailSendApproval,\n\s*cardMessageId: mm\.id,\n\s*\}\)/)
   assert.match(SRC, /resolvePermissionClick\(\{\n\s*callbackData: answer\.callbackData,\n\s*clickerUserId: answer\.tapperUserId \?\? senderUserIdOf\(answer\),\n\s*pending: pendingPermissions,\n\s*emailSendApproval: answer\.emailSendApproval,\n(?:\s*\/\/[^\n]*\n)*\s*cardMessageId: streamCardRowId\(update\),\n\s*\}\)/)
   assert.equal((SRC.match(/resolvePermissionClick\(/g) ?? []).length, 2)
   const wait = serverSlice('async function waitForVerdict(', '\n}\n')
   assert.match(wait, /if \(choice === 'once'\) onTapApproval\?\.\(answeredEmailSendApproval\(msg\.message\)\)/)
-  assert.equal(/realtimeSocket\.on\(\s*['"]inbound_click['"]/.test(SRC), false)
+  // The socket's inbound_click goes through the stream's intake, so it adds no resolver of its own.
+  assert.match(SRC, /const deliver = \(click: unknown\) => applyStreamButtonsAnswered\(inboundClickUpdate\(click\)\)/)
   const settle = serverSlice('function settleFloorRequest(', '\n}\n')
   assert.ok(settle.includes('return relayPermissionToOwner(params, match.evidence, true, plan.record)'), 'the hold hands the hook record to the card')
 })

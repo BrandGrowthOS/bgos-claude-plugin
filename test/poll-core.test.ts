@@ -908,16 +908,13 @@ test('server.ts tells the click detector which rows are browser download cards',
   assert.match(call, /browserDownloadCard: isBrowserDownloadCard\(m\.message\.approvalMeta\)/)
 })
 
-test('server.ts registers NO inbound_click WS listener (single click path)', () => {
-  // THE duplicate-click guard, and the reason the backend keeps its
-  // `if (pairingId !== null)` gate around emitInboundClick. This daemon learns
-  // about taps from the answeredAt transition above. Adding a WS listener
-  // without retiring that detector makes every tap arrive twice; if you add
-  // one, delete the poll detector in the SAME change and update this test.
-  assert.ok(
-    !/realtimeSocket\.on\(\s*['"]inbound_click['"]/.test(serverSource),
-    'a second click delivery path was added; see backend message.service.click-delivery.spec.ts',
-  )
+test('the poll never announces a tap another route claimed, and the inbound_click listener claims through the shared intake', () => {
+  // THE duplicate-click guard. The socket's inbound_click, the stream and this
+  // poll all hear the same tap; the shared announcedClickIds set is what makes
+  // it one. test/group-late-tap.e2e.test.ts runs both orders on the real daemon.
+  assert.equal((serverSource.match(/realtimeSocket\.on\(\s*['"]inbound_click['"]/g) ?? []).length, 1)
+  assert.match(serverSource, /const deliver = \(click: unknown\) => applyStreamButtonsAnswered\(inboundClickUpdate\(click\)\)/)
+  assert.match(serverSource, /announce\.filter\(\(id\) => !postedButtonCards\.has\(id\) && !announcedClickIds\.has\(id\)\)/)
 })
 
 test('a WS reconnect catches up immediately, not on the next sweep', () => {
