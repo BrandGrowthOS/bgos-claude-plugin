@@ -42,7 +42,7 @@
  * anything: 'hooks' while this daemon's hook rail follows a live session of
  * its own (an event consumed, and the last one not that session's SessionEnd:
  * delta review F2, hookTurnSignal), else 'none'. A clone agent whose folder
- * registers no BGOS hooks (the whole fleet on KC's Mac when it was reviewed)
+ * registers no BGOS hooks (the whole fleet on the owner's Mac when it was reviewed)
  * never sees one, so
  * its turnInFlight is false for good, and the watcher must not read that as
  * idle. The one field added to section 7, at schemaVersion 1: the watcher's

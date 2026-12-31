@@ -625,7 +625,7 @@ test('rollback never changes a dirty checkout', async () => {
 })
 
 test('rollback proceeds when only untracked files are present', async () => {
-  // KC incident 2026-08-24: a stray untracked file must not block a legitimate
+  // Incident 2026-08-24: a stray untracked file must not block a legitimate
   // rollback (nor disable auto-updates); checkout --detach is untracked-safe.
   const root = scratchDir('bgos-wrapper-untracked-')
   const stateDir = join(root, 'state')

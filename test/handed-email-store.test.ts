@@ -1,7 +1,7 @@
 /**
  * The email this agent's session was actually handed, saved per chat
  * (lib/handed-email-store.ts). Restart recovery skips an email below the cursor
- * only when it is in this list (Data's review of #479, 2026-12-14).
+ * only when it is in this list (the review of #479, 2026-12-14).
  *
  * Why a list and not "every email below the cursor": socket delivery moves the
  * cursor BEFORE the card is written to the session, and a card held for an
@@ -162,7 +162,7 @@ test('noteHandedEmail leaves a person, an agent and a non card alone', () => {
   const dir = tempDir()
   try {
     const store = openHandedEmailStore(join(dir, 'handed-email.json'))
-    noteHandedEmail(store, card('5', 1, { user_id: 'user_kc' }))
+    noteHandedEmail(store, card('5', 1, { user_id: 'user_a' }))
     noteHandedEmail(store, { method: 'notifications/claude/channel', params: { content: '', meta: {} } })
     noteHandedEmail(store, { method: 'something/else' })
     noteHandedEmail(store, null)

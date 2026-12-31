@@ -3,7 +3,7 @@
  *
  * A demo agent calls its visitor (add-call); the visitor asks for numbers on
  * the call; the agent's board read was refused, because the backend names
- * nobody on a call the agent placed (review round 2, N1). Data's ruling
+ * nobody on a call the agent placed (review round 2, N1). The reviewer's ruling
  * reopens that for READS: the answer reaches only the signed in owner live
  * on that call. The backend stamps such a consult under its own source,
  * `voice_consult_read`, with `scope: 'read'` (BGOS backend/src/voice/

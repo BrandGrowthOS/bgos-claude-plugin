@@ -13,7 +13,7 @@
  * nobody writes, and the hook intake refused every event of the agent's own
  * session as foreign-project. privateTurns.begin() never ran, no .ready was
  * written, browser-turn.json kept turnId null and every boards, schedule and
- * browser call refused (Data, 2026-10-12, on a Windows PC at 0.67.2).
+ * browser call refused (2026-10-12, on a Windows PC at 0.67.2).
  *
  * The daemon's own statements are sliced out of server.ts and executed, so
  * these tests hold the real wiring, not a copy of it.
@@ -65,14 +65,14 @@ function buildFromServer(name: string, bindings: Record<string, unknown>): any {
 /**
  * An agent folder reached through a link, as it is on the reported PC:
  * <root>\hoai-agents is a junction (a symlink off Windows) to <root>\agents,
- * and the agent runs in <root>\hoai-agents\vera.
+ * and the agent runs in <root>\hoai-agents\agent-d.
  */
 function linkedAgent(t: any) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-linked-folder-')))
-  const realFolder = join(root, 'agents', 'vera')
+  const realFolder = join(root, 'agents', 'agent-d')
   mkdirSync(realFolder, { recursive: true })
   symlinkSync(join(root, 'agents'), join(root, 'hoai-agents'), 'junction')
-  const linkedFolder = join(root, 'hoai-agents', 'vera')
+  const linkedFolder = join(root, 'hoai-agents', 'agent-d')
   t.after(() => {
     try { unlinkSync(join(root, 'hoai-agents')) } catch { /* already gone */ }
     rmSync(root, { recursive: true, force: true })
@@ -173,7 +173,7 @@ test('claudeProjectCwd names the folder the way Claude Code does: a link resolve
   const f = linkedAgent(t)
   assert.equal(claudeProjectCwd(f.linkedFolder), f.realFolder)
   assert.equal(claudeProjectCwd(f.realFolder), f.realFolder)
-  const missing = join(f.root, 'not-created', 'vera')
+  const missing = join(f.root, 'not-created', 'agent-d')
   assert.equal(existsSync(missing), false)
   assert.equal(claudeProjectCwd(missing), missing)
 })
@@ -181,7 +181,7 @@ test('claudeProjectCwd names the folder the way Claude Code does: a link resolve
 test('claudeProjectCwd keeps an 8.3 short name and the drive letter as spelled, as the CLI realpath does (Windows)', { skip: !win && 'an 8.3 name and a drive letter exist on Windows only' }, (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-short-name-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const long = join(root, 'LongFolderName', 'vera')
+  const long = join(root, 'LongFolderName', 'agent-d')
   mkdirSync(long, { recursive: true })
   const lowerDrive = long.replace(/^[A-Z]:/, (drive) => drive.toLowerCase())
   assert.notEqual(lowerDrive, long, 'the temp folder sits on a drive letter')

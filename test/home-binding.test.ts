@@ -48,8 +48,8 @@ import {
   type HomeBindingDecision,
 } from '../lib/agent-credentials.ts'
 
-const HOME = '/Users/kc/agents/ares'
-const STRAY = '/Users/kc/BGOS'
+const HOME = '/Users/user/agents/agent-e'
+const STRAY = '/Users/user/BGOS'
 
 // ── The defect itself ────────────────────────────────────────────────────────
 
@@ -145,16 +145,16 @@ test('a trailing separator or a case difference is not a foreign folder', () => 
   // Windows and macOS are case-insensitive; Linux is not, and must stay strict.
   const winCase = decideHomeBinding({
     via: 'sole-per-assistant',
-    cwd: 'C:\\Agents\\Ares',
-    recordedHomeDir: 'c:\\agents\\ares',
+    cwd: 'C:\\Agents\\Agent-E',
+    recordedHomeDir: 'c:\\agents\\agent-e',
     platform: 'win32',
   })
   assert.equal(winCase.action, 'allow')
 
   const linuxCase = decideHomeBinding({
     via: 'sole-per-assistant',
-    cwd: '/agents/Ares',
-    recordedHomeDir: '/agents/ares',
+    cwd: '/agents/Agent-E',
+    recordedHomeDir: '/agents/agent-e',
     platform: 'linux',
   })
   assert.equal(linuxCase.action, 'refuse')
@@ -265,7 +265,7 @@ test('a home written up to 0.64.3 (no homeSource) is unconfirmed; pairing and pi
 test('a daemon started from its pinned folder confirms an unconfirmed home with its own folder', () => {
   const cases: Array<{ name: string; home: Record<string, unknown> }> = [
     { name: 'no home yet (every pinned agent before this release)', home: {} },
-    { name: 'a 0.64.3 self-record elsewhere (the Ares case)', home: { homeDir: STRAY } },
+    { name: 'a 0.64.3 self-record elsewhere (the Agent-E case)', home: { homeDir: STRAY } },
     { name: 'a 0.64.3 self-record of this same folder', home: { homeDir: HOME } },
     { name: 'a source this version does not know', home: { homeDir: STRAY, homeSource: 'guess' } },
   ]
@@ -449,7 +449,7 @@ test('a pinned start that moves an unconfirmed home says so, naming both folders
   // Nothing to say when there was no home, the same folder, or no write.
   assert.equal(formatHomeMovedWarning({ previousHomeDir: null, confirmedHomeDir: HOME, assistantId: '1040', platform: 'linux' }), '')
   assert.equal(formatHomeMovedWarning({ previousHomeDir: `${HOME}/`, confirmedHomeDir: HOME, assistantId: '1040', platform: 'linux' }), '')
-  assert.equal(formatHomeMovedWarning({ previousHomeDir: 'C:\\Agents\\Ares', confirmedHomeDir: 'c:\\agents\\ares', assistantId: '1040', platform: 'win32' }), '')
+  assert.equal(formatHomeMovedWarning({ previousHomeDir: 'C:\\Agents\\Agent-E', confirmedHomeDir: 'c:\\agents\\agent-e', assistantId: '1040', platform: 'win32' }), '')
   assert.equal(formatHomeMovedWarning({ previousHomeDir: STRAY, confirmedHomeDir: null, assistantId: '1040', platform: 'linux' }), '')
   // server.ts logs it right after the confirm write.
   const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')

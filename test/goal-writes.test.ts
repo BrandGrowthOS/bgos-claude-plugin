@@ -985,7 +985,7 @@ test('a blank condition builds no mission at all', () => {
 
 test('a condition with a previous command joined to its front creates nothing', () => {
   for (const raw of [
-    'clear/goal The two composer bugs KC reported: a staged attachment is lost',
+    'clear/goal The two composer bugs Riley reported: a staged attachment is lost',
     'clear/goal Mission 37: group chats open instantly',
     'resume/goal ship the thing',
   ]) {

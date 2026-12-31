@@ -56,7 +56,7 @@ function frame(over: Partial<VoiceRpcFrame> = {}): VoiceRpcFrame {
     // openaiApiKey is the CALLER's own per-user key, ridden onto the frame by
     // the Home of Agents backend. Default mint frames carry one so the mint
     // proceeds; keyless-refusal tests override payload to drop it.
-    payload: { recentContext: 'KC: hello', openaiApiKey: 'sk-caller-own-key' },
+    payload: { recentContext: 'Riley: hello', openaiApiKey: 'sk-caller-own-key' },
     ...over,
   }
 }
@@ -204,7 +204,7 @@ test('mint maps the OpenAI client_secrets response to the wire contract', async 
   assert.equal(sent.session.audio.input.turn_detection.type, 'server_vad')
   assert.match(sent.session.instructions, /Atlas/)
   assert.match(sent.session.instructions, /calm pilot/)
-  assert.match(sent.session.instructions, /KC: hello/)
+  assert.match(sent.session.instructions, /Riley: hello/)
 })
 
 test('mint no longer requests a transcription model OpenAI has deprecated', async () => {
@@ -239,7 +239,7 @@ test('mint applies payload.voiceConfig — voice/speed/persona override env, ech
   await new VoiceRpcHandler(deps).handle(
     frame({
       payload: {
-        recentContext: 'KC: hello',
+        recentContext: 'Riley: hello',
         openaiApiKey: 'sk-caller-own-key',
         voiceConfig: {
           voice: 'cedar',
@@ -367,7 +367,7 @@ test("mint spends the CALLER's OpenAI key from the frame, never the host env own
   const { deps, rec } = makeDeps({ openaiApiKey: 'sk-host-owner-key', fetchImpl })
   await new VoiceRpcHandler(deps).handle(
     frame({
-      payload: { recentContext: 'KC: hello', openaiApiKey: 'sk-caller-own-key' },
+      payload: { recentContext: 'Riley: hello', openaiApiKey: 'sk-caller-own-key' },
     }),
   )
   const auth = String(
@@ -385,7 +385,7 @@ test('mint refuses a keyless frame even when a host env key is set (no owner-key
   // frame key counts as unset (trimmed) and is refused too.
   for (const payloadKey of [undefined, '   ']) {
     const { deps, rec } = makeDeps({ openaiApiKey: 'sk-host-owner-key' })
-    const payload: Record<string, unknown> = { recentContext: 'KC: hello' }
+    const payload: Record<string, unknown> = { recentContext: 'Riley: hello' }
     if (payloadKey !== undefined) payload.openaiApiKey = payloadKey
     await new VoiceRpcHandler(deps).handle(frame({ payload }))
     const { body } = rec.results[0]!
@@ -932,7 +932,7 @@ test('buildConsultNotification omits empty context/style blocks', () => {
   assert.match(text, /~30 seconds/)
 })
 
-// ── quick-wins prompt pack (Iris 514) ────────────────────────────────────────
+// ── quick-wins prompt pack (voice review 514) ────────────────────────────────────────
 
 test('mint instructions carry the truthfulness contract', () => {
   const text = buildMintInstructions({
@@ -985,7 +985,7 @@ test('voice task dispatch text omits the context block when empty', () => {
   assert.ok(!text.includes('Extra context:'))
 })
 
-// ── confirm-before-dispatch gate (Iris G5, wave 1) ───────────────────────────
+// ── confirm-before-dispatch gate (voice review G5, wave 1) ───────────────────────────
 
 test('normalizeVoiceConfig picks up requireDispatchConfirm (boolean and string)', () => {
   assert.equal(
@@ -1073,7 +1073,7 @@ test('normalizeVoiceTaskDispatch: missing task_id is rejected regardless of gate
   }
 })
 
-// ── welcome-back ceremony (Iris G2, wave 1) ─────────────────────────────────
+// ── welcome-back ceremony (voice review G2, wave 1) ─────────────────────────────────
 
 test('mint instructions carry the welcome-back ceremony', () => {
   const text = buildMintInstructions({
@@ -1087,7 +1087,7 @@ test('mint instructions carry the welcome-back ceremony', () => {
   assert.ok(text.includes('never a robotic'))
 })
 
-// ── owner memory head + aggregate budget (Iris G4, wave 1) ──────────────────
+// ── owner memory head + aggregate budget (voice review G4, wave 1) ──────────────────
 
 test('mint instructions include the owner memory head when memory is present', () => {
   const text = buildMintInstructions({
@@ -1152,7 +1152,7 @@ test('a context that alone exceeds the budget drops memory entirely and trims co
 test('loadVoiceMemory concatenates the agent home memory files, capped', () => {
   // Keyed the way the lib builds them (join(cwd, name)), so the lookup hits on every host.
   const files: Record<string, string> = {
-    [join('/agent', 'USER.md')]: 'Owner is Kc, tz Asia/Dubai.',
+    [join('/agent', 'USER.md')]: 'Owner is Riley, tz Asia/Dubai.',
     [join('/agent', 'MEMORY.md')]: 'Active project: the launch.',
   }
   const mem = loadVoiceMemory({

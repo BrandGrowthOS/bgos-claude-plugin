@@ -88,67 +88,67 @@ test('seedProjectEntry: defaults under existing under the forced trust flag (pur
 })
 
 test('alternateSlashSpelling mirrors the ps1 (flip every separator)', () => {
-  assert.equal(alternateSlashSpelling('C:\\Users\\kc\\hoai-agents\\ava'), 'C:/Users/kc/hoai-agents/ava')
-  assert.equal(alternateSlashSpelling('C:/Users/kc/ava'), 'C:\\Users\\kc\\ava')
-  assert.equal(alternateSlashSpelling('/home/kc/ava'), '\\home\\kc\\ava')
+  assert.equal(alternateSlashSpelling('C:\\Users\\user\\hoai-agents\\agent-a'), 'C:/Users/user/hoai-agents/agent-a')
+  assert.equal(alternateSlashSpelling('C:/Users/user/agent-a'), 'C:\\Users\\user\\agent-a')
+  assert.equal(alternateSlashSpelling('/home/user/agent-a'), '\\home\\user\\agent-a')
 })
 
 test('preseedClaudeTrust: fresh config dir writes exactly the bootstrap output (posix cwd, one spelling)', () => {
   const fs = memFs()
   const result = preseedClaudeTrust({
-    configDir: '/home/kc/.claude',
-    cwd: '/home/kc/hoai-agents/ava',
+    configDir: '/home/user/.claude',
+    cwd: '/home/user/hoai-agents/agent-a',
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     fs,
   })
   assert.deepEqual(result, {
-    configPath: '/home/kc/.claude.json',
-    settingsPath: '/home/kc/.claude/settings.json',
-    seededKeys: ['/home/kc/hoai-agents/ava'],
+    configPath: '/home/user/.claude.json',
+    settingsPath: '/home/user/.claude/settings.json',
+    seededKeys: ['/home/user/hoai-agents/agent-a'],
   })
   const expectedCfg = {
     hasCompletedOnboarding: true,
     theme: 'dark',
-    projects: { '/home/kc/hoai-agents/ava': FULL_ENTRY },
+    projects: { '/home/user/hoai-agents/agent-a': FULL_ENTRY },
   }
-  assert.equal(fs.files.get('/home/kc/.claude.json'), JSON.stringify(expectedCfg, null, 2))
+  assert.equal(fs.files.get('/home/user/.claude.json'), JSON.stringify(expectedCfg, null, 2))
   assert.equal(
-    fs.files.get('/home/kc/.claude/settings.json'),
+    fs.files.get('/home/user/.claude/settings.json'),
     JSON.stringify({ skipDangerousModePermissionPrompt: true }, null, 2),
   )
 })
 
 test('preseedClaudeTrust: merges over an existing config, never clobbers other projects or settings, keeps user theme', () => {
   const fs = memFs({
-    '/home/kc/.claude.json': JSON.stringify({
+    '/home/user/.claude.json': JSON.stringify({
       theme: 'light',
       numStartups: 9,
       projects: {
         '/other': { allowedTools: ['Read'], hasTrustDialogAccepted: true },
-        '/home/kc/hoai-agents/ava': { allowedTools: ['Bash'], mcpContextUris: ['x'] },
+        '/home/user/hoai-agents/agent-a': { allowedTools: ['Bash'], mcpContextUris: ['x'] },
       },
     }),
-    '/home/kc/.claude/settings.json': JSON.stringify({ model: 'opus', enabledPlugins: { 'hoai@hoai': true } }),
+    '/home/user/.claude/settings.json': JSON.stringify({ model: 'opus', enabledPlugins: { 'hoai@hoai': true } }),
   })
   preseedClaudeTrust({
-    configDir: '/home/kc/.claude',
-    cwd: '/home/kc/hoai-agents/ava',
+    configDir: '/home/user/.claude',
+    cwd: '/home/user/hoai-agents/agent-a',
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     fs,
   })
-  const cfg = JSON.parse(fs.files.get('/home/kc/.claude.json')!)
+  const cfg = JSON.parse(fs.files.get('/home/user/.claude.json')!)
   assert.deepEqual(cfg, {
     theme: 'light',
     numStartups: 9,
     projects: {
       '/other': { allowedTools: ['Read'], hasTrustDialogAccepted: true },
-      '/home/kc/hoai-agents/ava': { ...FULL_ENTRY, allowedTools: ['Bash'], mcpContextUris: ['x'] },
+      '/home/user/hoai-agents/agent-a': { ...FULL_ENTRY, allowedTools: ['Bash'], mcpContextUris: ['x'] },
     },
     hasCompletedOnboarding: true,
   })
-  const settings = JSON.parse(fs.files.get('/home/kc/.claude/settings.json')!)
+  const settings = JSON.parse(fs.files.get('/home/user/.claude/settings.json')!)
   assert.deepEqual(settings, {
     model: 'opus',
     enabledPlugins: { 'hoai@hoai': true },
@@ -158,27 +158,27 @@ test('preseedClaudeTrust: merges over an existing config, never clobbers other p
 
 test('preseedClaudeTrust: a win32 cwd seeds BOTH slash spellings (the ps1 rule), byte-exact keys', () => {
   const fs = memFs()
-  const cwd = 'C:\\Users\\kc\\hoai-agents\\ava'
+  const cwd = 'C:\\Users\\user\\hoai-agents\\agent-a'
   const result = preseedClaudeTrust({
-    configDir: 'C:\\Users\\kc\\.claude',
+    configDir: 'C:\\Users\\user\\.claude',
     cwd,
     env: {},
-    home: 'C:\\Users\\kc',
+    home: 'C:\\Users\\user',
     fs,
   })
-  assert.deepEqual(result.seededKeys, [cwd, 'C:/Users/kc/hoai-agents/ava'])
-  assert.equal(result.configPath, 'C:\\Users\\kc\\.claude.json')
-  const cfg = JSON.parse(fs.files.get('C:\\Users\\kc\\.claude.json')!)
-  assert.deepEqual(Object.keys(cfg.projects), [cwd, 'C:/Users/kc/hoai-agents/ava'])
+  assert.deepEqual(result.seededKeys, [cwd, 'C:/Users/user/hoai-agents/agent-a'])
+  assert.equal(result.configPath, 'C:\\Users\\user\\.claude.json')
+  const cfg = JSON.parse(fs.files.get('C:\\Users\\user\\.claude.json')!)
+  assert.deepEqual(Object.keys(cfg.projects), [cwd, 'C:/Users/user/hoai-agents/agent-a'])
   assert.deepEqual(cfg.projects[cwd], FULL_ENTRY)
 })
 
 test('preseedClaudeTrust: idempotent (a second run produces identical bytes)', () => {
   const fs = memFs()
   const env = { CLAUDE_CONFIG_DIR: '/c' }
-  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env, home: '/home/kc', fs })
+  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env, home: '/home/user', fs })
   const first = [fs.files.get('/c/.claude.json'), fs.files.get('/c/settings.json')]
-  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env, home: '/home/kc', fs })
+  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env, home: '/home/user', fs })
   assert.deepEqual([fs.files.get('/c/.claude.json'), fs.files.get('/c/settings.json')], first)
 })
 
@@ -192,7 +192,7 @@ test('preseedClaudeTrust: an owner config it cannot read is LEFT EXACTLY AS IT I
   for (const unreadable of ['{not json', '', '[]', '"a string"', 'null']) {
     const fs = memFs({ '/c/.claude.json': unreadable })
     assert.throws(
-      () => preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/kc', fs }),
+      () => preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/user', fs }),
       /left untouched/,
       JSON.stringify(unreadable),
     )
@@ -206,7 +206,7 @@ test('preseedClaudeTrust: a file that EXISTS but could not be read at all is ref
   // tells that apart from "no file yet".
   const fs = { ...memFs(), exists: (p: string) => p === '/c/.claude.json' }
   assert.throws(
-    () => preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/kc', fs }),
+    () => preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/user', fs }),
     /left untouched/,
   )
   assert.equal(fs.files.size, 0)
@@ -214,7 +214,7 @@ test('preseedClaudeTrust: a file that EXISTS but could not be read at all is ref
 
 test('preseedClaudeTrust: no file yet is still a brand new machine, and gets its config created', () => {
   const fs = memFs()
-  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/kc', fs })
+  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/user', fs })
   assert.equal(JSON.parse(fs.files.get('/c/.claude.json')!).projects['/w'].hasTrustDialogAccepted, true)
   assert.equal(JSON.parse(fs.files.get('/c/settings.json')!).skipDangerousModePermissionPrompt, true)
 })
@@ -241,7 +241,7 @@ test('preseedClaudeTrust: the rename keeps the mode the owner file HAD, and a cr
       events.push(`chmod ${p.replace(/\.\d+\.tmp$/, '.tmp')} ${mode.toString(8)}`)
     },
   }
-  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/kc', fs })
+  preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/user', fs })
   // The temp file is CREATED with the mode (never world readable, not even for an
   // instant), chmodded for the case where the umask narrowed it, and only then renamed.
   assert.deepEqual(events.slice(0, 3), ['write /c/.claude.json.tmp mode=640', 'chmod /c/.claude.json.tmp 640', 'rename /c/.claude.json'])
@@ -254,7 +254,7 @@ test('preseedClaudeTrust: an unreadable settings.json is left alone too, it is t
   // Found by review: the config half refused, the settings half still replaced.
   const fs = { ...memFs({ '/c/settings.json': '{"permissions": {"allow": [' }), exists: (p: string) => p === '/c/settings.json' }
   assert.throws(
-    () => preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/kc', fs }),
+    () => preseedClaudeTrust({ configDir: '/c', cwd: '/w', env: { CLAUDE_CONFIG_DIR: '/c' }, home: '/home/user', fs }),
     /left untouched/,
   )
   assert.equal(fs.files.get('/c/settings.json'), '{"permissions": {"allow": [')
@@ -294,35 +294,35 @@ test('preseedClaudeTrust on a REAL filesystem: garbage stays byte identical at i
 // absent, CLAUDE_CONFIG_DIR unset.
 
 test('claudeConfigFilePath: UNSET CLAUDE_CONFIG_DIR resolves the HOME-level file, not one inside the config dir', () => {
-  assert.equal(claudeConfigFilePath({ env: {}, home: '/home/kc' }), '/home/kc/.claude.json')
+  assert.equal(claudeConfigFilePath({ env: {}, home: '/home/user' }), '/home/user/.claude.json')
   // The trap, spelled out: the config DIR resolver answers the directory, and
   // joining the file name onto THAT is the bug. The two must not be equal.
-  assert.equal(claudeConfigDir({ env: {}, home: '/home/kc' }), '/home/kc/.claude')
+  assert.equal(claudeConfigDir({ env: {}, home: '/home/user' }), '/home/user/.claude')
   assert.notEqual(
-    claudeConfigFilePath({ env: {}, home: '/home/kc' }),
-    `${claudeConfigDir({ env: {}, home: '/home/kc' })}/${CLAUDE_CONFIG_FILE_NAME}`,
+    claudeConfigFilePath({ env: {}, home: '/home/user' }),
+    `${claudeConfigDir({ env: {}, home: '/home/user' })}/${CLAUDE_CONFIG_FILE_NAME}`,
   )
 })
 
 test('claudeConfigFilePath: a SET CLAUDE_CONFIG_DIR puts the file inside that dir, and outranks home', () => {
   assert.equal(
-    claudeConfigFilePath({ env: { CLAUDE_CONFIG_DIR: '/opt/agents/cfg' }, home: '/home/kc' }),
+    claudeConfigFilePath({ env: { CLAUDE_CONFIG_DIR: '/opt/agents/cfg' }, home: '/home/user' }),
     '/opt/agents/cfg/.claude.json',
   )
   // Including the case the config dir alone cannot tell apart from the unset
   // one: same directory string, different file, and the env decides which.
   assert.equal(
-    claudeConfigFilePath({ env: { CLAUDE_CONFIG_DIR: '/home/kc/.claude' }, home: '/home/kc' }),
-    '/home/kc/.claude/.claude.json',
+    claudeConfigFilePath({ env: { CLAUDE_CONFIG_DIR: '/home/user/.claude' }, home: '/home/user' }),
+    '/home/user/.claude/.claude.json',
   )
-  assert.equal(claudeConfigFilePath({ env: {}, home: '/home/kc' }), '/home/kc/.claude.json')
+  assert.equal(claudeConfigFilePath({ env: {}, home: '/home/user' }), '/home/user/.claude.json')
 })
 
 test('claudeConfigFilePath: a win32 home keeps win32 separators, and blank whitespace is not an override', () => {
-  assert.equal(claudeConfigFilePath({ env: {}, home: 'C:\\Users\\kc' }), 'C:\\Users\\kc\\.claude.json')
+  assert.equal(claudeConfigFilePath({ env: {}, home: 'C:\\Users\\user' }), 'C:\\Users\\user\\.claude.json')
   assert.equal(
-    claudeConfigFilePath({ env: { CLAUDE_CONFIG_DIR: '   ' }, home: '/home/kc' }),
-    '/home/kc/.claude.json',
+    claudeConfigFilePath({ env: { CLAUDE_CONFIG_DIR: '   ' }, home: '/home/user' }),
+    '/home/user/.claude.json',
   )
   assert.throws(() => claudeConfigFilePath({ env: {}, home: '' }), /home directory/)
 })
@@ -332,25 +332,25 @@ test('preseedClaudeTrust with CLAUDE_CONFIG_DIR UNSET seeds $HOME/.claude.json a
   // Exactly what a first-time macOS install hands in: the config dir resolver's
   // own answer for an unset variable, which is the directory settings.json
   // really does live in.
-  const configDir = claudeConfigDir({ env: {}, home: '/home/kc' })
+  const configDir = claudeConfigDir({ env: {}, home: '/home/user' })
   const result = preseedClaudeTrust({
     configDir,
-    cwd: '/home/kc/hoai-agents/ava',
+    cwd: '/home/user/hoai-agents/agent-a',
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     fs,
   })
-  assert.equal(result.configPath, '/home/kc/.claude.json')
-  assert.equal(result.settingsPath, '/home/kc/.claude/settings.json')
+  assert.equal(result.configPath, '/home/user/.claude.json')
+  assert.equal(result.settingsPath, '/home/user/.claude/settings.json')
   // The file Claude Code actually reads carries the trust entry...
-  const cfg = JSON.parse(fs.files.get('/home/kc/.claude.json')!)
-  assert.equal(cfg.projects['/home/kc/hoai-agents/ava'].hasTrustDialogAccepted, true)
+  const cfg = JSON.parse(fs.files.get('/home/user/.claude.json')!)
+  assert.equal(cfg.projects['/home/user/hoai-agents/agent-a'].hasTrustDialogAccepted, true)
   // ...and the decoy inside the config dir was never created. This assertion is
   // the whole regression: it is the file the shipped code wrote.
-  assert.equal(fs.files.has('/home/kc/.claude/.claude.json'), false)
+  assert.equal(fs.files.has('/home/user/.claude/.claude.json'), false)
   // The settings half was always right and must stay right.
   assert.equal(
-    JSON.parse(fs.files.get('/home/kc/.claude/settings.json')!).skipDangerousModePermissionPrompt,
+    JSON.parse(fs.files.get('/home/user/.claude/settings.json')!).skipDangerousModePermissionPrompt,
     true,
   )
 })
@@ -359,22 +359,22 @@ test('preseedClaudeTrust with CLAUDE_CONFIG_DIR SET seeds inside that dir, besid
   const fs = memFs()
   const env = { CLAUDE_CONFIG_DIR: '/opt/agents/cfg' }
   const result = preseedClaudeTrust({
-    configDir: claudeConfigDir({ env, home: '/home/kc' }),
-    cwd: '/home/kc/hoai-agents/ava',
+    configDir: claudeConfigDir({ env, home: '/home/user' }),
+    cwd: '/home/user/hoai-agents/agent-a',
     env,
-    home: '/home/kc',
+    home: '/home/user',
     fs,
   })
   assert.equal(result.configPath, '/opt/agents/cfg/.claude.json')
   assert.equal(result.settingsPath, '/opt/agents/cfg/settings.json')
   assert.equal(
-    JSON.parse(fs.files.get('/opt/agents/cfg/.claude.json')!).projects['/home/kc/hoai-agents/ava']
+    JSON.parse(fs.files.get('/opt/agents/cfg/.claude.json')!).projects['/home/user/hoai-agents/agent-a']
       .hasTrustDialogAccepted,
     true,
   )
   // The home-level file belongs to a DIFFERENT install here, and seeding it
   // would be the same bug pointed the other way.
-  assert.equal(fs.files.has('/home/kc/.claude.json'), false)
+  assert.equal(fs.files.has('/home/user/.claude.json'), false)
 })
 
 test('preseedClaudeTrust: an existing home-level config is MERGED, never replaced (the 143 KB file)', () => {
@@ -383,26 +383,26 @@ test('preseedClaudeTrust: an existing home-level config is MERGED, never replace
   // everything else byte-identical, because this file is Claude Code's own
   // state and losing it is worse than the prompt this seed removes.
   const fs = memFs({
-    '/home/kc/.claude.json': JSON.stringify({
+    '/home/user/.claude.json': JSON.stringify({
       numStartups: 412,
       firstStartTime: '2026-01-04T09:12:00.000Z',
       theme: 'light',
-      projects: { '/home/kc/other': { allowedTools: ['Read'], hasTrustDialogAccepted: true } },
+      projects: { '/home/user/other': { allowedTools: ['Read'], hasTrustDialogAccepted: true } },
     }),
   })
   preseedClaudeTrust({
-    configDir: '/home/kc/.claude',
-    cwd: '/home/kc/hoai-agents/ava',
+    configDir: '/home/user/.claude',
+    cwd: '/home/user/hoai-agents/agent-a',
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     fs,
   })
-  const cfg = JSON.parse(fs.files.get('/home/kc/.claude.json')!)
+  const cfg = JSON.parse(fs.files.get('/home/user/.claude.json')!)
   assert.equal(cfg.numStartups, 412)
   assert.equal(cfg.firstStartTime, '2026-01-04T09:12:00.000Z')
   assert.equal(cfg.theme, 'light')
-  assert.deepEqual(cfg.projects['/home/kc/other'], { allowedTools: ['Read'], hasTrustDialogAccepted: true })
-  assert.equal(cfg.projects['/home/kc/hoai-agents/ava'].hasTrustDialogAccepted, true)
+  assert.deepEqual(cfg.projects['/home/user/other'], { allowedTools: ['Read'], hasTrustDialogAccepted: true })
+  assert.equal(cfg.projects['/home/user/hoai-agents/agent-a'].hasTrustDialogAccepted, true)
 })
 
 // --- marketplace auto-update enrolment (2026-08-30) --------------------------
@@ -772,9 +772,9 @@ test('a truthy non-boolean autoUpdate is not read as enrolment', () => {
 // checkout's absolute forwarder path (${CLAUDE_PLUGIN_ROOT} does not resolve
 // outside a plugin's own hooks file).
 
-const FORWARDER = '/home/kc/bgos-claude-plugin/bin/hoai-hook.mjs'
-const FLOOR_HOOK = '/home/kc/bgos-claude-plugin/bin/hoai-floor-hook.mjs'
-const PRIVATE_HOOK = '/home/kc/bgos-claude-plugin/bin/hoai-private-turn-hook.mjs'
+const FORWARDER = '/home/user/bgos-claude-plugin/bin/hoai-hook.mjs'
+const FLOOR_HOOK = '/home/user/bgos-claude-plugin/bin/hoai-floor-hook.mjs'
+const PRIVATE_HOOK = '/home/user/bgos-claude-plugin/bin/hoai-private-turn-hook.mjs'
 const settingsOf = (fs: ReturnType<typeof memFs>) =>
   JSON.parse(fs.files.get('/agent/.claude/settings.local.json') ?? '{}')
 
@@ -885,7 +885,7 @@ test('the clone rail registers the floor hook exactly as hooks/hooks.json does, 
 })
 
 test('a hook the user wrote themselves survives untouched', () => {
-  const mine = { type: 'command', command: 'bash', args: ['/home/kc/lint.sh'], timeout: 10 }
+  const mine = { type: 'command', command: 'bash', args: ['/home/user/lint.sh'], timeout: 10 }
   const fs = memFs({
     '/agent/.claude/settings.local.json': JSON.stringify({
       enableAllProjectMcpServers: true,
@@ -901,7 +901,7 @@ test('a hook the user wrote themselves survives untouched', () => {
   assert.equal(settings.enableAllProjectMcpServers, true, 'the MCP opt-in is not clobbered')
   const flat = settings.hooks.PreToolUse.flatMap((m: any) => m.hooks)
   assert.ok(
-    flat.some((h: any) => h.command === 'bash' && h.args[0] === '/home/kc/lint.sh'),
+    flat.some((h: any) => h.command === 'bash' && h.args[0] === '/home/user/lint.sh'),
     'the user\u2019s own hook is still registered',
   )
   assert.ok(flat.some((h: any) => h.args?.[0] === FORWARDER))
@@ -1072,7 +1072,7 @@ test('every launch line the launchers write turns the task tools on', () => {
  *   seeded /private/var/folders/.../x  -> the dialog was GONE
  *
  * Every existing test here survived the bug because they all use
- * /home/kc/... paths, where no component is a symlink, which is also why
+ * /home/user/... paths, where no component is a symlink, which is also why
  * `~/hoai-agents/<name>` was never affected in the field.
  */
 test('resolvedPathOrNull: a symlinked path answers its resolved spelling', () => {
@@ -1081,7 +1081,7 @@ test('resolvedPathOrNull: a symlinked path answers its resolved spelling', () =>
 })
 
 test('resolvedPathOrNull: a path that resolves to ITSELF answers null, so nothing is seeded twice', () => {
-  assert.equal(resolvedPathOrNull('/home/kc/ava', (p: string) => p), null)
+  assert.equal(resolvedPathOrNull('/home/user/agent-a', (p: string) => p), null)
 })
 
 test('resolvedPathOrNull: an unresolvable path answers null rather than throwing', () => {
@@ -1100,15 +1100,15 @@ test('resolvedPathOrNull: an unresolvable path answers null rather than throwing
 test('preseedClaudeTrust: a symlinked cwd seeds BOTH spellings, literal first', () => {
   const fs = memFs()
   const result = preseedClaudeTrust({
-    configDir: '/home/kc/.claude',
+    configDir: '/home/user/.claude',
     cwd: '/var/folders/t/agent',
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     fs,
     realpath: (p: string) => p.replace('/var/', '/private/var/'),
   })
   assert.deepEqual(result.seededKeys, ['/var/folders/t/agent', '/private/var/folders/t/agent'])
-  const cfg = JSON.parse(fs.files.get('/home/kc/.claude.json') as string)
+  const cfg = JSON.parse(fs.files.get('/home/user/.claude.json') as string)
   // BOTH keys carry the full entry: we cannot tell from here which one the CLI
   // will look up, so seeding one and not the other is a coin flip.
   assert.equal(cfg.projects['/var/folders/t/agent'].hasTrustDialogAccepted, true)
@@ -1118,29 +1118,29 @@ test('preseedClaudeTrust: a symlinked cwd seeds BOTH spellings, literal first', 
 test('preseedClaudeTrust: a cwd with no symlink in it still seeds exactly one key', () => {
   const fs = memFs()
   const result = preseedClaudeTrust({
-    configDir: '/home/kc/.claude',
-    cwd: '/home/kc/hoai-agents/ava',
+    configDir: '/home/user/.claude',
+    cwd: '/home/user/hoai-agents/agent-a',
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     fs,
     realpath: (p: string) => p,
   })
-  assert.deepEqual(result.seededKeys, ['/home/kc/hoai-agents/ava'])
+  assert.deepEqual(result.seededKeys, ['/home/user/hoai-agents/agent-a'])
 })
 
 test('preseedClaudeTrust: a realpath that THROWS still seeds the literal cwd', () => {
   const fs = memFs()
   const result = preseedClaudeTrust({
-    configDir: '/home/kc/.claude',
-    cwd: '/home/kc/hoai-agents/ava',
+    configDir: '/home/user/.claude',
+    cwd: '/home/user/hoai-agents/agent-a',
     env: {},
-    home: '/home/kc',
+    home: '/home/user',
     fs,
     realpath: () => {
       throw new Error('EACCES')
     },
   })
-  assert.deepEqual(result.seededKeys, ['/home/kc/hoai-agents/ava'])
-  const cfg = JSON.parse(fs.files.get('/home/kc/.claude.json') as string)
-  assert.equal(cfg.projects['/home/kc/hoai-agents/ava'].hasTrustDialogAccepted, true)
+  assert.deepEqual(result.seededKeys, ['/home/user/hoai-agents/agent-a'])
+  const cfg = JSON.parse(fs.files.get('/home/user/.claude.json') as string)
+  assert.equal(cfg.projects['/home/user/hoai-agents/agent-a'].hasTrustDialogAccepted, true)
 })

@@ -76,7 +76,7 @@ async function refusal(path: string, ctx: Record<string, unknown>): Promise<stri
 test('~/.ssh/id_rsa is refused in one plain sentence that names it and says why', async () => {
   const { calls, fs } = spyFs()
   assert.equal(
-    await refusal('~/.ssh/id_rsa', { home: 'C:\\Users\\kc', fs }),
+    await refusal('~/.ssh/id_rsa', { home: 'C:\\Users\\user', fs }),
     `~/.ssh/id_rsa looks like a key or password file, so it is never attached. ${NO_WAY_AROUND}`,
   )
   assert.deepEqual(calls, [], 'refused before any file system call')
@@ -126,10 +126,10 @@ test('a path that is not a full path, or a Unix system folder, is refused before
     ['/proc/self/environ', /system file/],
     ['/dev/sda', /system file/],
     ['/sys/kernel/x', /system file/],
-    ['/home/kc/a\u0000.pdf', /control character/],
+    ['/home/user/a\u0000.pdf', /control character/],
   ] as Array<[string, RegExp]>) {
     const { calls, fs } = spyFs()
-    assert.match(String(await refusal(path, { home: '/home/kc', fs })), words, JSON.stringify(path))
+    assert.match(String(await refusal(path, { home: '/home/user', fs })), words, JSON.stringify(path))
     assert.deepEqual(calls, [], JSON.stringify(path))
   }
 })
@@ -137,28 +137,28 @@ test('a path that is not a full path, or a Unix system folder, is refused before
 test('every kind on the secret list is refused lexically: env, ssh, aws, gnupg, git, keys, credentials, browsers, keychains, Claude and HOAI folders', async () => {
   const lib = await m()
   assert.ok(Array.isArray(lib.OUTBOUND_SECRET_PATTERNS) && lib.OUTBOUND_SECRET_PATTERNS.length > 0, 'OUTBOUND_SECRET_PATTERNS is one named list')
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
   for (const path of [
-    'C:\\Users\\kc\\project\\.env.local',
-    '/home/kc/app/.env',
-    '/home/kc/.aws/config',
-    '/home/kc/.gnupg/pubring.kbx',
-    '/home/kc/app/.git/config',
-    '/home/kc/id_ed25519',
-    '/home/kc/certs/server.pem',
-    '/home/kc/certs/tls.key',
-    '/home/kc/certs/bundle.p12',
-    '/home/kc/Downloads/credentials.csv',
-    'C:\\Users\\kc\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data',
-    'C:\\Users\\kc\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Cookies',
-    'C:\\Users\\kc\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\ab12.default\\logins.json',
-    '/home/kc/.mozilla/firefox/ab12.default/key4.db',
-    '/Users/kc/Library/Keychains/login.keychain-db',
-    '/Users/kc/Library/Application Support/Google/Chrome/Default/Login Data',
+    'C:\\Users\\user\\project\\.env.local',
+    '/home/user/app/.env',
+    '/home/user/.aws/config',
+    '/home/user/.gnupg/pubring.kbx',
+    '/home/user/app/.git/config',
+    '/home/user/id_ed25519',
+    '/home/user/certs/server.pem',
+    '/home/user/certs/tls.key',
+    '/home/user/certs/bundle.p12',
+    '/home/user/Downloads/credentials.csv',
+    'C:\\Users\\user\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data',
+    'C:\\Users\\user\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Cookies',
+    'C:\\Users\\user\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\ab12.default\\logins.json',
+    '/home/user/.mozilla/firefox/ab12.default/key4.db',
+    '/Users/user/Library/Keychains/login.keychain-db',
+    '/Users/user/Library/Application Support/Google/Chrome/Default/Login Data',
     '~/.claude/settings.json',
     '~/.claude.json',
     '~/.bgos-agent/email-files/12/3b9f0d6e/attachment-1.pdf',
-    'C:\\Users\\kc\\.bgos-agent\\email-files\\12\\3b9f0d6e\\attachment-1.pdf',
+    'C:\\Users\\user\\.bgos-agent\\email-files\\12\\3b9f0d6e\\attachment-1.pdf',
     '~/.bgos-plugin-state/pairing.json',
   ]) {
     const { calls, fs } = spyFs()
@@ -169,29 +169,29 @@ test('every kind on the secret list is refused lexically: env, ssh, aws, gnupg, 
 })
 
 test('review fix: a password export, a password manager file and a recovery code file are refused lexically, each pattern on its own', async () => {
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
   // One group per pattern, so emptying any one of them turns its group red.
   const groups: Record<string, string[]> = {
     'a name or folder with password in it': [
-      'C:\\Users\\kc\\Downloads\\Chrome Passwords.csv',
-      'C:\\Users\\kc\\Documents\\passwords.txt',
-      'C:\\Users\\kc\\Documents\\My Passwords.xlsx',
-      '/home/kc/Documents/Passwords/bank.pdf',
+      'C:\\Users\\user\\Downloads\\Chrome Passwords.csv',
+      'C:\\Users\\user\\Documents\\passwords.txt',
+      'C:\\Users\\user\\Documents\\My Passwords.xlsx',
+      '/home/user/Documents/Passwords/bank.pdf',
     ],
-    'a login export': ['C:\\Users\\kc\\Downloads\\logins.csv', '/home/kc/Downloads/login-export.csv'],
+    'a login export': ['C:\\Users\\user\\Downloads\\logins.csv', '/home/user/Downloads/login-export.csv'],
     'a password manager export': [
-      'C:\\Users\\kc\\Downloads\\bitwarden_export_2026.csv',
-      '/home/kc/Downloads/LastPass vault.csv',
-      '/home/kc/Downloads/1Password Export.csv',
-      '/home/kc/Documents/KeePass/export.txt',
-      '/home/kc/Downloads/dashlane-export.csv',
-      '/home/kc/Downloads/nordpass_2026.csv',
+      'C:\\Users\\user\\Downloads\\bitwarden_export_2026.csv',
+      '/home/user/Downloads/LastPass vault.csv',
+      '/home/user/Downloads/1Password Export.csv',
+      '/home/user/Documents/KeePass/export.txt',
+      '/home/user/Downloads/dashlane-export.csv',
+      '/home/user/Downloads/nordpass_2026.csv',
     ],
     'a recovery code file': [
-      'C:\\Users\\kc\\Downloads\\recovery-codes.txt',
-      '/home/kc/Documents/github-recovery-codes.txt',
-      '/home/kc/Documents/Google Backup Codes.pdf',
-      '/home/kc/Documents/backup_code.png',
+      'C:\\Users\\user\\Downloads\\recovery-codes.txt',
+      '/home/user/Documents/github-recovery-codes.txt',
+      '/home/user/Documents/Google Backup Codes.pdf',
+      '/home/user/Documents/backup_code.png',
     ],
   }
   for (const [group, paths] of Object.entries(groups)) {
@@ -204,7 +204,7 @@ test('review fix: a password export, a password manager file and a recovery code
   }
   // The control: ordinary names that only look close still reach the file system.
   // A project folder that only has the word in its name is not a password store: its plain files still go.
-  for (const path of ['/home/kc/docs/passport scan.pdf', '/home/kc/docs/login page mockup.png', '/home/kc/docs/backup plan.docx', '/home/kc/docs/recovery notes.txt', 'C:\\Users\\kc\\code\\password-reset-app\\spec.pdf']) {
+  for (const path of ['/home/user/docs/passport scan.pdf', '/home/user/docs/login page mockup.png', '/home/user/docs/backup plan.docx', '/home/user/docs/recovery notes.txt', 'C:\\Users\\user\\code\\password-reset-app\\spec.pdf']) {
     const { calls, fs } = spyFs()
     assert.match(String(await refusal(path, { home, fs })), /could not be found or read/, path)
     assert.ok(calls.length > 0, path)
@@ -221,7 +221,7 @@ test('review fix: a CSV or text file whose first line has a password column is r
     ['crlf.csv', 'Title,Url,Username,Passwd\r'],
   ]) {
     const path = join(home, 'docs', name)
-    writeFileSync(path, `${header}\nExample,https://example.com,kc,not-a-real-secret,\n`)
+    writeFileSync(path, `${header}\nExample,https://example.com,riley,not-a-real-secret,\n`)
     assert.equal(await refusal(path, { home }), `${path} has a password column, so it looks like a password export and is never attached. ${NO_WAY_AROUND}`, name)
   }
   // The control: a plain table, and a password column that is not on the first line, still go.
@@ -234,29 +234,29 @@ test('review fix: a CSV or text file whose first line has a password column is r
 })
 
 test('review round 1: a recovery key, a seed or recovery phrase, a mnemonic, a wallet backup and 2FA codes are refused lexically, each pattern on its own', async () => {
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
   // One group per pattern, so emptying any one of them turns its group red. Every name is a name only: nothing is written.
   const groups: Record<string, string[]> = {
     'a recovery key': [
       // The name Windows gives a saved BitLocker key.
-      'C:\\Users\\kc\\Documents\\BitLocker Recovery Key 1A2B3C4D-0000-0000-0000-000000000000.TXT',
-      'C:\\Users\\kc\\Documents\\bitlocker recovery key 1A2B3C4D.TXT',
-      '/Users/kc/Desktop/FileVault Recovery Key.pdf',
-      '/home/kc/Documents/recovery_keys/disk.png',
+      'C:\\Users\\user\\Documents\\BitLocker Recovery Key 1A2B3C4D-0000-0000-0000-000000000000.TXT',
+      'C:\\Users\\user\\Documents\\bitlocker recovery key 1A2B3C4D.TXT',
+      '/Users/user/Desktop/FileVault Recovery Key.pdf',
+      '/home/user/Documents/recovery_keys/disk.png',
     ],
     'a seed or recovery phrase': [
-      '/home/kc/Documents/seed phrase.txt',
-      'C:\\Users\\kc\\Desktop\\wallet-recovery-phrase.txt',
-      '/home/kc/Pictures/Seed Phrases/photo.jpg',
-      '/home/kc/Documents/metamask secret recovery phrase.pdf',
+      '/home/user/Documents/seed phrase.txt',
+      'C:\\Users\\user\\Desktop\\wallet-recovery-phrase.txt',
+      '/home/user/Pictures/Seed Phrases/photo.jpg',
+      '/home/user/Documents/metamask secret recovery phrase.pdf',
     ],
-    'a mnemonic': ['/home/kc/Documents/mnemonic.txt', 'C:\\Users\\kc\\Documents\\ledger_mnemonic_backup.docx'],
-    'a wallet backup': ['/home/kc/Documents/wallet backup.txt', 'C:\\Users\\kc\\Downloads\\Wallet-Backup\\notes.pdf', '/home/kc/Documents/backup_wallet_2026.png'],
+    'a mnemonic': ['/home/user/Documents/mnemonic.txt', 'C:\\Users\\user\\Documents\\ledger_mnemonic_backup.docx'],
+    'a wallet backup': ['/home/user/Documents/wallet backup.txt', 'C:\\Users\\user\\Downloads\\Wallet-Backup\\notes.pdf', '/home/user/Documents/backup_wallet_2026.png'],
     '2FA, MFA or OTP codes': [
-      '/home/kc/Documents/2fa-backup.txt',
-      '/home/kc/Documents/MFA recovery.pdf',
-      '/home/kc/Documents/otp codes.png',
-      'C:\\Users\\kc\\Documents\\totp_secrets.csv',
+      '/home/user/Documents/2fa-backup.txt',
+      '/home/user/Documents/MFA recovery.pdf',
+      '/home/user/Documents/otp codes.png',
+      'C:\\Users\\user\\Documents\\totp_secrets.csv',
     ],
   }
   for (const [group, paths] of Object.entries(groups)) {
@@ -268,7 +268,7 @@ test('review round 1: a recovery key, a seed or recovery phrase, a mnemonic, a w
     }
   }
   // The control: ordinary names that only look close still reach the file system.
-  for (const path of ['/home/kc/docs/disaster recovery plan.pdf', '/home/kc/docs/key results 2026.xlsx', '/home/kc/docs/seed round deck.pdf', '/home/kc/docs/wallet design.png', '/home/kc/docs/laptop codes of conduct.docx']) {
+  for (const path of ['/home/user/docs/disaster recovery plan.pdf', '/home/user/docs/key results 2026.xlsx', '/home/user/docs/seed round deck.pdf', '/home/user/docs/wallet design.png', '/home/user/docs/laptop codes of conduct.docx']) {
     const { calls, fs } = spyFs()
     assert.match(String(await refusal(path, { home, fs })), /could not be found or read/, path)
     assert.ok(calls.length > 0, path)
@@ -276,12 +276,12 @@ test('review round 1: a recovery key, a seed or recovery phrase, a mnemonic, a w
 })
 
 test('review round 1: a folder named for passwords, a password manager or a password vault is refused with every file in it', async () => {
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
   for (const path of [
-    'C:\\Users\\kc\\Documents\\My Passwords\\bank.pdf',
-    '/home/kc/old_passwords/notes.txt',
-    '/home/kc/Documents/Password Manager/export.png',
-    '/home/kc/Documents/password-vault/2026/list.docx',
+    'C:\\Users\\user\\Documents\\My Passwords\\bank.pdf',
+    '/home/user/old_passwords/notes.txt',
+    '/home/user/Documents/Password Manager/export.png',
+    '/home/user/Documents/password-vault/2026/list.docx',
   ]) {
     const { calls, fs } = spyFs()
     const why = String(await refusal(path, { home, fs }))
@@ -289,7 +289,7 @@ test('review round 1: a folder named for passwords, a password manager or a pass
     assert.deepEqual(calls, [], path)
   }
   // The control: a project folder that only has the word in its name still lets its plain files go.
-  for (const path of ['C:\\Users\\kc\\code\\password-reset-app\\spec.pdf', '/home/kc/code/password_policy_review/summary.docx']) {
+  for (const path of ['C:\\Users\\user\\code\\password-reset-app\\spec.pdf', '/home/user/code/password_policy_review/summary.docx']) {
     const { calls, fs } = spyFs()
     assert.match(String(await refusal(path, { home, fs })), /could not be found or read/, path)
     assert.ok(calls.length > 0, path)
@@ -300,11 +300,11 @@ test('review round 1: a rule 4 refusal tells the agent not to copy, rename or re
   const lib = await m()
   assert.equal(lib.OUTBOUND_NO_WAY_AROUND, NO_WAY_AROUND)
   const { fs } = spyFs()
-  assert.equal(await refusal('~/.ssh/id_rsa', { home: 'C:\\Users\\kc', fs }), `~/.ssh/id_rsa looks like a key or password file, so it is never attached. ${NO_WAY_AROUND}`)
-  assert.equal(lib.outboundFileLexicalRefusal('/home/kc/seed phrase.txt', { home: '/home/kc' }), `/home/kc/seed phrase.txt looks like a key or password file, so it is never attached. ${NO_WAY_AROUND}`)
+  assert.equal(await refusal('~/.ssh/id_rsa', { home: 'C:\\Users\\user', fs }), `~/.ssh/id_rsa looks like a key or password file, so it is never attached. ${NO_WAY_AROUND}`)
+  assert.equal(lib.outboundFileLexicalRefusal('/home/user/seed phrase.txt', { home: '/home/user' }), `/home/user/seed phrase.txt looks like a key or password file, so it is never attached. ${NO_WAY_AROUND}`)
   const home = scratchHome(t)
   const exported = join(home, 'docs', 'export.csv')
-  writeFileSync(exported, 'name,url,username,password\nExample,https://example.com,kc,not-a-real-secret\n')
+  writeFileSync(exported, 'name,url,username,password\nExample,https://example.com,riley,not-a-real-secret\n')
   assert.equal(await refusal(exported, { home }), `${exported} has a password column, so it looks like a password export and is never attached. ${NO_WAY_AROUND}`)
   // A refusal that is not about a secret (a network path, a missing file, a wrong type) says nothing of the kind.
   for (const path of ['\\\\host\\share\\a.pdf', 'report.pdf', join(home, 'docs', 'missing.pdf')]) {
@@ -418,57 +418,57 @@ test('review round 2: a TXT or CSV that holds this agent\'s own credential is re
 })
 
 test('review round 2: names a reasonable owner gives a key, password, token or sign in file are refused lexically, each pattern on its own', async () => {
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
   // One group per pattern, so emptying any one of them turns its group red. Every name is a name only: nothing is written.
   const groups: Record<string, string[]> = {
     'credentials, anywhere in a file or folder name': [
-      '/home/kc/Documents/db-credentials.txt',
-      '/home/kc/Documents/my credentials.txt',
-      'C:\\Users\\kc\\Downloads\\aws credentials.csv',
-      'C:\\Users\\kc\\Downloads\\Admin_credentials.csv',
-      '/home/kc/Documents/credential.txt',
-      '/home/kc/Documents/Credentials/github.txt',
+      '/home/user/Documents/db-credentials.txt',
+      '/home/user/Documents/my credentials.txt',
+      'C:\\Users\\user\\Downloads\\aws credentials.csv',
+      'C:\\Users\\user\\Downloads\\Admin_credentials.csv',
+      '/home/user/Documents/credential.txt',
+      '/home/user/Documents/Credentials/github.txt',
       // Final fix 4: the plural runs on into a longer word; only the singular keeps the lookahead (credentialing goes).
-      '/home/kc/Documents/credentialsbackup.txt',
-      'C:\\Users\\kc\\Documents\\credentialsbackup.txt',
+      '/home/user/Documents/credentialsbackup.txt',
+      'C:\\Users\\user\\Documents\\credentialsbackup.txt',
     ],
     'secrets, or a name that ends with secret': [
-      '/home/kc/Documents/secrets.txt',
-      '/home/kc/Documents/secret.txt',
-      '/home/kc/Documents/Secrets/prod.txt',
-      '/home/kc/Documents/client secret.txt',
+      '/home/user/Documents/secrets.txt',
+      '/home/user/Documents/secret.txt',
+      '/home/user/Documents/Secrets/prod.txt',
+      '/home/user/Documents/client secret.txt',
     ],
     'an api, access, secret or private key': [
-      '/home/kc/Documents/api keys.txt',
-      '/home/kc/Documents/api_key.txt',
-      'C:\\Users\\kc\\Downloads\\kc_accessKeys.csv',
-      '/home/kc/Documents/private key.txt',
-      '/home/kc/Documents/wallet private key.txt',
-      '/home/kc/Documents/eth_private_key.txt',
-      '/home/kc/Documents/Secret Key/notes.pdf',
+      '/home/user/Documents/api keys.txt',
+      '/home/user/Documents/api_key.txt',
+      'C:\\Users\\user\\Downloads\\riley_accessKeys.csv',
+      '/home/user/Documents/private key.txt',
+      '/home/user/Documents/wallet private key.txt',
+      '/home/user/Documents/eth_private_key.txt',
+      '/home/user/Documents/Secret Key/notes.pdf',
     ],
-    'a file or folder named just key or keys': ['/home/kc/Documents/keys.txt', '/home/kc/Documents/Keys/stripe.txt', '/home/kc/Documents/key.png'],
-    'a name that ends with token or tokens': ['/home/kc/Documents/tokens.txt', '/home/kc/Documents/session token.txt', '/home/kc/Documents/github-token.csv', '/home/kc/Documents/Tokens/ci.txt'],
-    'a login file': ['/home/kc/Documents/login details.txt', 'C:\\Users\\kc\\Documents\\logins.xlsx', '/home/kc/Documents/login info.docx', '/home/kc/Documents/github login.txt', '/home/kc/Documents/Logins/bank.pdf'],
-    'a sign in file': ['/home/kc/Documents/sign in details.txt', '/home/kc/Documents/signin.txt', '/home/kc/Documents/github sign-in.txt', '/home/kc/Documents/sign_in_info.docx'],
-    'passwd or pwd': ['/home/kc/Documents/passwd.txt', '/home/kc/Documents/pwd.txt', '/home/kc/Documents/wifi_pwds.csv'],
-    'a passphrase': ['/home/kc/Documents/passphrase.txt', '/home/kc/Documents/wifi passphrases.docx'],
-    'a seed or seed words': ['/home/kc/Documents/seed.txt', '/home/kc/Documents/seed words.txt', '/home/kc/Documents/wallet seed.txt', '/home/kc/Pictures/seed_word.png'],
-    'a backup phrase': ['/home/kc/Documents/backup phrase.txt', '/home/kc/Pictures/ledger_backup_phrases.png'],
+    'a file or folder named just key or keys': ['/home/user/Documents/keys.txt', '/home/user/Documents/Keys/stripe.txt', '/home/user/Documents/key.png'],
+    'a name that ends with token or tokens': ['/home/user/Documents/tokens.txt', '/home/user/Documents/session token.txt', '/home/user/Documents/github-token.csv', '/home/user/Documents/Tokens/ci.txt'],
+    'a login file': ['/home/user/Documents/login details.txt', 'C:\\Users\\user\\Documents\\logins.xlsx', '/home/user/Documents/login info.docx', '/home/user/Documents/github login.txt', '/home/user/Documents/Logins/bank.pdf'],
+    'a sign in file': ['/home/user/Documents/sign in details.txt', '/home/user/Documents/signin.txt', '/home/user/Documents/github sign-in.txt', '/home/user/Documents/sign_in_info.docx'],
+    'passwd or pwd': ['/home/user/Documents/passwd.txt', '/home/user/Documents/pwd.txt', '/home/user/Documents/wifi_pwds.csv'],
+    'a passphrase': ['/home/user/Documents/passphrase.txt', '/home/user/Documents/wifi passphrases.docx'],
+    'a seed or seed words': ['/home/user/Documents/seed.txt', '/home/user/Documents/seed words.txt', '/home/user/Documents/wallet seed.txt', '/home/user/Pictures/seed_word.png'],
+    'a backup phrase': ['/home/user/Documents/backup phrase.txt', '/home/user/Pictures/ledger_backup_phrases.png'],
     '2FA, MFA, TOTP or an authenticator': [
-      '/home/kc/Documents/2fa.txt',
-      '/home/kc/Pictures/2FA QR.png',
-      '/home/kc/Documents/totp.txt',
-      '/home/kc/Documents/mfa.txt',
-      '/home/kc/Documents/authenticator backup.txt',
-      '/home/kc/Pictures/Google Authenticator export.png',
+      '/home/user/Documents/2fa.txt',
+      '/home/user/Pictures/2FA QR.png',
+      '/home/user/Documents/totp.txt',
+      '/home/user/Documents/mfa.txt',
+      '/home/user/Documents/authenticator backup.txt',
+      '/home/user/Pictures/Google Authenticator export.png',
     ],
-    'a cookies text file': ['/home/kc/Downloads/cookies.txt', '/home/kc/Downloads/youtube-cookies.txt', '/home/kc/Downloads/cookie.txt'],
-    'a .env inside a longer name': ['/home/kc/Documents/prod.env.txt', '/home/kc/Documents/app.env.csv'],
+    'a cookies text file': ['/home/user/Downloads/cookies.txt', '/home/user/Downloads/youtube-cookies.txt', '/home/user/Downloads/cookie.txt'],
+    'a .env inside a longer name': ['/home/user/Documents/prod.env.txt', '/home/user/Documents/app.env.csv'],
     'the sops key folders': [
-      '/home/kc/.config/sops/age/backup.txt',
-      '/Users/kc/Library/Application Support/sops/age/list.txt',
-      'C:\\Users\\kc\\AppData\\Roaming\\sops\\age\\copy.txt',
+      '/home/user/.config/sops/age/backup.txt',
+      '/Users/user/Library/Application Support/sops/age/list.txt',
+      'C:\\Users\\user\\AppData\\Roaming\\sops\\age\\copy.txt',
     ],
   }
   for (const [group, paths] of Object.entries(groups)) {
@@ -481,31 +481,31 @@ test('review round 2: names a reasonable owner gives a key, password, token or s
   }
   // The age key file at its standard path, by name.
   const { fs } = spyFs()
-  assert.match(String(await refusal('~/.config/sops/age/keys.txt', { home: '/home/kc', fs })), /looks like a key or password file/)
+  assert.match(String(await refusal('~/.config/sops/age/keys.txt', { home: '/home/user', fs })), /looks like a key or password file/)
   // The control: ordinary names that only look close still reach the file system. A sign-in sheet is a paper list of
   // who came to a meeting, not a sign in to an account, so it goes on purpose; a list of sign-ins goes the same way.
   for (const path of [
-    '/home/kc/docs/key results 2026.xlsx',
-    '/home/kc/docs/keynote.pdf',
-    '/home/kc/docs/house keys handover.docx',
-    '/home/kc/docs/access keyboard guide.pdf',
-    '/home/kc/docs/Sign-in sheet.pdf',
-    '/home/kc/docs/event sign-ins.xlsx',
-    '/home/kc/docs/signing bonus.pdf',
-    '/home/kc/docs/token economy deck.pdf',
-    '/home/kc/docs/login page mockup.png',
-    '/home/kc/docs/change log insights.pdf',
-    '/home/kc/docs/Secret Santa 2026.xlsx',
-    '/home/kc/docs/secretary notes.docx',
-    '/home/kc/docs/credentialing application.pdf',
-    '/home/kc/docs/credentialed staff.pdf',
-    '/home/kc/docs/seed round deck.pdf',
-    '/home/kc/docs/sunflower seeds.jpg',
-    '/home/kc/docs/cookie recipe.docx',
-    '/home/kc/docs/envelope.pdf',
-    '/home/kc/docs/my.environment notes.txt',
-    '/home/kc/docs/3f2fa1c9.png',
-    '/home/kc/code/sopsy/readme.txt',
+    '/home/user/docs/key results 2026.xlsx',
+    '/home/user/docs/keynote.pdf',
+    '/home/user/docs/house keys handover.docx',
+    '/home/user/docs/access keyboard guide.pdf',
+    '/home/user/docs/Sign-in sheet.pdf',
+    '/home/user/docs/event sign-ins.xlsx',
+    '/home/user/docs/signing bonus.pdf',
+    '/home/user/docs/token economy deck.pdf',
+    '/home/user/docs/login page mockup.png',
+    '/home/user/docs/change log insights.pdf',
+    '/home/user/docs/Secret Santa 2026.xlsx',
+    '/home/user/docs/secretary notes.docx',
+    '/home/user/docs/credentialing application.pdf',
+    '/home/user/docs/credentialed staff.pdf',
+    '/home/user/docs/seed round deck.pdf',
+    '/home/user/docs/sunflower seeds.jpg',
+    '/home/user/docs/cookie recipe.docx',
+    '/home/user/docs/envelope.pdf',
+    '/home/user/docs/my.environment notes.txt',
+    '/home/user/docs/3f2fa1c9.png',
+    '/home/user/code/sopsy/readme.txt',
   ]) {
     const { calls, fs } = spyFs()
     assert.match(String(await refusal(path, { home, fs })), /could not be found or read/, path)
@@ -607,7 +607,7 @@ test('the same file twice is refused, by its real path', async (t) => {
 test('a file path never leaves in a floor check or a card: only a count does (G9)', async () => {
   const lib = await m()
   assert.equal(typeof lib.hideEmailFilePaths, 'function')
-  const preview = JSON.stringify({ to: 'sam@harborhall.com', subject: 'Q3', text: 'Hi', files: [{ path: 'C:\\Users\\kc\\Documents\\Kc-salary-2026.xlsx' }, { path: '/home/kc/q3.pdf' }] })
+  const preview = JSON.stringify({ to: 'sam@harborhall.com', subject: 'Q3', text: 'Hi', files: [{ path: 'C:\\Users\\user\\Documents\\Riley-salary-2026.xlsx' }, { path: '/home/user/q3.pdf' }] })
   const hidden = lib.hideEmailFilePaths('mcp__bgos__email_send', preview)
   assert.equal(hidden.includes('salary'), false, hidden)
   assert.equal(hidden.includes('q3.pdf'), false, hidden)
@@ -623,18 +623,18 @@ test('a file path never leaves in a floor check or a card: only a count does (G9
 })
 
 test('verifier: a folder name with a trailing dot or space is the same folder on Windows, so .aws. is refused with no file system call', async () => {
-  for (const path of ['C:\\Users\\kc\\.aws.\\notes.txt', 'C:\\Users\\kc\\.aws \\notes.txt', 'C:/Users/kc/.gnupg../a.pdf', 'C:\\Users\\kc\\.ssh. .\\report.pdf']) {
+  for (const path of ['C:\\Users\\user\\.aws.\\notes.txt', 'C:\\Users\\user\\.aws \\notes.txt', 'C:/Users/user/.gnupg../a.pdf', 'C:\\Users\\user\\.ssh. .\\report.pdf']) {
     const spy = spyFs()
-    const why = await refusal(path, { home: 'C:\\Users\\kc', fs: spy.fs })
+    const why = await refusal(path, { home: 'C:\\Users\\user', fs: spy.fs })
     assert.match(String(why), /looks like a key or password file, so it is never attached/, path)
     assert.deepEqual(spy.calls, [], `${path}: no file system call`)
   }
 })
 
 test('verifier: the second secret list (lanePathIsSecret) holds on its own: a gcloud folder file is refused with no file system call', async () => {
-  for (const path of ['~/.config/gcloud/notes.txt', 'C:\\Users\\kc\\.config\\gcloud\\legacy\\report.pdf']) {
+  for (const path of ['~/.config/gcloud/notes.txt', 'C:\\Users\\user\\.config\\gcloud\\legacy\\report.pdf']) {
     const spy = spyFs()
-    const why = await refusal(path, { home: 'C:\\Users\\kc', fs: spy.fs })
+    const why = await refusal(path, { home: 'C:\\Users\\user', fs: spy.fs })
     assert.match(String(why), /looks like a key or password file, so it is never attached/, path)
     assert.deepEqual(spy.calls, [], `${path}: no file system call`)
   }
@@ -647,7 +647,7 @@ test('G9 (verifier): a preview the CLI cut keeps no file path, whatever shape it
   // so the preview is no longer JSON. email_draft has no preflight, so its card is posted before the tool refuses a
   // malformed list: the path must already be gone by then.
   const cutText = `${'a'.repeat(2000)}\n\u22EF 600 code points elided \u22EF\n${'b'.repeat(1500)}`
-  const salary = 'C:\\\\Users\\\\kc\\\\Documents\\\\Kc-salary-2026.xlsx'
+  const salary = 'C:\\\\Users\\\\user\\\\Documents\\\\Riley-salary-2026.xlsx'
   const shapes = [
     `["${salary}"]`,
     `[{"file": "${salary}"}]`,
@@ -671,7 +671,7 @@ test('G9 (verifier): a preview the CLI cut keeps no file path, whatever shape it
   const cutOne = `{"to": "sam@harborhall.com", "files": ["${salary}"], "text": "${cutText}"}`
   assert.equal(JSON.parse(lib.hideEmailFilePaths('mcp__bgos__email_draft', cutOne)).files, '1 file')
   // A preview cut inside the list itself reads as nothing: all from the files key on is gone.
-  const broken = `{"to": "sam@harborhall.com", "subject": "Q3", "files": ["${salary}", "C:\\\\Users\\\\kc\\\\Docume`
+  const broken = `{"to": "sam@harborhall.com", "subject": "Q3", "files": ["${salary}", "C:\\\\Users\\\\user\\\\Docume`
   const hiddenBroken = lib.hideEmailFilePaths('mcp__bgos__email_draft', broken)
   assert.equal(/salary|Documents|Docume/.test(hiddenBroken), false, hiddenBroken)
   assert.match(hiddenBroken, /^\{"to": "sam@harborhall\.com", "subject": "Q3", "files": "\(file paths hidden\)"\}$/)
@@ -679,7 +679,7 @@ test('G9 (verifier): a preview the CLI cut keeps no file path, whatever shape it
 
 /** Every name is refused in the secret sentence with no file system call, group by group; every control reaches it. */
 async function namesRefusedLexically(groups: Record<string, string[]>, controls: string[]): Promise<void> {
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
   for (const [group, paths] of Object.entries(groups)) {
     for (const path of paths) {
       const { calls, fs } = spyFs()
@@ -699,53 +699,53 @@ test('review round 3: a name that ends with key or keys, a key backup, creds, a 
   await namesRefusedLexically(
     {
       'a name that ends with key or keys': [
-        '/home/kc/Documents/stripe key.txt',
-        '/home/kc/Documents/stripe_key.txt',
-        '/home/kc/Documents/openai key.txt',
-        'C:\\Users\\kc\\Downloads\\aws key.csv',
-        '/home/kc/Downloads/gcp key.csv',
-        '/home/kc/Documents/service account key.txt',
-        '/home/kc/Documents/ssh key.txt',
-        '/home/kc/Documents/ssh_key.txt',
-        '/home/kc/Documents/ssh keys.docx',
-        '/home/kc/Documents/gpg keys.txt',
-        '/home/kc/Documents/my keys.txt',
-        '/home/kc/Documents/wifi key.txt',
-        '/home/kc/Documents/stripe-key.txt',
-        '/home/kc/Documents/SSH Keys/laptop.txt',
+        '/home/user/Documents/stripe key.txt',
+        '/home/user/Documents/stripe_key.txt',
+        '/home/user/Documents/openai key.txt',
+        'C:\\Users\\user\\Downloads\\aws key.csv',
+        '/home/user/Downloads/gcp key.csv',
+        '/home/user/Documents/service account key.txt',
+        '/home/user/Documents/ssh key.txt',
+        '/home/user/Documents/ssh_key.txt',
+        '/home/user/Documents/ssh keys.docx',
+        '/home/user/Documents/gpg keys.txt',
+        '/home/user/Documents/my keys.txt',
+        '/home/user/Documents/wifi key.txt',
+        '/home/user/Documents/stripe-key.txt',
+        '/home/user/Documents/SSH Keys/laptop.txt',
         // A control word inside a longer word is not that word: bitlocker is not a locker, a backdoor not a door (the rig
         // sent BitLocker key.txt before this).
-        '/home/kc/Documents/BitLocker key.txt',
-        '/home/kc/Documents/backdoor key.txt',
-        '/home/kc/Documents/minecar_key.txt',
+        '/home/user/Documents/BitLocker key.txt',
+        '/home/user/Documents/backdoor key.txt',
+        '/home/user/Documents/minecar_key.txt',
       ],
-      'a key backup, list, vault or ring': ['/home/kc/Documents/key backup.txt', '/home/kc/Documents/Keys Backup/a.txt', '/home/kc/Documents/key list.xlsx', '/home/kc/Documents/keyring.txt'],
+      'a key backup, list, vault or ring': ['/home/user/Documents/key backup.txt', '/home/user/Documents/Keys Backup/a.txt', '/home/user/Documents/key list.xlsx', '/home/user/Documents/keyring.txt'],
       'creds as a word, in a file or a folder': [
-        '/home/kc/Documents/creds.txt',
-        '/home/kc/Documents/my creds.txt',
-        'C:\\Users\\kc\\Downloads\\aws creds.csv',
-        'C:\\Users\\kc\\Downloads\\kc_creds.csv',
-        '/home/kc/Documents/creds/aws.txt',
+        '/home/user/Documents/creds.txt',
+        '/home/user/Documents/my creds.txt',
+        'C:\\Users\\user\\Downloads\\aws creds.csv',
+        'C:\\Users\\user\\Downloads\\riley_creds.csv',
+        '/home/user/Documents/creds/aws.txt',
       ],
-      'a priv or root key': ['/home/kc/Documents/privkey.txt', '/home/kc/Documents/priv key.txt', 'C:\\Users\\kc\\Downloads\\rootkey.csv'],
-      'a pgp, gpg or ssh private or secret file': ['/home/kc/Documents/pgp private.txt', '/home/kc/Documents/gpg-secret.txt', '/home/kc/Documents/ssh private.docx'],
+      'a priv or root key': ['/home/user/Documents/privkey.txt', '/home/user/Documents/priv key.txt', 'C:\\Users\\user\\Downloads\\rootkey.csv'],
+      'a pgp, gpg or ssh private or secret file': ['/home/user/Documents/pgp private.txt', '/home/user/Documents/gpg-secret.txt', '/home/user/Documents/ssh private.docx'],
     },
     [
-      '/home/kc/docs/answer key.pdf',
-      '/home/kc/docs/map key.png',
-      '/home/kc/docs/house keys.docx',
-      '/home/kc/docs/car keys.jpg',
-      '/home/kc/docs/locker key.txt',
-      '/home/kc/docs/keynote.pdf',
-      '/home/kc/docs/key results 2026.xlsx',
-      '/home/kc/docs/house keys handover.docx',
-      '/home/kc/docs/keyboard shortcuts.pdf',
-      '/home/kc/docs/monkey.png',
-      '/home/kc/docs/credit report.pdf',
-      '/home/kc/docs/incredible results.docx',
-      '/home/kc/docs/privacy policy.pdf',
-      '/home/kc/docs/root cause.docx',
-      '/home/kc/docs/private dining menu.pdf',
+      '/home/user/docs/answer key.pdf',
+      '/home/user/docs/map key.png',
+      '/home/user/docs/house keys.docx',
+      '/home/user/docs/car keys.jpg',
+      '/home/user/docs/locker key.txt',
+      '/home/user/docs/keynote.pdf',
+      '/home/user/docs/key results 2026.xlsx',
+      '/home/user/docs/house keys handover.docx',
+      '/home/user/docs/keyboard shortcuts.pdf',
+      '/home/user/docs/monkey.png',
+      '/home/user/docs/credit report.pdf',
+      '/home/user/docs/incredible results.docx',
+      '/home/user/docs/privacy policy.pdf',
+      '/home/user/docs/root cause.docx',
+      '/home/user/docs/private dining menu.pdf',
     ],
   )
 })
@@ -754,37 +754,37 @@ test('review round 3: a wallet, a wallet brand, recovery words, 12 to 24 words a
   await namesRefusedLexically(
     {
       'a name that is or ends with wallet': [
-        '/home/kc/Documents/wallet.txt',
-        '/home/kc/Documents/wallet.csv',
-        '/home/kc/Documents/Crypto/wallet.txt',
-        '/home/kc/Documents/crypto wallet.txt',
-        '/home/kc/Documents/Wallets/notes.txt',
+        '/home/user/Documents/wallet.txt',
+        '/home/user/Documents/wallet.csv',
+        '/home/user/Documents/Crypto/wallet.txt',
+        '/home/user/Documents/crypto wallet.txt',
+        '/home/user/Documents/Wallets/notes.txt',
       ],
       'a wallet brand, or a ledger recovery, backup, seed or words file': [
-        '/home/kc/Documents/metamask.txt',
-        '/home/kc/Pictures/MetaMask backup.png',
-        '/home/kc/Documents/trezor.txt',
-        '/home/kc/Documents/ledger recovery.txt',
-        '/home/kc/Pictures/ledger_seed.png',
+        '/home/user/Documents/metamask.txt',
+        '/home/user/Pictures/MetaMask backup.png',
+        '/home/user/Documents/trezor.txt',
+        '/home/user/Documents/ledger recovery.txt',
+        '/home/user/Pictures/ledger_seed.png',
       ],
       'recovery words or a recovery sheet, or a name that is just recovery': [
-        '/home/kc/Documents/recovery.txt',
-        '/home/kc/Documents/recovery words.txt',
-        '/home/kc/Pictures/Ledger/recovery sheet.jpg',
+        '/home/user/Documents/recovery.txt',
+        '/home/user/Documents/recovery words.txt',
+        '/home/user/Pictures/Ledger/recovery sheet.jpg',
       ],
-      '12, 15, 18, 21 or 24 words': ['/home/kc/Documents/12 words.txt', '/home/kc/Documents/24 words.txt', '/home/kc/Pictures/24-words.png', '/home/kc/Documents/18_words.txt'],
-      'a file or folder named just seeds': ['/home/kc/Documents/seeds.txt', '/home/kc/Pictures/Seeds/photo.jpg'],
+      '12, 15, 18, 21 or 24 words': ['/home/user/Documents/12 words.txt', '/home/user/Documents/24 words.txt', '/home/user/Pictures/24-words.png', '/home/user/Documents/18_words.txt'],
+      'a file or folder named just seeds': ['/home/user/Documents/seeds.txt', '/home/user/Pictures/Seeds/photo.jpg'],
     },
     [
-      '/home/kc/docs/General Ledger 2026.xlsx',
-      '/home/kc/docs/ledger.xlsx',
-      '/home/kc/docs/wallet design.png',
-      '/home/kc/docs/disaster recovery plan.pdf',
-      '/home/kc/docs/recovery notes.txt',
-      '/home/kc/docs/sunflower seeds.jpg',
-      '/home/kc/docs/seed round deck.pdf',
-      '/home/kc/docs/500 words essay.docx',
-      '/home/kc/docs/1200 words.docx',
+      '/home/user/docs/General Ledger 2026.xlsx',
+      '/home/user/docs/ledger.xlsx',
+      '/home/user/docs/wallet design.png',
+      '/home/user/docs/disaster recovery plan.pdf',
+      '/home/user/docs/recovery notes.txt',
+      '/home/user/docs/sunflower seeds.jpg',
+      '/home/user/docs/seed round deck.pdf',
+      '/home/user/docs/500 words essay.docx',
+      '/home/user/docs/1200 words.docx',
     ],
   )
 })
@@ -807,7 +807,7 @@ test('review round 3: a home made password table is refused: short and foreign c
   ]) {
     const path = join(home, 'docs', name)
     // A neutral data row: only the header can name the column.
-    writeFileSync(path, `${header}\nExample,kc,rig dummy\n`)
+    writeFileSync(path, `${header}\nExample,riley,rig dummy\n`)
     assert.equal(await refusal(path, { home }), `${path} has a password column, so it looks like a password export and is never attached. ${NO_WAY_AROUND}`, name)
   }
   // The control: a pass column with no user, login or site column beside it is a grade, not a password.
@@ -942,9 +942,9 @@ test('review round 3: a Word or Excel file is read for a password table, a key, 
   const own = 'rig-dummy-pairing-token-not-a-key-0000'
   const sentence = (path: string, why: string) => `${path} ${why}, so it is never attached. ${NO_WAY_AROUND}`
   for (const [name, bytes, why] of [
-    ['Accounts.xlsx', xlsxOf(['Site', 'Username', 'Password', 'example.com', 'kc', 'rig dummy not a password']), 'has a password column, so it looks like a password export and is never attached'],
-    ['bank access.xlsx', xlsxOf(['Bank', 'Login', 'PIN', 'Harbor', 'kc', 'rig dummy']), 'has a password column, so it looks like a password export and is never attached'],
-    ['netflix account.docx', docxOf(['My accounts'], [['Site', 'User', 'Password'], ['example.com', 'kc', 'rig dummy not a password']]), 'has a password column, so it looks like a password export and is never attached'],
+    ['Accounts.xlsx', xlsxOf(['Site', 'Username', 'Password', 'example.com', 'riley', 'rig dummy not a password']), 'has a password column, so it looks like a password export and is never attached'],
+    ['bank access.xlsx', xlsxOf(['Bank', 'Login', 'PIN', 'Harbor', 'riley', 'rig dummy']), 'has a password column, so it looks like a password export and is never attached'],
+    ['netflix account.docx', docxOf(['My accounts'], [['Site', 'User', 'Password'], ['example.com', 'riley', 'rig dummy not a password']]), 'has a password column, so it looks like a password export and is never attached'],
     ['server.docx', docxOf(['Server notes', '-----BEGIN OPENSSH PRIVATE KEY-----', 'rig dummy, not a key', '-----END OPENSSH PRIVATE KEY-----']), 'holds a private key'],
     ['notes.docx', docxOf(['Accounts', 'Gmail pass|word: Rigdummy|2026!']), 'has a password or key written in it'],
     ['ci.xlsx', xlsxOf(['deploy', 'ghp_rigdummynotakeyrigdummy00']), 'holds a secret (it looks like github_token)'],
@@ -979,57 +979,57 @@ test('review round 4: pw, pass, passcode, passkey, pin, a pw list, pin codes, a 
   await namesRefusedLexically(
     {
       'pw, pass, passcode, passkey or pin as a whole word that ends the name': [
-        '/home/kc/Documents/pw.txt',
-        '/home/kc/Documents/pws.txt',
-        '/home/kc/Documents/gmail pw.txt',
-        '/home/kc/Documents/pass.txt',
-        '/home/kc/Documents/wifi pass.txt',
-        '/home/kc/Documents/passes.csv',
-        '/home/kc/Documents/passcode.txt',
-        '/home/kc/Documents/door_passcodes.txt',
-        '/home/kc/Documents/passkey.txt',
-        '/home/kc/Documents/passkeys.csv',
-        '/home/kc/Documents/pin.txt',
-        '/home/kc/Documents/bank pin.txt',
-        '/home/kc/Documents/card-pins.csv',
-        '/home/kc/Documents/Pins/notes.txt',
+        '/home/user/Documents/pw.txt',
+        '/home/user/Documents/pws.txt',
+        '/home/user/Documents/gmail pw.txt',
+        '/home/user/Documents/pass.txt',
+        '/home/user/Documents/wifi pass.txt',
+        '/home/user/Documents/passes.csv',
+        '/home/user/Documents/passcode.txt',
+        '/home/user/Documents/door_passcodes.txt',
+        '/home/user/Documents/passkey.txt',
+        '/home/user/Documents/passkeys.csv',
+        '/home/user/Documents/pin.txt',
+        '/home/user/Documents/bank pin.txt',
+        '/home/user/Documents/card-pins.csv',
+        '/home/user/Documents/Pins/notes.txt',
       ],
-      'a pw list or pin codes': ['/home/kc/Documents/pw list.xlsx', '/home/kc/Documents/pw_list 2026.docx', '/home/kc/Documents/pin codes.txt', '/home/kc/Pictures/pin-codes photo.png'],
+      'a pw list or pin codes': ['/home/user/Documents/pw list.xlsx', '/home/user/Documents/pw_list 2026.docx', '/home/user/Documents/pin codes.txt', '/home/user/Pictures/pin-codes photo.png'],
       'a password word in another language': [
-        '/home/kc/Documents/Passwort.txt',
-        '/home/kc/Documents/Passwörter.xlsx',
-        '/home/kc/Documents/mots de passe.docx',
-        '/home/kc/Documents/contraseñas.txt',
-        '/home/kc/Documents/senhas.csv',
-        '/home/kc/Documents/wachtwoorden.txt',
+        '/home/user/Documents/Passwort.txt',
+        '/home/user/Documents/Passwörter.xlsx',
+        '/home/user/Documents/mots de passe.docx',
+        '/home/user/Documents/contraseñas.txt',
+        '/home/user/Documents/senhas.csv',
+        '/home/user/Documents/wachtwoorden.txt',
       ],
       'bitlocker, filevault or veracrypt anywhere in a name': [
-        '/home/kc/Documents/BitLocker.txt',
-        '/home/kc/Documents/bitlocker backup 2026.pdf',
-        '/home/kc/Pictures/FileVault.png',
-        '/home/kc/Documents/filevault notes.docx',
-        '/home/kc/Documents/VeraCrypt/volume notes.txt',
-        'C:\\Users\\kc\\Documents\\veracrypt header.txt',
+        '/home/user/Documents/BitLocker.txt',
+        '/home/user/Documents/bitlocker backup 2026.pdf',
+        '/home/user/Pictures/FileVault.png',
+        '/home/user/Documents/filevault notes.docx',
+        '/home/user/Documents/VeraCrypt/volume notes.txt',
+        'C:\\Users\\user\\Documents\\veracrypt header.txt',
       ],
     },
     [
       // A pass that boards a plane or opens a park, and a pin on a map, are not passwords.
-      '/home/kc/docs/boarding pass.pdf',
-      '/home/kc/docs/Boarding Passes 2026.pdf',
-      '/home/kc/docs/Day Pass.pdf',
-      '/home/kc/docs/season pass.png',
-      '/home/kc/docs/final pass.docx',
-      '/home/kc/docs/map pin.png',
-      '/home/kc/docs/safety pins.jpg',
-      '/home/kc/docs/compass.png',
-      '/home/kc/docs/bypass notes.docx',
-      '/home/kc/docs/passport scan.pdf',
-      '/home/kc/docs/pass rates.xlsx',
-      '/home/kc/docs/spin class.pdf',
-      '/home/kc/docs/pinned notes.txt',
-      '/home/kc/docs/pin board.jpg',
-      '/home/kc/docs/pwa notes.pdf',
-      '/home/kc/docs/senhora.pdf',
+      '/home/user/docs/boarding pass.pdf',
+      '/home/user/docs/Boarding Passes 2026.pdf',
+      '/home/user/docs/Day Pass.pdf',
+      '/home/user/docs/season pass.png',
+      '/home/user/docs/final pass.docx',
+      '/home/user/docs/map pin.png',
+      '/home/user/docs/safety pins.jpg',
+      '/home/user/docs/compass.png',
+      '/home/user/docs/bypass notes.docx',
+      '/home/user/docs/passport scan.pdf',
+      '/home/user/docs/pass rates.xlsx',
+      '/home/user/docs/spin class.pdf',
+      '/home/user/docs/pinned notes.txt',
+      '/home/user/docs/pin board.jpg',
+      '/home/user/docs/pwa notes.pdf',
+      '/home/user/docs/senhora.pdf',
     ],
   )
 })
@@ -1064,7 +1064,7 @@ test('review round 4: a pw, pass, pin, passcode, passkey or foreign password wor
     ['bank list.csv', 'bank,user,pin code'],
   ]) {
     const path = join(home, 'docs', name)
-    writeFileSync(path, `${header}\nExample,kc,rig dummy\n`)
+    writeFileSync(path, `${header}\nExample,riley,rig dummy\n`)
     assert.equal(await refusal(path, { home }), `${path} has a password column, so it looks like a password export and is never attached. ${NO_WAY_AROUND}`, name)
   }
   // The same rule in a Word file.
@@ -1142,8 +1142,8 @@ test('review round 4: the word rules read only the path below the home folder, s
     // A home inside a secret place (a home set to a folder in ~/.kube or a browser's User Data): the place, above the
     // home, still refuses every file in it. (lanePathIsSecret knows .claude on its own, so these are places only the
     // secret list knows.)
-    ['C:\\Users\\kc\\.kube\\agent', [], ['C:\\Users\\kc\\.kube\\agent\\notes.pdf', 'C:\\Users\\kc\\.kube\\agent\\Documents\\report.pdf'], []],
-    ['C:\\Users\\kc\\AppData\\Local\\Google\\Chrome\\User Data\\Default', [], ['C:\\Users\\kc\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\notes.txt'], []],
+    ['C:\\Users\\user\\.kube\\agent', [], ['C:\\Users\\user\\.kube\\agent\\notes.pdf', 'C:\\Users\\user\\.kube\\agent\\Documents\\report.pdf'], []],
+    ['C:\\Users\\user\\AppData\\Local\\Google\\Chrome\\User Data\\Default', [], ['C:\\Users\\user\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\notes.txt'], []],
   ]
   for (const [home, pass, fixed, words] of groups) {
     for (const path of pass) {
@@ -1277,20 +1277,20 @@ test('review round 5: a Word or Excel table is judged row by row, as a CSV is: a
   assert.equal(await refusal(twoTables, { home }), null)
   // A password table is still refused, in its header row, in a title row's sheet, on a second sheet, inline, or in a
   // Word file's second table.
-  const accounts = [['Site', 'Username', 'Password'], ['example.com', 'kc', 'rig dummy']]
+  const accounts = [['Site', 'Username', 'Password'], ['example.com', 'riley', 'rig dummy']]
   const filler = Array.from({ length: 40000 }, () => [randomBytes(24).toString('hex')])
   const big = xlsxSheetsOf([[...accounts, ['a', 'b', 'c'], ['d', 'e', 'f'], ['g', 'h', 'i'], ...filler]], true)
   assert.ok(big.length > 1.1 * MB, `big.xlsx is ${big.length} bytes`)
   for (const [file, bytes] of [
     ['Accounts.xlsx', xlsxSheetsOf([accounts])],
-    ['bank access.xlsx', xlsxSheetsOf([[['Bank', 'Login', 'PIN'], ['Harbor', 'kc', 'rig dummy']]])],
-    ['titled.xlsx', xlsxSheetsOf([[['My accounts 2026'], [], ['Site', 'User', 'Password'], ['example.com', 'kc', 'rig dummy']]])],
+    ['bank access.xlsx', xlsxSheetsOf([[['Bank', 'Login', 'PIN'], ['Harbor', 'riley', 'rig dummy']]])],
+    ['titled.xlsx', xlsxSheetsOf([[['My accounts 2026'], [], ['Site', 'User', 'Password'], ['example.com', 'riley', 'rig dummy']]])],
     ['second sheet.xlsx', xlsxSheetsOf([[['Item', 'Qty'], ['Chairs', '12']], accounts])],
     ['inline accounts.xlsx', xlsxSheetsOf([accounts], true)],
     // A sheet whose packed part is past the 1 MB head read: its first rows are still read, from the head alone.
     ['big.xlsx', big],
-    ['sites.docx', docxOf(['Accounts'], [['Website', 'Login', 'Password'], ['example.com', 'kc', 'rig dummy']])],
-    ['second table.docx', docxOf(['Notes'], [['Item', 'Qty'], ['Chairs', '12']], [['Site', 'User', 'Pass'], ['example.com', 'kc', 'rig dummy']])],
+    ['sites.docx', docxOf(['Accounts'], [['Website', 'Login', 'Password'], ['example.com', 'riley', 'rig dummy']])],
+    ['second table.docx', docxOf(['Notes'], [['Item', 'Qty'], ['Chairs', '12']], [['Site', 'User', 'Pass'], ['example.com', 'riley', 'rig dummy']])],
   ] as const) {
     const path = join(home, 'docs', file)
     writeFileSync(path, bytes)
@@ -1347,27 +1347,27 @@ test('review round 5: a link whose name is a safe type but whose real file is no
 test('review round 5: browser, credential store and shell history places are refused lexically, each pattern on its own', async () => {
   await namesRefusedLexically(
     {
-      'opera software': ['C:\\Users\\kc\\AppData\\Roaming\\Opera Software\\Opera Stable\\notes.txt'],
-      'snap chromium or firefox': ['/home/kc/snap/chromium/common/chromium/Default/notes.txt', '/home/kc/snap/firefox/common/notes.txt'],
-      'flatpak .var/app': ['/home/kc/.var/app/org.mozilla.firefox/data/notes.txt', '/home/kc/.var/app/com.google.Chrome/notes.txt'],
-      'library/safari': ['/Users/kc/Library/Safari/notes.txt'],
-      'library/cookies': ['/Users/kc/Library/Cookies/notes.txt'],
+      'opera software': ['C:\\Users\\user\\AppData\\Roaming\\Opera Software\\Opera Stable\\notes.txt'],
+      'snap chromium or firefox': ['/home/user/snap/chromium/common/chromium/Default/notes.txt', '/home/user/snap/firefox/common/notes.txt'],
+      'flatpak .var/app': ['/home/user/.var/app/org.mozilla.firefox/data/notes.txt', '/home/user/.var/app/com.google.Chrome/notes.txt'],
+      'library/safari': ['/Users/user/Library/Safari/notes.txt'],
+      'library/cookies': ['/Users/user/Library/Cookies/notes.txt'],
       'appdata microsoft protect, vault, credentials': [
-        'C:\\Users\\kc\\AppData\\Roaming\\Microsoft\\Protect\\notes.txt',
-        'C:\\Users\\kc\\AppData\\Local\\Microsoft\\Vault\\notes.txt',
-        'C:\\Users\\kc\\AppData\\Roaming\\Microsoft\\Credentials\\notes.txt',
+        'C:\\Users\\user\\AppData\\Roaming\\Microsoft\\Protect\\notes.txt',
+        'C:\\Users\\user\\AppData\\Local\\Microsoft\\Vault\\notes.txt',
+        'C:\\Users\\user\\AppData\\Roaming\\Microsoft\\Credentials\\notes.txt',
       ],
-      'psreadline history': ['C:\\Users\\kc\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt'],
-      'shell history': ['/home/kc/.bash_history', '/home/kc/.zsh_history', 'C:\\Users\\kc\\.python_history'],
+      'psreadline history': ['C:\\Users\\user\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt'],
+      'shell history': ['/home/user/.bash_history', '/home/user/.zsh_history', 'C:\\Users\\user\\.python_history'],
     },
     [
-      'C:\\Users\\kc\\Documents\\Opera tickets.pdf',
-      '/home/kc/snap/code/notes.txt',
-      '/home/kc/var/app/notes.txt',
-      '/Users/kc/Library/Safari Notes/plan.pdf',
-      'C:\\Users\\kc\\AppData\\Local\\Microsoft\\Teams\\notes.txt',
-      '/home/kc/Documents/chat_history.pdf',
-      '/home/kc/Documents/history.txt',
+      'C:\\Users\\user\\Documents\\Opera tickets.pdf',
+      '/home/user/snap/code/notes.txt',
+      '/home/user/var/app/notes.txt',
+      '/Users/user/Library/Safari Notes/plan.pdf',
+      'C:\\Users\\user\\AppData\\Local\\Microsoft\\Teams\\notes.txt',
+      '/home/user/Documents/chat_history.pdf',
+      '/home/user/Documents/history.txt',
     ],
   )
 })
@@ -1393,7 +1393,7 @@ function memFs(bytes: Buffer) {
   }
 }
 
-const MEM_HOME = 'C:\\Users\\kc'
+const MEM_HOME = 'C:\\Users\\user'
 
 /**
  * Round 6: the refusal of one file held in memory, how long it took, and the CPU it took, which a busy runner adds far
@@ -1586,7 +1586,7 @@ test('review round 6: unclosed rows, cells, values, shared strings, Word rows, c
     ['tags.docx', docxRaw(`<w:p><w:r><w:t>${junk('<')}</w:p>`), null],
     ['tags.xlsx', xlsxRaw(inlineRow(1, ['Item']), `<sst><si><t>${junk('<')}</si></sst>`), null],
     // A real table, then the junk: the table is still read.
-    ['accounts then rows.xlsx', xlsxRaw(inlineRow(1, ['Site', 'Username', 'Password']) + inlineRow(2, ['example.com', 'kc', 'rig dummy']) + junk('<row>')), tableSentence6],
+    ['accounts then rows.xlsx', xlsxRaw(inlineRow(1, ['Site', 'Username', 'Password']) + inlineRow(2, ['example.com', 'riley', 'rig dummy']) + junk('<row>')), tableSentence6],
     ['accounts then strings.xlsx', xlsxRaw(sharedRow, `<sst><si><t>Site</t></si><si><t>User</t></si><si><t>Password</t></si>${junk('<si>')}</sst>`), tableSentence6],
     ['sites then rows.docx', docxRaw(`<w:tbl><w:tr>${wordCell('Site')}${wordCell('User')}${wordCell('Pass')}</w:tr>${junk('<w:tr>')}</w:tbl>`), tableSentence6],
   ] as const) {
@@ -1619,9 +1619,9 @@ test('review round 6: Pins, the plural, is not a password column (Item | Pins | 
   ] as const) {
     assert.equal((await memRefusal(name, bytes)).why, null, name)
   }
-  const bank = [['Bank', 'Login', 'PIN'], ['Harbor', 'kc', 'rig dummy']]
+  const bank = [['Bank', 'Login', 'PIN'], ['Harbor', 'riley', 'rig dummy']]
   for (const [name, bytes] of [
-    ['bank.csv', Buffer.from('Bank,Login,PIN\nHarbor,kc,rig dummy\n')],
+    ['bank.csv', Buffer.from('Bank,Login,PIN\nHarbor,riley,rig dummy\n')],
     ['bank.xlsx', xlsxSheetsOf([bank])],
     ['bank.docx', docxOf(['Bank'], bank)],
   ] as const) {
@@ -1631,7 +1631,7 @@ test('review round 6: Pins, the plural, is not a password column (Item | Pins | 
 })
 
 test('review round 6: the sheets the workbook\'s relationships name are read wherever they are; with no relationships part the shared strings no judged row read are judged too', async () => {
-  const sst = Buffer.from('<sst><si><t>Site</t></si><si><t>User</t></si><si><t>Password</t></si><si><t>example.com</t></si><si><t>kc</t></si><si><t>rig dummy</t></si></sst>')
+  const sst = Buffer.from('<sst><si><t>Site</t></si><si><t>User</t></si><si><t>Password</t></si><si><t>example.com</t></si><si><t>riley</t></si><si><t>rig dummy</t></si></sst>')
   const cell = (ref: string, index: number) => `<c r="${ref}" t="s"><v>${index}</v></c>`
   const real = sheetXml(`<row r="1">${cell('A1', 0)}${cell('B1', 1)}${cell('C1', 2)}</row><row r="2">${cell('A2', 3)}${cell('B2', 4)}${cell('C2', 5)}</row>`)
   const rels = (target: string) =>
@@ -1961,7 +1961,7 @@ test('review round 7: a 23 MB CSV of one digit per line is checked on under 3 s 
 test('review round 7: a tag ends at its first > outside a quoted attribute value; Word rows, cells and tables are read with any prefix', async () => {
   const wordCell = (prefix: string, text: string) => `<${prefix}tc><${prefix}p><${prefix}r><${prefix}t>${text}</${prefix}t></${prefix}r></${prefix}p></${prefix}tc>`
   const wordTable = (prefix: string, trAttrs = '') =>
-    `<${prefix}tbl><${prefix}tr${trAttrs}>${['Site', 'User', 'Password'].map((c) => wordCell(prefix, c)).join('')}</${prefix}tr><${prefix}tr>${['example.com', 'kc', 'rig dummy'].map((c) => wordCell(prefix, c)).join('')}</${prefix}tr></${prefix}tbl>`
+    `<${prefix}tbl><${prefix}tr${trAttrs}>${['Site', 'User', 'Password'].map((c) => wordCell(prefix, c)).join('')}</${prefix}tr><${prefix}tr>${['example.com', 'riley', 'rig dummy'].map((c) => wordCell(prefix, c)).join('')}</${prefix}tr></${prefix}tbl>`
   const docxBody = (body: string, root = 'w:document', ns = '') =>
     zipRaw([
       { name: '[Content_Types].xml', data: Buffer.from(officeTypes('docx')) },
@@ -2118,8 +2118,8 @@ test('review round 8: a path over 4096 characters is refused before any pattern 
     assert.equal(lib.outboundFileLexicalRefusal(path, { home: '/home/u' }), null)
     assert.ok(performance.now() - started < 50, `${path.length} characters took too long`)
   }
-  for (const path of ['C:\\Users\\kc\\.ssh.\\notes.txt', 'C:\\Users\\kc\\.ssh \\notes.txt', 'C:\\Users\\kc\\.ssh. . \\notes.txt', `C:\\Users\\kc\\.ssh${'.'.repeat(3000)}\\notes.txt`]) {
-    assert.match(String(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\kc' })), /looks like a key or password file/, path)
+  for (const path of ['C:\\Users\\user\\.ssh.\\notes.txt', 'C:\\Users\\user\\.ssh \\notes.txt', 'C:\\Users\\user\\.ssh. . \\notes.txt', `C:\\Users\\user\\.ssh${'.'.repeat(3000)}\\notes.txt`]) {
+    assert.match(String(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\user' })), /looks like a key or password file/, path)
   }
   // A home with trailing dots or spaces is the same folder: the word rules still read only below it.
   assert.equal(lib.outboundFileLexicalRefusal('C:\\Users\\John Key\\Documents\\notes.txt', { home: 'C:\\Users\\John Key. ' }), null)
@@ -2192,10 +2192,10 @@ test('review round 8: ONE long lived content Worker reads every file; only a dea
 test('review round 8: files checked at the same time each get their own verdict from the one Worker, in a queue', { timeout: 120_000 }, async () => {
   // Round 10: a Result column of Pass and Fail (a Pass column beside an email column is refused again).
   const grades = xlsxSheetsOf([[['Student', 'Email', 'Grade', 'Result'], ['Amy', 'amy@school.org', '91', 'Pass'], ['Bo', 'bo@school.org', '55', 'Fail']]])
-  const tracker = docxOf(['Weekly notes'], [['Task', 'Owner', 'Status'], ['Ship', 'Kc', 'Done']])
+  const tracker = docxOf(['Weekly notes'], [['Task', 'Owner', 'Status'], ['Ship', 'Riley', 'Done']])
   const sales = Buffer.from('date,item,qty\n2026-10-01,widget,4\n')
-  const export_ = Buffer.from('name,url,username,password\nHarbor,https://example.com,kc,rig dummy\n')
-  const accounts = docxOf([], [['Site', 'User', 'Password'], ['example.com', 'kc', 'rig dummy']])
+  const export_ = Buffer.from('name,url,username,password\nHarbor,https://example.com,riley,rig dummy\n')
+  const accounts = docxOf([], [['Site', 'User', 'Password'], ['example.com', 'riley', 'rig dummy']])
   const stop = await stopOf(async () => {
     let maxGap = 0
     let last = performance.now()
@@ -2760,10 +2760,10 @@ test('review round 9 (round 10: refused, the exemption is gone): a pass column b
   const realLooking = 'Hunter2Zebra!'
   const cases: [string[], string[][]][] = [
     // The reviewer's three: a site or login cell beside the pass column, a real looking password in it.
-    [['URL', 'Username', 'Pass', 'Score'], [['https://bank.example', 'kc', realLooking, '3']]],
-    [['Website', 'Login', 'Pass', 'Result'], [['bank.example', 'kc', realLooking, 'ok']]],
-    [['Site', 'User', 'Pass', 'Strength Score'], [['bank.example', 'kc', realLooking, '4']]],
-    [['URL', 'Username', 'Pass', 'Score'], [['https://bank.example', 'kc', 'Pass', '3']]],
+    [['URL', 'Username', 'Pass', 'Score'], [['https://bank.example', 'riley', realLooking, '3']]],
+    [['Website', 'Login', 'Pass', 'Result'], [['bank.example', 'riley', realLooking, 'ok']]],
+    [['Site', 'User', 'Pass', 'Strength Score'], [['bank.example', 'riley', realLooking, '4']]],
+    [['URL', 'Username', 'Pass', 'Score'], [['https://bank.example', 'riley', 'Pass', '3']]],
     [['Account', 'Email', 'Pass', 'Grade'], [['main', 'amy@school.org', 'Pass', 'A']]],
     [['Student', 'Email', 'Grade', 'Pass'], [['Amy', 'amy@school.org', '91', realLooking]]],
     [['Student', 'Email', 'Grade', 'Pass'], [['Amy', 'amy@school.org', '91', 'Pass'], ['Bo', 'bo@school.org', '55', 'hunter22']]],
@@ -2826,8 +2826,8 @@ test('review round 10: the reviewer\'s gradebook shapes are refused as password 
     // The strict rules: a real password column alone, and a loose one beside a site or user.
     ['export.csv', csv([['name', 'url', 'username', 'password'], ['g', 'https://g.example', 'me', pw]])],
     ['term sheet.xlsx', xlsxSheetsOf([[['Student', 'Grade', 'Password'], ['Amy', 'A', pw]]])],
-    ['sites.docx', docxOf(['Logins'], [['Site', 'User', 'Pass'], ['bank.example', 'kc', pw]])],
-    ['cards.xlsx', xlsxSheetsOf([[['Bank', 'Login', 'PIN'], ['visa', 'kc', '1234']]])],
+    ['sites.docx', docxOf(['Logins'], [['Site', 'User', 'Pass'], ['bank.example', 'riley', pw]])],
+    ['cards.xlsx', xlsxSheetsOf([[['Bank', 'Login', 'PIN'], ['visa', 'riley', '1234']]])],
   ]
   for (const [name, bytes] of refused) {
     const got = await memRefusal(name, bytes)
@@ -2974,7 +2974,7 @@ test('review round 11: each cell that points at a shared string is charged its w
       assert.ok(ms < 20_000, `${name} took ${Math.round(ms)} ms`)
     }
     // Ordinary references still read: a header of shared strings, each referenced once, is judged.
-    const header = xlsxSheetsOf([[['Site', 'Username', 'Password'], ['bank.example', 'kc', 'Tr0ub4dor&3x']]])
+    const header = xlsxSheetsOf([[['Site', 'Username', 'Password'], ['bank.example', 'riley', 'Tr0ub4dor&3x']]])
     handed = 0
     assert.deepEqual(await C.outboundContentVerdict(new Uint8Array(header), 'xlsx', 'logins.xlsx', []), { kind: 'table' })
   } finally {
@@ -4295,24 +4295,24 @@ test('final fix: a moved Claude config folder and a moved HOAI state folder are 
   ]) {
     const { calls, fs } = spyFs()
     assert.equal(
-      await refusal(path, { home: 'C:\\Users\\kc', fs, runtimeDirs }),
+      await refusal(path, { home: 'C:\\Users\\user', fs, runtimeDirs }),
       `${path} is in this agent's own Claude or HOAI folder, so it is never attached. ${NO_WAY_AROUND}`,
       path,
     )
     assert.deepEqual(calls, [], `${path}: refused before any file system call`)
-    assert.match(String(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\kc', runtimeDirs })), /is in this agent's own Claude or HOAI folder/, `${path}: the preflight`)
-    assert.equal(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\kc' }), null, `${path}: the gap without the folders`)
+    assert.match(String(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\user', runtimeDirs })), /is in this agent's own Claude or HOAI folder/, `${path}: the preflight`)
+    assert.equal(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\user' }), null, `${path}: the gap without the folders`)
   }
   // Neighbours go: a longer name beside the folder, the folder above it.
   for (const path of ['D:\\Agents\\Claude-Work2\\notes.txt', 'D:\\Agents\\notes.txt', '/srv/hoai/stateful/notes.txt', 'E:\\hoai\\notes.txt']) {
-    assert.equal(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\kc', runtimeDirs }), null, path)
+    assert.equal(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\user', runtimeDirs }), null, path)
   }
   // A folder that holds the home (or is it), the top of a drive and a relative or network value are not taken as one:
   // refusing them would refuse every file of the owner, and the name patterns still hold ~/.claude and ~/.bgos-*.
-  for (const dir of ['C:\\Users\\kc', 'C:\\Users', 'C:\\', '/', 'relative\\dir', '\\\\host\\share', '']) {
-    assert.equal(lib.outboundFileLexicalRefusal('C:\\Users\\kc\\Documents\\q3.pdf', { home: 'C:\\Users\\kc', runtimeDirs: [dir] }), null, JSON.stringify(dir))
+  for (const dir of ['C:\\Users\\user', 'C:\\Users', 'C:\\', '/', 'relative\\dir', '\\\\host\\share', '']) {
+    assert.equal(lib.outboundFileLexicalRefusal('C:\\Users\\user\\Documents\\q3.pdf', { home: 'C:\\Users\\user', runtimeDirs: [dir] }), null, JSON.stringify(dir))
   }
-  assert.match(String(lib.outboundFileLexicalRefusal('C:\\Users\\kc\\.claude\\notes.txt', { home: 'C:\\Users\\kc', runtimeDirs: ['C:\\Users\\kc'] })), /looks like a key/)
+  assert.match(String(lib.outboundFileLexicalRefusal('C:\\Users\\user\\.claude\\notes.txt', { home: 'C:\\Users\\user', runtimeDirs: ['C:\\Users\\user'] })), /looks like a key/)
 })
 
 test('final fix: a real file in a moved config folder is refused, and so is a link that leads into it', async (t) => {
@@ -4408,14 +4408,14 @@ test('Windows aliases: resolving the home never exempts a sibling, an outside li
 })
 
 test('final fix 2: a file on a mapped network drive goes, read by its drive letter, when the share path is the given path below the drive', async () => {
-  const share = '\\\\192.168.50.182\\Other'
+  const share = '\\\\192.0.2.10\\Other'
   for (const [path, answer, root, realPath] of [
-    // The reviewer's probe: realpath.native answers Z:\ as \\192.168.50.182\Other\.
+    // The reviewer's probe: realpath.native answers Z:\ as \\192.0.2.10\Other\.
     ['Z:\\Contracts\\offer.pdf', `${share}\\Contracts\\offer.pdf`, `${share}\\`, 'Z:\\Contracts\\offer.pdf'],
     // Another case and forward slashes in the given path: the real spelling is kept, on the given drive.
     ['z:/contracts/OFFER.pdf', `${share}\\Contracts\\offer.pdf`, `${share}\\`, 'z:\\Contracts\\offer.pdf'],
     // The long \\?\UNC\ answer, and a drive mapped to a folder inside the share.
-    ['Z:\\Contracts\\offer.pdf', '\\\\?\\UNC\\192.168.50.182\\Other\\Contracts\\offer.pdf', '\\\\?\\UNC\\192.168.50.182\\Other\\', 'Z:\\Contracts\\offer.pdf'],
+    ['Z:\\Contracts\\offer.pdf', '\\\\?\\UNC\\192.0.2.10\\Other\\Contracts\\offer.pdf', '\\\\?\\UNC\\192.0.2.10\\Other\\', 'Z:\\Contracts\\offer.pdf'],
     ['Y:\\Contracts\\offer.pdf', '\\\\nas\\team\\projects\\Contracts\\offer.pdf', '\\\\nas\\team\\projects', 'Y:\\Contracts\\offer.pdf'],
   ] as const) {
     const drive = `${path.slice(0, 2)}\\`
@@ -4449,9 +4449,9 @@ test('final fix 2: a mapped drive path that leads elsewhere in the share, a link
     assert.deepEqual(calls.filter((c) => !c.startsWith('realpath')), [], `${path} to ${answer}: nothing opened`)
   }
   // A folder on a local drive linked to a share whose path mirrors the given one: the drive itself is not that share.
-  const local = 'C:\\Users\\kc\\Documents\\dir\\a.pdf'
+  const local = 'C:\\Users\\user\\Documents\\dir\\a.pdf'
   for (const root of ['C:\\', 'ENOENT', '\\\\evil\\s\\other\\']) {
-    const { calls, fs } = answeredFs({ [local]: '\\\\evil\\s\\Users\\kc\\Documents\\dir\\a.pdf', 'C:\\': root })
+    const { calls, fs } = answeredFs({ [local]: '\\\\evil\\s\\Users\\user\\Documents\\dir\\a.pdf', 'C:\\': root })
     assert.equal((await readOne(local, { home: MEM_HOME, fs })).error, followedDevice(local), `root ${root}`)
     assert.deepEqual(calls.filter((c) => !c.startsWith('realpath')), [], `root ${root}: nothing opened`)
   }
@@ -4468,9 +4468,9 @@ test('final fix 2: a mapped drive path that leads elsewhere in the share, a link
 
 test('final fix 2: the second look reads a mapped drive the same way: a drive that no longer leads to its share is refused', async () => {
   const path = 'Z:\\Contracts\\offer.pdf'
-  const answer = '\\\\192.168.50.182\\Other\\Contracts\\offer.pdf'
-  for (const second of ['ENOENT', 'C:\\', '\\\\192.168.50.182\\Elsewhere\\']) {
-    const { fs } = answeredFs({ [path]: answer, 'Z:\\': ['\\\\192.168.50.182\\Other\\', second] })
+  const answer = '\\\\192.0.2.10\\Other\\Contracts\\offer.pdf'
+  for (const second of ['ENOENT', 'C:\\', '\\\\192.0.2.10\\Elsewhere\\']) {
+    const { fs } = answeredFs({ [path]: answer, 'Z:\\': ['\\\\192.0.2.10\\Other\\', second] })
     assert.equal((await readOne(path, { home: MEM_HOME, fs })).error, changedSentence(path), `second root answer ${second}`)
   }
 })
@@ -4484,16 +4484,16 @@ const followedRuntime = (path: string) => `${path} leads to this agent's own Cla
 
 test('final fix 3: a drive mapped to a key, password or runtime place is refused as a link, whatever the drive letter form says, and nothing opens', async () => {
   for (const [path, root] of [
-    ['Z:\\notes.pdf', '\\\\nas\\kc\\.ssh'],
-    ['Z:\\prod.pdf', '\\\\localhost\\C$\\Users\\kc\\.aws'],
-    ['P:\\bank.pdf', '\\\\nas\\kc\\Passwords'],
+    ['Z:\\notes.pdf', '\\\\nas\\user\\.ssh'],
+    ['Z:\\prod.pdf', '\\\\localhost\\C$\\Users\\user\\.aws'],
+    ['P:\\bank.pdf', '\\\\nas\\user\\Passwords'],
     ['K:\\stripe.pdf', '\\\\nas\\Keys'],
     ['K:\\prod\\stripe.pdf', '\\\\nas\\Keys'],
     ['S:\\prod.pdf', '\\\\nas\\secrets'],
     ['S:\\prod.pdf', '\\\\nas\\Credentials'],
-    ['Y:\\paste.pdf', '\\\\localhost\\C$\\Users\\kc\\.claude'],
-    ['Y:\\inbound.pdf', '\\\\localhost\\C$\\Users\\kc\\.bgos-agent\\email-files\\1'],
-    ['Y:\\inbound.pdf', '\\\\nas\\kc\\.bgos-agent\\email-files\\1'],
+    ['Y:\\paste.pdf', '\\\\localhost\\C$\\Users\\user\\.claude'],
+    ['Y:\\inbound.pdf', '\\\\localhost\\C$\\Users\\user\\.bgos-agent\\email-files\\1'],
+    ['Y:\\inbound.pdf', '\\\\nas\\user\\.bgos-agent\\email-files\\1'],
   ] as const) {
     const rest = path.slice(2)
     for (const [answer, top] of [
@@ -4531,7 +4531,7 @@ test('final fix 3: a drive mapped through an admin share is read as that disk, s
 
 test('final fix 3: ordinary shares still go, and a server name alone refuses nothing', async () => {
   for (const [path, root] of [
-    ['Z:\\Contracts\\offer.pdf', '\\\\192.168.50.182\\Other'],
+    ['Z:\\Contracts\\offer.pdf', '\\\\192.0.2.10\\Other'],
     ['Z:\\offer.pdf', '\\\\nas\\Team\\Contracts'],
     ['Z:\\offer.pdf', '\\\\?\\UNC\\nas\\Team\\Contracts'],
     ['Z:\\offer.pdf', '\\\\nas\\Public$'],
@@ -4552,9 +4552,9 @@ test('final fix 3: ordinary shares still go, and a server name alone refuses not
 
 test('final fix 3: the second look reads the share side too: a drive remapped to a key folder while the file is read is refused', async () => {
   for (const [second, secondRoot] of [
-    ['\\\\nas\\kc\\.ssh\\notes.pdf', '\\\\nas\\kc\\.ssh\\'],
+    ['\\\\nas\\user\\.ssh\\notes.pdf', '\\\\nas\\user\\.ssh\\'],
     ['\\\\nas\\Keys\\notes.pdf', '\\\\nas\\Keys\\'],
-    ['\\\\localhost\\C$\\Users\\kc\\.claude\\notes.pdf', '\\\\localhost\\C$\\Users\\kc\\.claude\\'],
+    ['\\\\localhost\\C$\\Users\\user\\.claude\\notes.pdf', '\\\\localhost\\C$\\Users\\user\\.claude\\'],
   ] as const) {
     const path = 'Z:\\notes.pdf'
     const { calls, fs } = answeredFs({ [path]: ['\\\\nas\\Team\\notes.pdf', second], 'Z:\\': ['\\\\nas\\Team\\', secondRoot] })
@@ -4636,19 +4636,19 @@ const lookedSecret = (path: string) => `${path} looks like a key or password fil
 test('final fix 4: anything in a .hoai folder is refused, as the tool text and the session instructions promise: the Agent Browser, its downloads and the board files, the owner\'s too', async () => {
   const lib = await m()
   for (const [path, home] of [
-    ['~/.hoai/agent-browser/sessions/x/shot.png', '/home/kc'],
-    ['/home/kc/.hoai/agent-browser/sessions/x/downloads/statement.pdf', '/home/kc'],
-    ['C:\\Users\\kc\\.hoai\\agent-browser\\sessions\\x\\shot.png', 'C:\\Users\\kc'],
-    ['~\\.hoai\\agent-browser\\sessions\\x\\shot.png', 'C:\\Users\\kc'],
-    ['/home/kc/agents/sales/.hoai/board-files/person-abc/f.pdf', '/home/kc'],
-    ['/home/kc/agents/sales/.hoai/board-files/owner/f.pdf', '/home/kc'],
-    ['D:\\Agents\\Sales\\.hoai\\board-files\\person-abc\\f.pdf', 'C:\\Users\\kc'],
-    ['D:\\Agents\\Sales\\.hoai\\board-files\\owner\\f.pdf', 'C:\\Users\\kc'],
+    ['~/.hoai/agent-browser/sessions/x/shot.png', '/home/user'],
+    ['/home/user/.hoai/agent-browser/sessions/x/downloads/statement.pdf', '/home/user'],
+    ['C:\\Users\\user\\.hoai\\agent-browser\\sessions\\x\\shot.png', 'C:\\Users\\user'],
+    ['~\\.hoai\\agent-browser\\sessions\\x\\shot.png', 'C:\\Users\\user'],
+    ['/home/user/agents/sales/.hoai/board-files/person-abc/f.pdf', '/home/user'],
+    ['/home/user/agents/sales/.hoai/board-files/owner/f.pdf', '/home/user'],
+    ['D:\\Agents\\Sales\\.hoai\\board-files\\person-abc\\f.pdf', 'C:\\Users\\user'],
+    ['D:\\Agents\\Sales\\.hoai\\board-files\\owner\\f.pdf', 'C:\\Users\\user'],
     // Its case, and the trailing dots and spaces Windows drops.
-    ['C:\\Users\\kc\\.HOAI\\board-files\\owner\\f.pdf', 'C:\\Users\\kc'],
-    ['C:\\Users\\kc\\.hoai. \\board-files\\owner\\f.pdf', 'C:\\Users\\kc'],
+    ['C:\\Users\\user\\.HOAI\\board-files\\owner\\f.pdf', 'C:\\Users\\user'],
+    ['C:\\Users\\user\\.hoai. \\board-files\\owner\\f.pdf', 'C:\\Users\\user'],
     // The folder itself.
-    ['/home/kc/.hoai', '/home/kc'],
+    ['/home/user/.hoai', '/home/user'],
   ] as const) {
     assert.equal(lib.outboundFileLexicalRefusal(path, { home }), lookedSecret(path), path)
     const { calls, fs } = spyFs()
@@ -4656,9 +4656,9 @@ test('final fix 4: anything in a .hoai folder is refused, as the tool text and t
     assert.deepEqual(calls, [], `${path}: no file system call`)
   }
   // The control: a name that only starts or ends the same way is no HOAI folder, and reaches the file system.
-  for (const path of ['/home/kc/.hoai-notes/f.pdf', '/home/kc/docs/hoai/f.pdf', '/home/kc/docs/my.hoai/f.pdf', '/home/kc/docs/.hoaiplan.pdf']) {
+  for (const path of ['/home/user/.hoai-notes/f.pdf', '/home/user/docs/hoai/f.pdf', '/home/user/docs/my.hoai/f.pdf', '/home/user/docs/.hoaiplan.pdf']) {
     const { calls, fs } = spyFs()
-    assert.match(String(await refusal(path, { home: '/home/kc', fs })), /could not be found or read/, path)
+    assert.match(String(await refusal(path, { home: '/home/user', fs })), /could not be found or read/, path)
     assert.ok(calls.length > 0, path)
   }
 })
@@ -4683,10 +4683,10 @@ test('final fix 4: a junction into a .hoai folder is refused by where it leads',
 
 test('final fix 4: a drive mapped into a .hoai folder is refused on its share side', async () => {
   await refusedDrives([
-    ['Y:\\shot.png', '\\\\localhost\\C$\\Users\\kc\\.hoai\\agent-browser\\sessions\\x'],
+    ['Y:\\shot.png', '\\\\localhost\\C$\\Users\\user\\.hoai\\agent-browser\\sessions\\x'],
     ['Y:\\f.pdf', '\\\\localhost\\D$\\Agents\\Sales\\.hoai\\board-files\\owner'],
-    ['Y:\\f.pdf', '\\\\nas\\kc\\.hoai\\board-files\\person-abc'],
-    ['Y:\\f.pdf', '\\\\nas\\kc\\.hoai'],
+    ['Y:\\f.pdf', '\\\\nas\\user\\.hoai\\board-files\\person-abc'],
+    ['Y:\\f.pdf', '\\\\nas\\user\\.hoai'],
     ['Y:\\f.pdf', '\\\\nas\\.hoai'],
     ['Y:\\f.pdf', '\\\\nas\\.hoai$'],
   ], followedSecret)
@@ -4709,7 +4709,7 @@ test('final fix 4: a hidden share is read without its trailing $, so a drive map
     ['K:\\a.pdf', '\\\\nas\\seeds$'],
     // A folder of the share below it, as before.
     ['K:\\a.pdf', '\\\\nas\\Keys$\\prod'],
-    ['K:\\a.pdf', '\\\\nas\\kc$\\.ssh'],
+    ['K:\\a.pdf', '\\\\nas\\user$\\.ssh'],
   ], followedSecret)
   // Ordinary hidden shares go, read by their drive letter.
   for (const root of ['\\\\nas\\Team$', '\\\\nas\\Public$', '\\\\?\\UNC\\nas\\Team$', '\\\\nas\\Team$\\Contracts', '\\\\nas\\$']) {
@@ -4728,7 +4728,7 @@ test('final fix 4: a hidden share is read without its trailing $, so a drive map
 })
 
 test('final fix 4: an admin share is still read as its disk before any $ is dropped', async () => {
-  await refusedDrives([['Y:\\a.pdf', '\\\\localhost\\C$\\Users\\kc\\.aws']], followedSecret)
+  await refusedDrives([['Y:\\a.pdf', '\\\\localhost\\C$\\Users\\user\\.aws']], followedSecret)
   // C$ below the owner's own home: the word rules read below the home, so John Key's files go. Read as a share named C,
   // the home would not be found and the word key would refuse them.
   const root = '\\\\localhost\\C$\\Users\\John Key'
@@ -4751,33 +4751,33 @@ async function asPlatform<T>(platform: string, run: () => Promise<T>): Promise<T
 test('final fix 4: on Linux and macOS a ?, * or : and a Windows device word are ordinary name parts; with a drive letter or on Windows they stay refused', async () => {
   const lib = await m()
   const posix = [
-    '/home/kc/Meeting 10:30.pdf',
-    '/home/kc/con.pdf',
-    '/home/kc/aux/report.pdf',
-    '/home/kc/Is this ok?.pdf',
-    '/home/kc/draft*.pdf',
-    '/Users/kc/Documents/Q3:Q4.pdf',
+    '/home/user/Meeting 10:30.pdf',
+    '/home/user/con.pdf',
+    '/home/user/aux/report.pdf',
+    '/home/user/Is this ok?.pdf',
+    '/home/user/draft*.pdf',
+    '/Users/user/Documents/Q3:Q4.pdf',
     '~/nul.pdf',
   ]
   for (const platform of ['linux', 'darwin']) {
     await asPlatform(platform, async () => {
       for (const path of posix) {
-        assert.equal(lib.outboundFileLexicalRefusal(path, { home: '/home/kc' }), null, `${platform}: ${path}`)
+        assert.equal(lib.outboundFileLexicalRefusal(path, { home: '/home/user' }), null, `${platform}: ${path}`)
         const { calls, fs } = spyFs()
-        assert.match(String(await refusal(path, { home: '/home/kc', fs })), /could not be found or read/, `${platform}: ${path}`)
+        assert.match(String(await refusal(path, { home: '/home/user', fs })), /could not be found or read/, `${platform}: ${path}`)
         assert.ok(calls.length > 0, `${platform}: ${path}`)
       }
       // A drive letter is a Windows path wherever it is read.
-      for (const path of ['C:\\Users\\kc\\CON', 'C:\\Users\\kc\\nul.pdf', 'C:\\Users\\kc\\a.pdf:hidden', 'C:\\Users\\kc\\*.pdf', 'C:/Users/kc/what?.pdf']) {
-        assert.match(String(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\kc' })), /is a network or device path/, `${platform}: ${path}`)
+      for (const path of ['C:\\Users\\user\\CON', 'C:\\Users\\user\\nul.pdf', 'C:\\Users\\user\\a.pdf:hidden', 'C:\\Users\\user\\*.pdf', 'C:/Users/user/what?.pdf']) {
+        assert.match(String(lib.outboundFileLexicalRefusal(path, { home: 'C:\\Users\\user' })), /is a network or device path/, `${platform}: ${path}`)
       }
       // The system folders and the key rules do not change.
-      assert.match(String(lib.outboundFileLexicalRefusal('/etc/aux/a.pdf', { home: '/home/kc' })), /is a system file/)
-      assert.equal(lib.outboundFileLexicalRefusal('/home/kc/.ssh/con.pdf', { home: '/home/kc' }), lookedSecret('/home/kc/.ssh/con.pdf'))
+      assert.match(String(lib.outboundFileLexicalRefusal('/etc/aux/a.pdf', { home: '/home/user' })), /is a system file/)
+      assert.equal(lib.outboundFileLexicalRefusal('/home/user/.ssh/con.pdf', { home: '/home/user' }), lookedSecret('/home/user/.ssh/con.pdf'))
     })
   }
   await asPlatform('win32', async () => {
-    for (const path of posix) assert.match(String(lib.outboundFileLexicalRefusal(path, { home: '/home/kc' })), /is a network or device path/, `win32: ${path}`)
+    for (const path of posix) assert.match(String(lib.outboundFileLexicalRefusal(path, { home: '/home/user' })), /is a network or device path/, `win32: ${path}`)
   })
 })
 

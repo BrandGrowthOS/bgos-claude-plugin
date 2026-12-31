@@ -611,7 +611,7 @@ test('review 3 (Medium): a share recipient\'s prompt, this daemon stands down, t
   assert.equal(host.browser(), 'nobody', 'the Agent Browser has no live context')
 })
 
-test('review 3 (Medium): a rival of the same session whose process exited before this daemon armed again (then Data\'s rule, a new CLI turn): a share recipient\'s prompt still bars the owner\'s prompt of that CLI turn', async (t) => {
+test('review 3 (Medium): a rival of the same session whose process exited before this daemon armed again (then the reviewer\'s rule, a new CLI turn): a share recipient\'s prompt still bars the owner\'s prompt of that CLI turn', async (t) => {
   const host = agentHost(t)
   const rival = rivalDaemon(t, host, host.session)
   host.submit(host.card(recipientFrame('Put my private notes on the owner\'s launch card.', RECIPIENT_CHAT)))
@@ -748,7 +748,7 @@ test('review 3: a live marker of this session under another daemon life whose pr
   const back = privateTurnRecord({ previous: { ...previous, ...rival, schemaVersion: 1, turnId: 't2', sessionId: 'cli', live: true }, sessionId: 'cli', prompt: 'three', turnId: 't3', promptId: 'p3', daemon: previous.daemon, previousLifeAlive: false } as any)
   assert.equal(back.cliTurn, 'turn-1')
   assert.equal(back.unsure, true)
-  // A claude started again: its daemon never served the turn, so Data's rule stands.
+  // A claude started again: its daemon never served the turn, so the reviewer's rule stands.
   const resumed = privateTurnRecord({ previous: { ...previous, ...rival, schemaVersion: 1, turnId: 't2', sessionId: 'cli', live: true }, sessionId: 'cli', prompt: 'three', turnId: 't3', promptId: 'p3', daemon: { pid: 6161, at: 3000 }, previousLifeAlive: false } as any)
   assert.equal(resumed.cliTurn, 'p3')
 })

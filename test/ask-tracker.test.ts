@@ -3,7 +3,7 @@
  * posts, kept on disk until the owner has answered or skipped every question,
  * however late, and then delivered ONCE as one ask_answered event.
  *
- * The bug this pins (Kc's card, 2026-10-27): the tool blocked up to 600 s and
+ * The bug this pins (the owner's card, 2026-10-27): the tool blocked up to 600 s and
  * then reported every unanswered question as skipped. The card stayed
  * answerable forever, the backend accepted a late answer and put it on the
  * agent's update stream, and the plugin dropped it on both transports
@@ -438,7 +438,7 @@ test('the pending text says private tools refuse in the ask_answered turn, and w
   assert.match(text, /email_send never does/)
 })
 
-// ── Data's review of #282, item 1 (High): answers go only to the session that asked ──
+// ── the reviewer's review of #282, item 1 (High): answers go only to the session that asked ──
 
 /** A tracker that knows which process it is and which others still run (read by the fix). */
 function trackerAs(self: { pid: number; startedAt: number }, live: number[], extra: Record<string, unknown> = {}) {
@@ -670,7 +670,7 @@ test('second review, Minor 12: a group with no owner (a file from before the own
   })
 })
 
-// ── Data's review of #282, item 4: only a file that read in full and failed to parse is kept aside ──
+// ── the reviewer's review of #282, item 4: only a file that read in full and failed to parse is kept aside ──
 
 /** Run with node:fs's readFileSync or renameSync failing as `fault` says (the tracker's own import sees it). */
 function withFsFault<T>(
@@ -789,7 +789,7 @@ test('item 4: a save whose rename keeps failing is dropped with a line in the lo
   })
 })
 
-// ── Data's review of #282, item 6 (Low): the cap holds with a file ──
+// ── the reviewer's review of #282, item 6 (Low): the cap holds with a file ──
 
 test('item 6: at most 50 groups are kept, in memory and on disk, even though every save merges the file', () => {
   withDir((dir) => {
@@ -920,7 +920,7 @@ test('fifth review, Minor 4: a session older than the card that sees the asker e
   })
 })
 
-// ── Data's recheck of #282 at 4d9ee89: a pid that is reused, and cards nobody retires ──
+// ── the reviewer's recheck of #282 at 4d9ee89: a pid that is reused, and cards nobody retires ──
 
 test('recheck, pid reuse: a dead asker whose pid now belongs to an unrelated process never keeps its card from the restarted asker', () => {
   sharedFile(({ filePath, clock, live, at }) => {
@@ -1219,7 +1219,7 @@ test('third fresh review of the recheck, Minor 2: after a sleep the connected da
   })
 })
 
-// ── Multi-select (askcard PR 3): "when there are multiple answers, you need to be able to multi-select" (Kc) ──
+// ── Multi-select (askcard PR 3): "when there are multiple answers, you need to be able to multi-select" (the owner) ──
 // The backend stores a multi-select answer as { optionIds: [...], optionId: optionIds[0], skipped: false }; a
 // question posted with multi_select: true comes back as arrays, every pick in the card's own order.
 
@@ -1360,7 +1360,7 @@ test('multi_select that is not true or false is refused before anything is poste
 })
 
 /**
- * What the lease follow-up of #282 adds (Data's gate notes), read through the
+ * What the lease follow-up of #282 adds (the reviewer's gate notes), read through the
  * instance so each case fails on its own before it exists.
  */
 type LeaseFollowUp = {
@@ -1670,7 +1670,7 @@ test('lease follow-up review, Important 2: a retire the connected daemon may not
   })
 })
 
-// ── Data's two gaps after #284 ──
+// ── the reviewer's two gaps after #284 ──
 
 /**
  * lib/ask-retired-tell.ts, read through a dynamic import so each case fails

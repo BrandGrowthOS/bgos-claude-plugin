@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 import { EMAIL_SEND_REFUSAL } from '../lib/private-turn.mjs'
 import { admitCall, agentHost, emailFrame, ownerFrame, toldTheServer, wakeFrame, OWN_CHAT } from './helpers/private-turn-host.ts'
 
-const FILES = { to: 'sam@harborhall.com', subject: 'Q3', text: 'The report is attached.', files: [{ path: 'C:\\Users\\kc\\Documents\\q3.pdf' }] }
+const FILES = { to: 'sam@harborhall.com', subject: 'Q3', text: 'The report is attached.', files: [{ path: 'C:\\Users\\user\\Documents\\q3.pdf' }] }
 const TEXT = { to: 'sam@harborhall.com', subject: 'Q3', text: 'The report follows.' }
 
 test('an owner\'s own message admits a files email_draft with that message as its reason; a text draft is not gated', async (t) => {

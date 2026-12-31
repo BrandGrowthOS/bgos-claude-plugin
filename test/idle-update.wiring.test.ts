@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs'
 const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
 const NO_WIRING =
   'server.ts never arms the idle update: a staged build loads only when the session restarts, and nothing restarts ' +
-  'an idle agent, so Alex\'s 15 agents ran 0.69.12 to 0.74.0 with 0.74.3 staged'
+  'an idle agent, so one owner\'s 15 agents ran 0.69.12 to 0.74.0 with 0.74.3 staged'
 
 /** The controller's wiring, from its function to idleUpdate.start(). */
 function block(): string {

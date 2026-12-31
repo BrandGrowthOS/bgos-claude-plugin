@@ -1,5 +1,5 @@
 // Fix 09: boot hello + persistent channel-live marker. The preflight's
-// Connected row cannot prove the session HEARS channel events (the Vulcan
+// Connected row cannot prove the session HEARS channel events (an agent's
 // E2E, 2026-08-22: --channels loaded tools, said Connected, wired nothing).
 // The hello manufactures positive proof: one notification on the first-ever
 // boot, the agent's reply flips liveness, the marker records it, and the
@@ -111,10 +111,10 @@ test('shouldBackfillLiveMarker: only an existing pairing that has no marker yet'
 })
 
 test('buildBootHelloNotification names the reply tool and the chat', () => {
-  const built = buildBootHelloNotification({ assistantName: 'Vulcan', chatId: '4291' })
+  const built = buildBootHelloNotification({ assistantName: 'Agent-I', chatId: '4291' })
   assert.match(built.content, /reply/)
   assert.match(built.content, /chat_id=4291/)
-  assert.match(built.content, /Vulcan/)
+  assert.match(built.content, /Agent-I/)
   assert.match(built.content, /hello/)
   assert.equal(built.meta.event_type, 'boot_hello')
   assert.equal(built.meta.chat_id, '4291')

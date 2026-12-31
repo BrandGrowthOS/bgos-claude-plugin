@@ -93,7 +93,7 @@ export function decideVersionUpdate(
 }
 
 export function isAutoUpdateEnabled(value: string | undefined): boolean {
-  // Default ON (KC 2026-07-18): an unset or empty flag enables auto-update.
+  // Default ON (the owner, 2026-07-18): an unset or empty flag enables auto-update.
   // Any other explicit value that is not exactly 'on' disables it, so 'off'
   // stays the hard kill switch and typos fail closed to disabled.
   if (value === undefined || value === '') return true
@@ -103,7 +103,7 @@ export function isAutoUpdateEnabled(value: string | undefined): boolean {
 /**
  * Does this host actually have something that will restart the daemon?
  *
- * KC-SERVER OUTAGE, 2026-08-06. After installing an update the daemon used
+ * SERVER-A OUTAGE, 2026-08-06. After installing an update the daemon used
  * to log "Exiting so the supervisor can restart the daemon" and exit, with
  * no check that a supervisor existed. On a host where nothing restarts it,
  * that is not a restart, it is a death: five of seven agents on one machine
@@ -127,7 +127,7 @@ export function shouldExitAfterUpdate(env: Record<string, string | undefined>): 
 export type ScheduledRestartDecision = 'exit' | 'ladder' | 'stay'
 
 /**
- * Whether a nightly update asks to be restarted, and how (KC, 2026-09-26:
+ * Whether a nightly update asks to be restarted, and how (the owner, 2026-09-26:
  * "our auto update of the plugin is working but the restart is still manual").
  *
  * THE GAP THIS CLOSES. The restart ladder (lib/update-rpc.ts) already knows how
@@ -165,7 +165,7 @@ export function decideScheduledRestart(input: {
  *
  * Not exiting trades death for staleness: the update is on disk while the
  * process keeps running the old code, potentially for days (sessions here
- * run that long). Ava (871) made the point when reviewing this fix, and it
+ * run that long). Agent 871 made the point when reviewing this fix, and it
  * is the same distinction that cost us most of the previous week: AN
  * INSTALLED VERSION IS NOT A RUNNING VERSION. So the pending restart is
  * announced on every boot beside the auto-update banner, not once at
@@ -207,7 +207,7 @@ export function pendingRestartVersionFrom(
  * The build a restart of a CLONE would boot, when it is held bad on this
  * computer, else null. Never throws.
  *
- * WHY (board row 10f8bc52, Data decided 2026-11-16). A clone restarts onto
+ * WHY (board row 10f8bc52, the reviewer decided 2026-11-16). A clone restarts onto
  * whatever its checkout holds, not onto the target its self updater staged.
  * With a second checkout under the same HOME the checkout can move to a build
  * an agent here marked bad while this daemon's staged answer still names a
@@ -787,7 +787,7 @@ export function decideCheckoutAction(input: {
  * checkout only when an untracked file would actually be overwritten (which
  * the ff-only merge surfaces on its own). Refusing on any stray file -- a
  * report .md someone dropped into the clone -- made one-click updates fail
- * with 'dirty_tree' for no real reason (KC incident 2026-08-24). Only TRACKED
+ * with 'dirty_tree' for no real reason (incident 2026-08-24). Only TRACKED
  * modifications, staged changes, deletions, renames, or merge conflicts make
  * the tree dirty. We deliberately never `git clean`: a user's untracked files
  * are theirs to keep.
@@ -1106,7 +1106,7 @@ export interface SelfUpdaterOptions {
   delay?: (ms: number) => Promise<void>
   /**
    * Ask the restart ladder to replace this process after a SCHEDULED update
-   * (KC, 2026-09-26). server.ts wires this to the same ladder the clicked
+   * (the owner, 2026-09-26). server.ts wires this to the same ladder the clicked
    * update uses, so a nightly update reaches the hoai launcher's marker, a
    * keepalive signal or an owning service by exactly the path a click does,
    * including its refusal to act on an authority it cannot prove owns us.
@@ -1389,7 +1389,7 @@ export class SelfUpdater {
    * and ff-only apply as a scheduled check, run on demand and WITHOUT any
    * exit: the caller owns the restart ladder (service restart, launcher
    * marker, or staged), because a triggered update that self-exits on an
-   * unsupervised host is the kc-server outage again. Reports 'draining' and
+   * unsupervised host is the server-a outage again. Reports 'draining' and
    * 'installing' through `report` (which must not throw); every other stage
    * belongs to the caller. After 'installed' the drain deliberately stays ON
    * until the caller restarts or stages; every other outcome (except a
@@ -1566,7 +1566,7 @@ export class SelfUpdater {
    * lock loser that waited for another daemon to install it ('another').
    * One decision (decideScheduledRestart) and one set of branches, so the two
    * paths cannot drift apart again: #148 found the loser still carrying the
-   * pre kc-server unconditional exit, and #164 then taught the ladder to the
+   * pre server-a unconditional exit, and #164 then taught the ladder to the
    * winner alone.
    *
    *  - 'exit' (operator opt in): release the lock, then exit for the
@@ -1692,13 +1692,13 @@ export class SelfUpdater {
         await this.registerWorkspaceHooks()
         if (mode === 'triggered') {
           // The rpc caller owns the restart ladder; report installed, never
-          // exit (kc-server invariant).
+          // exit (server-a invariant).
           this.opts.log('The shared checkout update was completed by another daemon.')
           completedLock.release()
           completedLock = null
           return 'installed'
         }
-        // A DAEMON NEVER EXITS UNLESS SOMETHING WILL RESTART IT (kc-server,
+        // A DAEMON NEVER EXITS UNLESS SOMETHING WILL RESTART IT (server-a,
         // 2026-08-06). 2026-09-20 04:01 Dubai: three validating daemons
         // re-checked in lock-step at boot+60s, 963 won the lock, 947 and 960
         // landed here, took this branch's then UNCONDITIONAL exit "to
@@ -1894,9 +1894,9 @@ export class SelfUpdater {
         lock.release()
         return 'installed'
       }
-      // A DAEMON NEVER EXITS UNLESS SOMETHING WILL RESTART IT (kc-server,
+      // A DAEMON NEVER EXITS UNLESS SOMETHING WILL RESTART IT (server-a,
       // 2026-08-06). Exiting is opt in; see shouldExitAfterUpdate. The ladder
-      // is the third answer and the one that closes KC's gap: it does not
+      // is the third answer and the one that closes the owner's gap: it does not
       // exit, it asks an authority that must PROVE it owns this process.
       return await this.finishScheduledUpdate(
         inspection.latestVersion ?? null,

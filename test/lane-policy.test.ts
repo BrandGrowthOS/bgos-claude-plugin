@@ -57,7 +57,7 @@ import {
 
 const ALL_ON = { v: 1, webFetch: true, readAgentFolder: true, browser: true, shell: true, ownerMcpServers: true }
 const ANA = { userId: 'user_ana', assistantId: '1076' }
-const AGENT = '/Users/owner/agents/cho'
+const AGENT = '/Users/owner/agents/agent-n'
 
 function only(option: string) {
   return { ...LOCKED_TOOL_POLICY, [option]: true }
@@ -81,7 +81,7 @@ test('the heartbeat answer: no policy key means keep the launch flags; a present
 })
 
 test('lanes/me: the policy is read only from an answer naming exactly this lane', () => {
-  const me = { pairingId: 1, assistantId: 1076, actorUserId: 'user_ana', lane: 'person:user_ana', agentName: 'Cho', toolPolicy: { v: 1, webFetch: true } }
+  const me = { pairingId: 1, assistantId: 1076, actorUserId: 'user_ana', lane: 'person:user_ana', agentName: 'Agent-N', toolPolicy: { v: 1, webFetch: true } }
   assert.deepEqual(laneMePolicy(me, ANA), only('webFetch'))
   assert.equal(laneMePolicy({ ...me, actorUserId: 'user_ben' }, ANA), null)
   assert.equal(laneMePolicy({ ...me, lane: 'person:user_ben' }, ANA), null)
@@ -169,7 +169,7 @@ test('readAgentFolder is refused for home, for a folder holding the agent state 
     const home = join(root, 'home')
     const agentState = join(home, '.bgos-agent')
     const pluginState = join(home, '.bgos-plugin-state')
-    const project = join(home, 'agents', 'cho')
+    const project = join(home, 'agents', 'agent-n')
     for (const d of [agentState, join(agentState, '1076', 'people', 'user_ben'), pluginState, project]) mkdirSync(d, { recursive: true })
     symlinkSync(home, join(root, 'home-link'))
     symlinkSync(join(agentState, '1076'), join(project, 'state-link'))
@@ -187,7 +187,7 @@ test('readAgentFolder is refused for home, for a folder holding the agent state 
     assert.equal(agentFolderVerdict(join(agentState, '1076'), deps).ok, false, 'inside .bgos-agent (other lanes)')
     assert.equal(agentFolderVerdict(join(project, 'state-link'), deps).ok, false, 'a link into .bgos-agent')
     assert.equal(agentFolderVerdict(pluginState, deps).ok, false, 'the plugin state folder')
-    assert.equal((agentFolderVerdict('agents/cho', deps) as { reason?: string }).reason, 'not_absolute')
+    assert.equal((agentFolderVerdict('agents/agent-n', deps) as { reason?: string }).reason, 'not_absolute')
     assert.equal((agentFolderVerdict(join(home, 'gone'), deps) as { reason?: string }).reason, 'missing')
     assert.equal((agentFolderVerdict(`${project})`, deps) as { reason?: string }).reason, 'unsafe_characters')
     assert.equal((agentFolderVerdict(null, deps) as { reason?: string }).reason, 'none')

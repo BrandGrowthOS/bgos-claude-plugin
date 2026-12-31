@@ -62,8 +62,8 @@ const tempRoot = () => mkdtempSync(join(tmpdir(), 'hoai-floor-state-'))
 
 test('one state root for the hook, the forwarder and the intake', () => {
   for (const env of [{}, { BGOS_PLUGIN_STATE_DIR: '/x/state' }]) {
-    assert.equal(floorStateRoot(env, '/home/kc'), forwarderStateRoot(env, '/home/kc'))
-    assert.equal(floorStateRoot(env, '/home/kc'), hookStateRoot(env, '/home/kc'))
+    assert.equal(floorStateRoot(env, '/home/user'), forwarderStateRoot(env, '/home/user'))
+    assert.equal(floorStateRoot(env, '/home/user'), hookStateRoot(env, '/home/user'))
   }
 })
 
@@ -85,7 +85,7 @@ test('a folder has one key however the session and the daemon spell it', () => {
 
 test('the folders a session may be keyed by: the project dir, the cwd, and the folders above it', () => {
   assert.deepEqual(folderAndAncestors('/mnt/e/a/b'), ['/mnt/e/a/b', '/mnt/e/a', '/mnt/e', '/mnt', '/'])
-  assert.deepEqual(folderAndAncestors('C:\\Users\\kc'), ['C:/Users/kc', 'C:/Users', 'C:/'])
+  assert.deepEqual(folderAndAncestors('C:\\Users\\user'), ['C:/Users/user', 'C:/Users', 'C:/'])
   const folders = sessionFolders({ cwd: '/w/agent/src' }, { CLAUDE_PROJECT_DIR: '/w/agent' })
   assert.equal(folders[0], '/w/agent')
   assert.ok(folders.includes('/w/agent/src'))
@@ -235,7 +235,7 @@ test('a record carries only what the relay needs: the rule, the matched command,
  * with no CLAUDE_PROJECT_DIR still asks, and the relay takes the record" and
  * "the daemon's folders: the launch folder first" red.
  */
-const PLUGIN_CACHE = 'C:\\Users\\kc\\.claude\\plugins\\cache\\hoai\\hoai\\0.49.0'
+const PLUGIN_CACHE = 'C:\\Users\\user\\.claude\\plugins\\cache\\hoai\\hoai\\0.49.0'
 const PROJECT_WIN = 'E:\\agents\\hoai-dev'
 const PROJECT_WSL = '/mnt/e/agents/hoai-dev'
 
@@ -339,29 +339,29 @@ test('server.ts keys the floor by daemonFloorFolders with LAUNCH_CWD, the folder
 })
 
 test('folderHolds: containment on a folder boundary, every spelling of one path alike (0.68.4)', () => {
-  const dir = 'C:\\Users\\kc\\.claude\\projects\\C--agents-vera'
+  const dir = 'C:\\Users\\user\\.claude\\projects\\C--agents-agent-d'
   for (const child of [
-    'C:\\Users\\kc\\.claude\\projects\\C--agents-vera\\s.jsonl',
-    'c:/users/KC/.claude/projects/c--agents-vera/s.jsonl',
-    '/mnt/c/Users/kc/.claude/projects/C--agents-vera/s.jsonl',
-    '//?/C:/Users/kc/.claude/projects/C--agents-vera/s.jsonl',
-    'C:/Users/kc/./.claude//projects/C--agents-vera/s.jsonl',
-    'C:/Users/kc/x/../.claude/projects/C--agents-vera/s.jsonl',
+    'C:\\Users\\user\\.claude\\projects\\C--agents-agent-d\\s.jsonl',
+    'c:/users/USER/.claude/projects/c--agents-agent-d/s.jsonl',
+    '/mnt/c/Users/user/.claude/projects/C--agents-agent-d/s.jsonl',
+    '//?/C:/Users/user/.claude/projects/C--agents-agent-d/s.jsonl',
+    'C:/Users/user/./.claude//projects/C--agents-agent-d/s.jsonl',
+    'C:/Users/user/x/../.claude/projects/C--agents-agent-d/s.jsonl',
     dir,
   ]) assert.equal(folderHolds(dir, child), true, child)
   for (const child of [
-    'C:/Users/kc/.claude/projects/C--agents-vera2/s.jsonl', // a sibling whose name starts the same
-    'C:/Users/kc/.claude/projects/C--agents/s.jsonl', // the folder above
-    'C:/Users/kc/.claude/projects/C--agents-vera/../C--agents-mark/s.jsonl', // `..` climbs out
-    'D:/Users/kc/.claude/projects/C--agents-vera/s.jsonl',
-    'projects/C--agents-vera/s.jsonl', // relative, nothing to read it against
+    'C:/Users/user/.claude/projects/C--agents-agent-d2/s.jsonl', // a sibling whose name starts the same
+    'C:/Users/user/.claude/projects/C--agents/s.jsonl', // the folder above
+    'C:/Users/user/.claude/projects/C--agents-agent-d/../C--agents-agent-c/s.jsonl', // `..` climbs out
+    'D:/Users/user/.claude/projects/C--agents-agent-d/s.jsonl',
+    'projects/C--agents-agent-d/s.jsonl', // relative, nothing to read it against
     '',
   ]) assert.equal(folderHolds(dir, child), false, child)
   // A relative path is read against the base it is given, `..` included.
-  assert.equal(folderHolds(dir, '../.claude/projects/C--agents-vera/s.jsonl', 'C:/Users/kc/agents'), true)
-  assert.equal(folderHolds(dir, '.claude/projects/C--agents-vera/s.jsonl', 'C:/Users/other'), false)
+  assert.equal(folderHolds(dir, '../.claude/projects/C--agents-agent-d/s.jsonl', 'C:/Users/user/agents'), true)
+  assert.equal(folderHolds(dir, '.claude/projects/C--agents-agent-d/s.jsonl', 'C:/Users/other'), false)
   assert.equal(folderHolds('', 'C:/x/s.jsonl'), false)
-  assert.equal(folderHolds('/', '/home/kc/s.jsonl'), true)
+  assert.equal(folderHolds('/', '/home/user/s.jsonl'), true)
   assert.equal(folderHolds('//server/share/p', '//server/share/p/s.jsonl'), true)
   assert.equal(folderHolds('//server/share/p', '/server/share/p/s.jsonl'), false, 'a UNC share is not a root path')
   assert.equal(comparableFolder('\\\\?\\C:\\A\\.\\b\\..\\C'), 'c:/a/c')
@@ -370,25 +370,25 @@ test('folderHolds: containment on a folder boundary, every spelling of one path 
 test('findOwnAttachedKey: only a live entry whose projectDir holds the transcript, an older entry only at the project folder', () => {
   const root = mkdtempSync(join(tmpdir(), 'floor-own-'))
   try {
-    const vera = '/w/agents/vera'
-    const mark = '/w/agents/mark'
+    const agentD = '/w/agents/agent-d'
+    const agentC = '/w/agents/agent-c'
     const alive = (pid: unknown) => pid === 1 || pid === 2
-    const t = '/h/.claude/projects/-w-agents-vera/s.jsonl'
-    markFloorAttached({ root, folders: [mark], pid: 2, projectDir: '/h/.claude/projects/-w-agents-mark' })
-    let found = findOwnAttachedKey({ root, folders: [mark, vera], transcriptPath: t, projectFolder: vera, isAlive: alive })
+    const t = '/h/.claude/projects/-w-agents-agent-d/s.jsonl'
+    markFloorAttached({ root, folders: [agentC], pid: 2, projectDir: '/h/.claude/projects/-w-agents-agent-c' })
+    let found = findOwnAttachedKey({ root, folders: [agentC, agentD], transcriptPath: t, projectFolder: agentD, isAlive: alive })
     assert.equal(found.key, null)
-    assert.deepEqual(found.seen, [{ key: floorKey(mark), state: 'other-project', pid: 2, projectDir: '/h/.claude/projects/-w-agents-mark' }])
-    markFloorAttached({ root, folders: [vera], pid: 1, projectDir: '/h/.claude/projects/-w-agents-vera' })
-    assert.equal(findOwnAttachedKey({ root, folders: [mark, vera], transcriptPath: t, projectFolder: vera, isAlive: alive }).key, floorKey(vera))
-    markFloorAttached({ root, folders: [vera], pid: 3, projectDir: '/h/.claude/projects/-w-agents-vera' })
-    assert.equal(findOwnAttachedKey({ root, folders: [vera], transcriptPath: t, projectFolder: vera, isAlive: alive }).key, null, 'its pid is gone')
-    markFloorAttached({ root, folders: [vera, mark], pid: 1 })
-    assert.equal(findOwnAttachedKey({ root, folders: [mark, vera], transcriptPath: t, projectFolder: vera, isAlive: alive }).key, floorKey(vera), 'an older entry at the project folder')
-    assert.equal(findOwnAttachedKey({ root, folders: [mark], transcriptPath: t, projectFolder: vera, isAlive: alive }).key, null, 'an older entry anywhere else')
+    assert.deepEqual(found.seen, [{ key: floorKey(agentC), state: 'other-project', pid: 2, projectDir: '/h/.claude/projects/-w-agents-agent-c' }])
+    markFloorAttached({ root, folders: [agentD], pid: 1, projectDir: '/h/.claude/projects/-w-agents-agent-d' })
+    assert.equal(findOwnAttachedKey({ root, folders: [agentC, agentD], transcriptPath: t, projectFolder: agentD, isAlive: alive }).key, floorKey(agentD))
+    markFloorAttached({ root, folders: [agentD], pid: 3, projectDir: '/h/.claude/projects/-w-agents-agent-d' })
+    assert.equal(findOwnAttachedKey({ root, folders: [agentD], transcriptPath: t, projectFolder: agentD, isAlive: alive }).key, null, 'its pid is gone')
+    markFloorAttached({ root, folders: [agentD, agentC], pid: 1 })
+    assert.equal(findOwnAttachedKey({ root, folders: [agentC, agentD], transcriptPath: t, projectFolder: agentD, isAlive: alive }).key, floorKey(agentD), 'an older entry at the project folder')
+    assert.equal(findOwnAttachedKey({ root, folders: [agentC], transcriptPath: t, projectFolder: agentD, isAlive: alive }).key, null, 'an older entry anywhere else')
     // A relative transcript path is read against the entry's baseDir before the caller's base.
-    markFloorAttached({ root, folders: [vera], pid: 1, projectDir: '/w/agents/vera/.cw/projects/x', baseDir: vera })
-    assert.equal(findOwnAttachedKey({ root, folders: [vera], transcriptPath: '.cw/projects/x/s.jsonl', base: '/elsewhere', isAlive: alive }).key, floorKey(vera))
-    const entry = JSON.parse(readFileSync(join(root, 'floor', 'attached', `${floorKey(vera)}.json`), 'utf8'))
+    markFloorAttached({ root, folders: [agentD], pid: 1, projectDir: '/w/agents/agent-d/.cw/projects/x', baseDir: agentD })
+    assert.equal(findOwnAttachedKey({ root, folders: [agentD], transcriptPath: '.cw/projects/x/s.jsonl', base: '/elsewhere', isAlive: alive }).key, floorKey(agentD))
+    const entry = JSON.parse(readFileSync(join(root, 'floor', 'attached', `${floorKey(agentD)}.json`), 'utf8'))
     assert.deepEqual(Object.keys(entry), ['v', 'pid', 'at', 'rulesVersion', 'projectDir', 'baseDir'])
   } finally {
     rmSync(root, { recursive: true, force: true })

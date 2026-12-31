@@ -1,7 +1,7 @@
 // ── Native health logging (pure builders, unit-tested) ───────────────────────
 //
 // Tool-facing layer over the backend's health-log API (POST/GET/DELETE
-// /api/v1/health-log/events). Built so nutritionist-style agents (David) can
+// /api/v1/health-log/events). Built so nutritionist-style agents can
 // log meals, supplements, and habits without ever touching raw credentials:
 // the daemon holds the auth, the tool enforces the reliability contract.
 //

@@ -309,7 +309,7 @@ test('a refusal says which places the doctor looked, so a pin set somewhere it c
 
 // ── The row ──────────────────────────────────────────────────────────────────
 
-test('probeCredentials on disk, kc-server shape: the .mcp.json id names the file, the home is read, no refusal is reported', () => {
+test('probeCredentials on disk, server-a shape: the .mcp.json id names the file, the home is read, no refusal is reported', () => {
   const root = scratchDir('doctor-resolver-')
   const folder = join(root, 'agents', '867')
   mkdirSync(folder, { recursive: true })

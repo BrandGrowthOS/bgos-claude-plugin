@@ -43,7 +43,7 @@ function state(over: Record<string, unknown> = {}) {
     platform: 'darwin',
     runningVersion: '0.38.3',
     assistantId: 871,
-    cwd: '/agents/athena',
+    cwd: '/agents/agent-a',
     supervised: 'launcher',
     ...over,
   })
@@ -101,7 +101,7 @@ test('buildObservedMarketplaceState: a marketplace ObservedMachineState with exa
     installed: { present: true, version: '0.38.3', installPath: '/cfg/plugins/cache/hoai/hoai/0.38.3' },
     autoUpdateEnabled: true,
     rollbackLatched: false,
-    agents: [{ assistantId: '871', cwd: '/agents/athena', supervisor: 'launcher-live', recipe: false, running: true }],
+    agents: [{ assistantId: '871', cwd: '/agents/agent-a', supervisor: 'launcher-live', recipe: false, running: true }],
     intent: 'update',
   })
   assert.equal(state({ autoUpdateEnabled: false }).autoUpdateEnabled, false)
@@ -294,11 +294,11 @@ test('an executor failure maps to failed with the step, the rollback flag, and s
     state: state(),
     cliVersion: '2.1.241',
     nodeVersion: 'v22.0.0',
-    username: 'fitecho',
+    username: 'macuser',
     modules: modulesWith({
       executePlan: async () => ({
         ok: false,
-        failedStep: { id: 's3', kind: 'update_plugin', message: 'claude exited with code 1: token pair_Zk3xQ9vL2mN8pR4sT7uW1yA5bC6dE0fG9hJ2kL4mN6pQ at /Users/fitecho/.claude' },
+        failedStep: { id: 's3', kind: 'update_plugin', message: 'claude exited with code 1: token pair_Zk3xQ9vL2mN8pR4sT7uW1yA5bC6dE0fG9hJ2kL4mN6pQ at /Users/macuser/.claude' },
         rolledBack: true,
         targetVersion: '0.39.0',
         installedVersion: '0.38.3',
@@ -314,7 +314,7 @@ test('an executor failure maps to failed with the step, the rollback flag, and s
   assert.deepEqual(outcome.failedStep, {
     id: 's3',
     kind: 'update_plugin',
-    message: 'claude exited with code 1: token pair_Zk3xQ9vL2mN8pR4sT7uW1yA5bC6dE0fG9hJ2kL4mN6pQ at /Users/fitecho/.claude',
+    message: 'claude exited with code 1: token pair_Zk3xQ9vL2mN8pR4sT7uW1yA5bC6dE0fG9hJ2kL4mN6pQ at /Users/macuser/.claude',
   })
   assert.equal(outcome.rolledBack, true)
   const diag = outcome.diagnostics as { signature: Record<string, unknown>; steps: unknown[]; context: Record<string, unknown> }
@@ -329,7 +329,7 @@ test('an executor failure maps to failed with the step, the rollback flag, and s
   assert.equal(diag.context.cliVersion, '2.1.241')
   const json = JSON.stringify(diag)
   assert.ok(!json.includes('pair_Zk3xQ9vL2mN8pR4sT7uW1yA5bC6dE0fG9hJ2kL4mN6pQ'))
-  assert.ok(!json.includes('fitecho'))
+  assert.ok(!json.includes('macuser'))
 })
 
 test('a throwing executor, a throwing planner, or a missing module never escape: they are named failures', async () => {

@@ -409,7 +409,7 @@ export const BOARDS_TOOL_DECLS = [
           type: 'string',
           description:
             'What the board is, in the owner\'s words, for example ' +
-            '"Decisions Pending Kc".',
+            '"Decisions Pending Riley".',
         },
         description: {
           type: 'string',

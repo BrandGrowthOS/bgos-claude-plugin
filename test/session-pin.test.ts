@@ -2,7 +2,7 @@
  * lib/session-pin.ts: the daemon records the LIVE Claude session into the
  * agent's pin (~/.bgos-agent/<id>/session-id), finding 7 and design section 4.
  *
- * Finding 7: a supervised relaunch started a FRESH conversation; Ava had to
+ * Finding 7: a supervised relaunch started a FRESH conversation; the operator had to
  * add `--resume <pinned id>` by hand. The product supervisor runs hoai, which
  * resumes the pin when its transcript exists. But an agent first started with
  * plain `claude` has no pin, or a pin naming an older session, so the moment
@@ -128,7 +128,7 @@ test('isPrintModeCommand recognises -p and --print only', () => {
 
 function sandbox() {
   const home = mkdtempSync(join(tmpdir(), 'session-pin-test-'))
-  const cwd = join(home, 'agents', 'ava')
+  const cwd = join(home, 'agents', 'agent-a')
   const transcript = (id: string) =>
     join(home, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${id}.jsonl`)
   const makeTranscript = (id: string) => {

@@ -964,7 +964,7 @@ test('server.ts wires add_to_meeting: defined, handled, agent-attributed', () =>
 // ---------------------------------------------------------------------------
 // Inline-button prompts earn 2s polling (0.38.26). Without the Agent Update
 // Stream (off unless BGOS_UPDATE_STREAM=true) a tap reaches the daemon only on
-// the chat sweep, and the WS-healthy sweep is five minutes; Kc saw 4.5 and 5.5
+// the chat sweep, and the WS-healthy sweep is five minutes; the owner saw 4.5 and 5.5
 // minute taps on 2026-09-05 while text arrived at once over the WS.
 // ---------------------------------------------------------------------------
 

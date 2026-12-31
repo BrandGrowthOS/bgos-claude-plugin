@@ -606,7 +606,7 @@ test('cancel goal path: the goal id is in the path and validated before the netw
   assert.equal(buildMissionCancelGoalPath('x', 42, 3).ok, false)
 })
 
-// ── the cap matches the backend (BGOS feat/mission-goals-20 raised it to 20, KC 1048 msg 149968) ──
+// ── the cap matches the backend (BGOS feat/mission-goals-20 raised it to 20, the owner, 1048 msg 149968) ──
 // The literal 20 on purpose: a test that read MISSION_MAX_GOALS would follow
 // any value, and the point is that this connector and the backend agree.
 test('the mini goal cap is 20 on create, set and add, the same as the backend', () => {

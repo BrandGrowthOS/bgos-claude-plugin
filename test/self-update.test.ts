@@ -145,7 +145,7 @@ function gitRunner(opts: {
   }
 }
 
-describe('default-on flag (KC 2026-07-18)', () => {
+describe('default-on flag (the owner, 2026-07-18)', () => {
   test('unset and empty default to enabled; explicit non-on values disable', () => {
     expect(isAutoUpdateEnabled('on')).toBe(true)
     expect(isAutoUpdateEnabled(undefined)).toBe(true)
@@ -766,7 +766,7 @@ describe('porcelainIndicatesDirtyTree (untracked files never block an update)', 
   })
 
   test('untracked-only files (a stray report .md) are NOT dirty', () => {
-    // KC incident 2026-08-24: a `?? report.md` dropped into the clone must
+    // Incident 2026-08-24: a `?? report.md` dropped into the clone must
     // not fail the one-click update, because fetch+ff-only never touches it.
     expect(porcelainIndicatesDirtyTree('?? report.md\n')).toBe(false)
     expect(porcelainIndicatesDirtyTree('?? a.md\n?? nested/dir/b.txt\n')).toBe(false)
@@ -881,7 +881,7 @@ describe('real git check in dry-run mode', () => {
     expect(calls.some((call) => call.file === 'bun')).toBe(false)
   })
 
-  // Supervised host: this test predates the kc-server outage and pins the
+  // Supervised host: this test predates the server-a outage and pins the
   // exit path, so it now opts in explicitly (BGOS_EXIT_AFTER_UPDATE). The
   // behavior it asserts is unchanged FOR A SUPERVISED HOST; what changed is
   // that exiting is no longer the assumption everywhere else.
@@ -1616,7 +1616,7 @@ describe('real git check in dry-run mode', () => {
 })
 
 /**
- * KC-SERVER OUTAGE, 2026-08-06. Five of seven agents on one host went silent
+ * SERVER-A OUTAGE, 2026-08-06. Five of seven agents on one host went silent
  * overnight and nobody noticed until the owner asked why nothing answered.
  * Their claude processes were all alive; their channel daemons were gone. The
  * last three lines of each dead daemon's log were the auto-update installing
@@ -1629,7 +1629,7 @@ describe('real git check in dry-run mode', () => {
  * RESTART IT. Exiting stays available for hosts that really are supervised,
  * but it is opt-in and explicit, never the default assumption.
  *
- * Second invariant, from Ava (871) reviewing the fix: not exiting trades death
+ * Second invariant, from agent 871 reviewing the fix: not exiting trades death
  * for staleness, so the pending restart must be announced on EVERY boot, not
  * only in the moment it installs. Sessions here run for days; a line that
  * scrolls past once is not a signal. An installed version is not a running
@@ -1672,7 +1672,7 @@ describe('a daemon never exits into nothing', () => {
   })
 })
 
-describe('the kc-server outage, end to end', () => {
+describe('the server-a outage, end to end', () => {
   test('unsupervised: update installs, daemon KEEPS SERVING and never exits', async () => {
     const rootDir = tempDir('self-update-no-exit-root-')
     mkdirSync(join(rootDir, '.git'))
@@ -2111,7 +2111,7 @@ describe('updateNow (one-click update_rpc trigger)', () => {
   })
 
   test('an untracked-only checkout is not dirty and the one-click update installs', async () => {
-    // KC incident 2026-08-24: the click failed 'dirty_tree' only because a
+    // Incident 2026-08-24: the click failed 'dirty_tree' only because a
     // stray untracked file sat in the clone. It must now install cleanly.
     const calls: Array<{ file: string; args: readonly string[] }> = []
     const h = updaterHarness({ runner: gitRunner({ calls, status: '?? report.md\n' }) })

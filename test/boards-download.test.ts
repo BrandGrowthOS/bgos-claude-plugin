@@ -2,13 +2,13 @@
  * boards_download: an agent granted a board fetches a file on one of its rows
  * (HOAI board rows 01a14840-19e0, 01a14840-27c2).
  *
- * THE BUG. KC, 2026-10-17: "agents who have access to a board should be able
+ * THE BUG. The owner, 2026-10-17: "agents who have access to a board should be able
  * to download the attachments; now it is not the case." boards_get_row printed
  * every file's name and full id, the boards_attach description promised "every
  * agent granted that row can fetch it later", and the backend's agent route
  * that mints the download link (GET .../attachments/:id/url) worked for every
  * grant. No tool in this plugin called it, so the twelve tools could put a file
- * on a row and never take one off. Vexa, 2026-10-16: "its tools do not let me
+ * on a row and never take one off. An agent, 2026-10-16: "its tools do not let me
  * download attachments."
  *
  * What this pins:

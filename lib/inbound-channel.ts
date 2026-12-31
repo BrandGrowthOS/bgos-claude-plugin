@@ -581,7 +581,7 @@ export function emailSavedFileLine(f: { kind: string; name: string }, path: stri
 
 /**
  * The one file line while the owner's switch is off, false or unknown (an old
- * backend): no link, ever (Data's review of #3387, Medium 1, defence in depth).
+ * backend): no link, ever (the review of #3387, Medium 1, defence in depth).
  * An older email row can still carry a presigned link, and a link in the turn
  * would let the agent fetch a file the owner did not let it read. The owner
  * opens it in the Email chat.
@@ -710,7 +710,7 @@ export function labelsExternalEmail(): boolean {
         !/<\s*\/?\s*chan/i.test(d.content) &&
         !d.content.includes('\n[button_clicked]') &&
         all.filter((line) => line.startsWith('[Attached ')).length === 1 &&
-        // No link in either form (Data's review of #3387, Medium 1).
+        // No link in either form (the review of #3387, Medium 1).
         !`${d.content}${JSON.stringify(d.meta)}`.includes('probe.invalid') &&
         (emailFileSaves === undefined ||
           all.some((line) => line.startsWith('[Attached ') && line.includes(`saved on this computer at ${emailFileSaves[0]!.path};`))) &&
@@ -1112,8 +1112,8 @@ function oneLine(value: string, max: number): string {
 /**
  * What the person's message replies to, read off the SERVER's record
  * (`reply_to` { message_id, text, sender, files }, served on the agent poll by
- * integrations.controller.ts since KC's 2026-10-04 fix). Until 2026-11-05 this
- * plugin read none of it, so a reply reached the agent as bare words (KC,
+ * integrations.controller.ts since the 2026-10-04 fix). Until 2026-11-05 this
+ * plugin read none of it, so a reply reached the agent as bare words (the owner,
  * 2026-11-05: "when I reply to a message, you get as context what it is
  * replying to, then the message, then my message").
  *

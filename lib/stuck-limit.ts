@@ -131,7 +131,7 @@ export type HeldLimit = StandingLimit
 
 /**
  * ONCE SEEN, A STOP STANDS UNTIL A REAL ANSWER (BGOS mission 559 goal 2, lane
- * stuckfix2, Data's ruling R1). The review of stucklimit1 found three ways a
+ * stuckfix2, the reviewer's ruling R1). The review of stucklimit1 found three ways a
  * stop still on Claude Code's limit picker read as over: a reset in the past
  * (option 1 of the picker waits for a key, so nothing moves at the reset), a
  * long queue that pushed the record out of the 256 KB bound tail, and a

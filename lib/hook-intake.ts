@@ -688,7 +688,7 @@ export function startHookIntake(opts: HookIntakeOptions): HookIntake {
   /**
    * Remove a session's spool folder and say so, one line per folder: which session, why, how long nothing in it
    * had been touched, and whether it was the session this daemon is bound to. Every daemon of the OS user sweeps
-   * every folder, so the line is in the log of whichever daemon removed it (Vera, 2026-10-12: her bound session's
+   * every folder, so the line is in the log of whichever daemon removed it (agent 909, 2026-10-12: its bound session's
    * folder went during an idle and no log said who removed it, or when).
    */
   const removeSession = (dirName: string, reason: string, newest: number | null): void => {

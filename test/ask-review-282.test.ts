@@ -1,5 +1,5 @@
 /**
- * Data's review of #282 (askcard), run on the daemon's own code. server.ts
+ * The review of #282 (askcard), run on the daemon's own code. server.ts
  * cannot be imported (it boots a daemon), so the ask_user_input and
  * withdraw_ask cases, the group read and the announce pass are lifted out of
  * it, as test/peer-403-loop.test.ts does, and run against a real AskTracker,
@@ -671,7 +671,7 @@ test('third review, Minor 8: an armed daemon that stands down during its wait re
   assert.equal(r.tracker.pending().length, 0)
 })
 
-// ── Data's recheck of #282 at 4d9ee89: a card no daemon may announce is retired, never left live ──
+// ── The recheck of #282 at 4d9ee89: a card no daemon may announce is retired, never left live ──
 
 const RETIRE = askLib.askRetireBody()
 

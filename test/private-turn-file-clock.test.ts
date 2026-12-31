@@ -1,5 +1,5 @@
 /**
- * A file clock ahead of the real clock cannot let a private turn through (board row 495d73c1, raised by Ares 11-03).
+ * A file clock ahead of the real clock cannot let a private turn through (board row 495d73c1, raised 11-03).
  *
  * The tracker orders the private turn marker against moments the daemon takes on the real clock (a Stop forwarder's
  * process start, a delivery). It used to take the marker's file modification time for when the marker was written. On

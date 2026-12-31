@@ -59,7 +59,7 @@ function renderCommonMarkBackslashes(src: string): string {
 
 test('wire: JSON.stringify/parse preserves backslashes exactly', () => {
   const samples = [
-    'C:\\Users\\kc',
+    'C:\\Users\\user',
     'regex \\d+ \\w* \\s?',
     'two \\\\ backslashes',
     'tab\\tnewline\\nliteral-escapes-as-text',
@@ -95,7 +95,7 @@ test('fix: protected prose renders back to the agent input verbatim', () => {
     'see \\[note]',
     'x\\\\y',                // two literal backslashes
     'regex \\d+ \\w* \\s?',  // backslash before non-escapable letters
-    'path C:\\Users\\kc',
+    'path C:\\Users\\user',
     'newline \\n literal',
     'a\\*b and \\d and C:\\x', // mixed in one run
   ]
@@ -148,7 +148,7 @@ test('fix: tilde fences are honored too', () => {
 // ── 4. Inbound parsing: verbatim text + attachment shaping ───────────────────
 
 test('inbound: user text is forwarded verbatim (backslashes preserved)', () => {
-  const text = 'try C:\\Users\\kc and /\\d+/ and "quotes"'
+  const text = 'try C:\\Users\\user and /\\d+/ and "quotes"'
   assert.equal(buildInboundContent(text), text)
 })
 
@@ -391,14 +391,14 @@ test('event: full envelope maps source/title/peek/payload to flat fields', () =>
   const frag = buildEventMeta('event', {
     source: 'dashboard',
     title: 'Done - Luz Columna interview',
-    peek: 'Kc marked this DONE',
+    peek: 'Riley marked this DONE',
     payload: { status: 'done', topThree: true },
   })
   assert.deepEqual(frag, {
     event_type: 'event',
     event_source: 'dashboard',
     event_title: 'Done - Luz Columna interview',
-    event_peek: 'Kc marked this DONE',
+    event_peek: 'Riley marked this DONE',
     event_payload: '{"status":"done","topThree":true}',
   })
 })
@@ -423,7 +423,7 @@ test('event: falsy-but-valid payload (0, false, empty string) is preserved AS A 
 })
 
 test('event: EVERY meta value is a string, even for a deeply nested payload (harness drop guard)', () => {
-  // Mirrors the real meeting-summary shape that silently vanished for Mark
+  // Mirrors the real meeting-summary shape that silently vanished for agent 888
   // (msgs 23050/23080): nested objects, arrays, booleans, nulls.
   const frag = buildEventMeta('event', {
     source: 'n8n',
@@ -432,7 +432,7 @@ test('event: EVERY meta value is a string, even for a deeply nested payload (har
     payload: {
       date: '2026-07-07',
       action_items: [{ due: null, what: 'Upload assets', owner: 'Zara' }],
-      kc_marketing_relevant: true,
+      owner_marketing_relevant: true,
     },
   })
   assert.ok(frag)
@@ -441,6 +441,6 @@ test('event: EVERY meta value is a string, even for a deeply nested payload (har
   }
   // And the payload round-trips for the agent.
   const parsed = JSON.parse(frag!.event_payload!)
-  assert.equal(parsed.kc_marketing_relevant, true)
+  assert.equal(parsed.owner_marketing_relevant, true)
   assert.equal(parsed.action_items[0].owner, 'Zara')
 })

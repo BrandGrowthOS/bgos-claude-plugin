@@ -44,14 +44,14 @@ type Platform = 'win32' | 'darwin' | 'linux'
 type Home = { home: string; bundleDir: string; nodePath: string; uid: number | null; username: string; env: Record<string, string> }
 
 const OWNER: Record<Platform, Home> = {
-  win32: { home: 'C:\\Users\\kc', bundleDir: 'C:\\Users\\kc\\.bgos-agent\\watcher', nodePath: 'C:\\Program Files\\nodejs\\node.exe', uid: null, username: 'kc', env: {} },
-  darwin: { home: '/Users/kc', bundleDir: '/Users/kc/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'kc', env: {} },
-  linux: { home: '/home/kc', bundleDir: '/home/kc/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'kc', env: {} },
+  win32: { home: 'C:\\Users\\user', bundleDir: 'C:\\Users\\user\\.bgos-agent\\watcher', nodePath: 'C:\\Program Files\\nodejs\\node.exe', uid: null, username: 'user', env: {} },
+  darwin: { home: '/Users/user', bundleDir: '/Users/user/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'user', env: {} },
+  linux: { home: '/home/user', bundleDir: '/home/user/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'user', env: {} },
 }
 const SCRATCH: Record<Platform, Home> = {
-  win32: { home: 'E:\\rig\\scratch-home', bundleDir: 'E:\\rig\\scratch-home\\.bgos-agent\\watcher', nodePath: 'C:\\Program Files\\nodejs\\node.exe', uid: null, username: 'kc', env: {} },
-  darwin: { home: '/tmp/rig/scratch-home', bundleDir: '/tmp/rig/scratch-home/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'kc', env: {} },
-  linux: { home: '/tmp/rig/scratch-home', bundleDir: '/tmp/rig/scratch-home/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'kc', env: {} },
+  win32: { home: 'E:\\rig\\scratch-home', bundleDir: 'E:\\rig\\scratch-home\\.bgos-agent\\watcher', nodePath: 'C:\\Program Files\\nodejs\\node.exe', uid: null, username: 'user', env: {} },
+  darwin: { home: '/tmp/rig/scratch-home', bundleDir: '/tmp/rig/scratch-home/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'user', env: {} },
+  linux: { home: '/tmp/rig/scratch-home', bundleDir: '/tmp/rig/scratch-home/.bgos-agent/watcher', nodePath: '/usr/local/bin/node', uid: 501, username: 'user', env: {} },
 }
 
 function spec(platform: Platform, who: Home) {
@@ -102,8 +102,8 @@ function legacyPlist(who: Home): string {
     '  <dict>',
     `    <key>PATH</key><string>${who.home}/.local/bin:${who.home}/.bun/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>`,
     `    <key>HOME</key><string>${who.home}</string>`,
-    '    <key>USER</key><string>kc</string>',
-    '    <key>LOGNAME</key><string>kc</string>',
+    '    <key>USER</key><string>user</string>',
+    '    <key>LOGNAME</key><string>user</string>',
     '  </dict>',
     '</dict>',
     '</plist>',
@@ -125,8 +125,8 @@ function legacyUnit(who: Home): string {
     'RestartSec=5',
     `Environment=PATH=${who.home}/.local/bin:${who.home}/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
     `Environment=HOME=${who.home}`,
-    'Environment=USER=kc',
-    'Environment=LOGNAME=kc',
+    'Environment=USER=user',
+    'Environment=LOGNAME=user',
     'StandardOutput=journal',
     'StandardError=journal',
     '',
@@ -162,19 +162,19 @@ function stateOf(h: FakeServiceHost, fs: MemoryFs, who: Home) {
 // -- the HOME id --------------------------------------------------------------------------------
 
 test('watcherHomeId: 8 lowercase hex chars, stable for one HOME however it is spelled, different for another HOME', () => {
-  const id = service.watcherHomeId('C:\\Users\\kc', 'win32')
+  const id = service.watcherHomeId('C:\\Users\\user', 'win32')
   assert.match(id, /^[0-9a-f]{8}$/)
   // Windows paths are case-insensitive and take either separator; a trailing separator is the same dir.
-  for (const same of ['c:\\users\\KC', 'C:/Users/kc', 'C:\\Users\\kc\\', 'C:\\Users\\.\\kc', ' C:\\Users\\kc ']) {
+  for (const same of ['c:\\users\\USER', 'C:/Users/user', 'C:\\Users\\user\\', 'C:\\Users\\.\\user', ' C:\\Users\\user ']) {
     assert.equal(service.watcherHomeId(same, 'win32'), id, same)
   }
   assert.notEqual(service.watcherHomeId('E:\\rig\\scratch-home', 'win32'), id)
-  const posix = service.watcherHomeId('/home/kc', 'linux')
+  const posix = service.watcherHomeId('/home/user', 'linux')
   assert.match(posix, /^[0-9a-f]{8}$/)
-  assert.equal(service.watcherHomeId('/home/kc/', 'linux'), posix)
-  assert.equal(service.watcherHomeId('/home//kc', 'darwin'), posix)
+  assert.equal(service.watcherHomeId('/home/user/', 'linux'), posix)
+  assert.equal(service.watcherHomeId('/home//user', 'darwin'), posix)
   // POSIX paths are case-sensitive: another case is another HOME.
-  assert.notEqual(service.watcherHomeId('/home/KC', 'linux'), posix)
+  assert.notEqual(service.watcherHomeId('/home/USER', 'linux'), posix)
   assert.notEqual(service.watcherHomeId('/tmp/rig/scratch-home', 'linux'), posix)
 })
 
@@ -207,14 +207,14 @@ test('the registration records its HOME: the task description and the launcher (
   const win = spec('win32', OWNER.win32)
   const [vbs, ps1] = win.files
   const vbsLines = vbs!.content.split('\r\n')
-  const pin = vbsLines.findIndex((l) => l === 'shell.Environment("Process")("USERPROFILE") = "C:\\Users\\kc"')
+  const pin = vbsLines.findIndex((l) => l === 'shell.Environment("Process")("USERPROFILE") = "C:\\Users\\user"')
   assert.ok(pin >= 0, vbs!.content)
   assert.ok(pin < vbsLines.findIndex((l) => l.startsWith('shell.Run ')), 'pinned before node starts')
   const decl = (name: string) => ps1!.content.split('\r\n').find((l) => l.startsWith(`$${name} = `))!.slice(`$${name} = `.length)
-  assert.equal(evalPs(decl('description')), 'HOAI per-machine watcher, installed from home=C:\\Users\\kc')
+  assert.equal(evalPs(decl('description')), 'HOAI per-machine watcher, installed from home=C:\\Users\\user')
   assert.match(ps1!.content, /Register-ScheduledTask -TaskName \$name -Description \$description /)
-  assert.match(spec('darwin', OWNER.darwin).files[0]!.content, /<key>HOME<\/key><string>\/Users\/kc<\/string>/)
-  assert.match(spec('linux', OWNER.linux).files[0]!.content, /^Environment=HOME=\/home\/kc$/m)
+  assert.match(spec('darwin', OWNER.darwin).files[0]!.content, /<key>HOME<\/key><string>\/Users\/user<\/string>/)
+  assert.match(spec('linux', OWNER.linux).files[0]!.content, /^Environment=HOME=\/home\/user$/m)
 })
 
 // -- two HOMEs side by side ----------------------------------------------------------------------
@@ -432,7 +432,7 @@ test('darwin: the old job is gone before the new one is bootstrapped, though boo
 })
 
 test('linux: a 0.69.x unit of a HOME with a space (systemd split its HOME) is still recognised by its unit file, renamed, and the new unit quotes it', async () => {
-  const who = { ...OWNER.linux, home: '/home/k c', bundleDir: '/home/k c/.bgos-agent/watcher' }
+  const who = { ...OWNER.linux, home: '/home/us er', bundleDir: '/home/us er/.bgos-agent/watcher' }
   const fs = memoryFs()
   const h = fakeServiceHost({ platform: 'linux', fs, managerHome: who.home })
   h.seed.unit('bgos-watcher', legacyUnit(who))
@@ -441,7 +441,7 @@ test('linux: a 0.69.x unit of a HOME with a space (systemd split its HOME) is st
   assert.equal(result.ok, true, result.message)
   assert.equal(result.legacy?.state, 'migrated')
   assert.deepEqual([...h.active], [s.label])
-  assert.ok(fs.readFile(`${who.home}/.config/systemd/user/${s.label}.service`)!.split('\n').includes('Environment="HOME=/home/k c"'))
+  assert.ok(fs.readFile(`${who.home}/.config/systemd/user/${s.label}.service`)!.split('\n').includes('Environment="HOME=/home/us er"'))
 })
 
 // -- refuse to replace or delete a registration that records another HOME ----------------------
@@ -569,7 +569,7 @@ const POWERSHELL = process.env.SystemRoot ? join(process.env.SystemRoot, 'System
 test('win32 only: Windows PowerShell 5.1 parses every generated task script cleanly (parse only, nothing in it runs)', { skip: process.platform !== 'win32' || !existsSync(POWERSHELL) }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'watcher-ps1-'))
   try {
-    const homes: Array<[string, Record<string, string>]> = [['C:\\Users\\kc', {}], ['C:\\Users\\Jos\u00e9 \u0648\u0643\u064a\u0644', {}], ['D:\\Users\\o r', { HOAI_SERVICE_NAMESPACE: 'stage1' }]]
+    const homes: Array<[string, Record<string, string>]> = [['C:\\Users\\user', {}], ['C:\\Users\\Jos\u00e9 \u0648\u0643\u064a\u0644', {}], ['D:\\Users\\o r', { HOAI_SERVICE_NAMESPACE: 'stage1' }]]
     homes.forEach(([home, env], i) => {
       const s = watcherServiceSpec({ platform: 'win32', home, nodePath: 'C:\\Program Files\\nodejs\\node.exe', bundleDir: `${home}\\.bgos-agent\\watcher`, env })
       writeFileSync(join(dir, `t${i}.ps1`), s.files[1]!.content)
@@ -610,16 +610,16 @@ test('readProbe (win32): base64 fields decode to the exact HOME, a non-ASCII one
   const out = `task present Ready ${b64(`HOAI per-machine watcher, installed from home=${home}`)} ${b64(`wscript.exe //B "${home}\\.bgos-agent\\watcher\\run-hidden.vbs"`)}\r\nrun absent\r\n`
   assert.deepEqual(service.readProbe('schtasks', { code: 0, stdout: out }), [{ what: 'task', homes: [home, home], active: true, path: `${home}\\.bgos-agent\\watcher\\run-hidden.vbs` }])
   // A 0.69.x task: no description, the launcher alone records the HOME.
-  const old = `task present Ready - ${b64('wscript.exe //B "C:\\Users\\kc\\.bgos-agent\\watcher\\run-hidden.vbs"')}\r\nrun present ${b64('wscript.exe //B "C:\\Users\\kc\\.bgos-agent\\watcher\\run-hidden.vbs"')}\r\n`
+  const old = `task present Ready - ${b64('wscript.exe //B "C:\\Users\\user\\.bgos-agent\\watcher\\run-hidden.vbs"')}\r\nrun present ${b64('wscript.exe //B "C:\\Users\\user\\.bgos-agent\\watcher\\run-hidden.vbs"')}\r\n`
   assert.deepEqual(service.readProbe('schtasks', { code: 0, stdout: old }), [
-    { what: 'task', homes: ['C:\\Users\\kc'], active: true, path: 'C:\\Users\\kc\\.bgos-agent\\watcher\\run-hidden.vbs' },
-    { what: 'run', homes: ['C:\\Users\\kc'], active: true, path: 'C:\\Users\\kc\\.bgos-agent\\watcher\\run-hidden.vbs' },
+    { what: 'task', homes: ['C:\\Users\\user'], active: true, path: 'C:\\Users\\user\\.bgos-agent\\watcher\\run-hidden.vbs' },
+    { what: 'run', homes: ['C:\\Users\\user'], active: true, path: 'C:\\Users\\user\\.bgos-agent\\watcher\\run-hidden.vbs' },
   ])
   assert.deepEqual(service.readProbe('schtasks', { code: 0, stdout: 'task absent\r\nrun absent\r\n' }), [])
   // Unreadable (a stale script without the probe action, a failed PowerShell): null, which is never acted on.
   assert.equal(service.readProbe('schtasks', { code: 0, stdout: '' }), null)
   assert.equal(service.readProbe('schtasks', { code: 1, stdout: 'task absent\r\nrun absent\r\n' }), null)
-  const judged = service.classifyRegistration({ home: 'c:/users/KC/', platform: 'win32' }, service.readProbe('schtasks', { code: 0, stdout: old }))
+  const judged = service.classifyRegistration({ home: 'c:/users/USER/', platform: 'win32' }, service.readProbe('schtasks', { code: 0, stdout: old }))
   assert.equal(judged.state, 'own')
 })
 
@@ -627,54 +627,54 @@ test('readProbe (darwin): only the job\'s own environment block counts, never th
   const print = [
     'gui/501/ai.bgos.watcher = {',
     '\tactive count = 1',
-    '\tpath = /Users/kc/Library/LaunchAgents/ai.bgos.watcher.plist',
+    '\tpath = /Users/user/Library/LaunchAgents/ai.bgos.watcher.plist',
     '\tstate = running',
     '\tprogram = /usr/local/bin/node',
     '\targuments = {',
     '\t\t/usr/local/bin/node',
-    '\t\t/Users/kc/.bgos-agent/watcher/bin/hoai-watcher.mjs',
+    '\t\t/Users/user/.bgos-agent/watcher/bin/hoai-watcher.mjs',
     '\t\trun',
     '\t}',
-    '\tworking directory = /Users/kc/.bgos-agent/watcher',
-    '\tstdout path = /Users/kc/.bgos-agent/watcher/logs/service.out.log',
+    '\tworking directory = /Users/user/.bgos-agent/watcher',
+    '\tstdout path = /Users/user/.bgos-agent/watcher/logs/service.out.log',
     '\tinherited environment = {',
     '\t\tHOME => /tmp/somewhere-else',
     '\t}',
     '\tenvironment = {',
     '\t\tPATH => /usr/bin:/bin',
-    '\t\tHOME => /Users/kc',
+    '\t\tHOME => /Users/user',
     '\t}',
     '}',
   ].join('\n')
   const found = service.readProbe('launchd', { code: 0, stdout: print })
-  assert.deepEqual(found, [{ what: 'job', homes: ['/Users/kc', '/Users/kc', '/Users/kc', '/Users/kc'], active: true, path: '/Users/kc/Library/LaunchAgents/ai.bgos.watcher.plist' }])
-  assert.equal(service.classifyRegistration({ home: '/Users/kc', platform: 'darwin' }, found).state, 'own')
+  assert.deepEqual(found, [{ what: 'job', homes: ['/Users/user', '/Users/user', '/Users/user', '/Users/user'], active: true, path: '/Users/user/Library/LaunchAgents/ai.bgos.watcher.plist' }])
+  assert.equal(service.classifyRegistration({ home: '/Users/user', platform: 'darwin' }, found).state, 'own')
   assert.equal(service.classifyRegistration({ home: '/tmp/rig/scratch-home', platform: 'darwin' }, found).state, 'foreign')
   assert.deepEqual(service.readProbe('launchd', { code: 113, stdout: '' }), [])
   assert.deepEqual(service.readProbe('launchd', { code: 3, stdout: '', stderr: 'Bad request.\nCould not find service "x" in domain for user gui: 501' }), [])
   // Any other failure (a domain that does not answer, no permission) is unreadable, never "not loaded".
   assert.equal(service.readProbe('launchd', { code: 1, stdout: '', stderr: 'Operation not permitted' }), null)
   // Loaded, but nothing in it names a HOME: unknown, never this HOME's.
-  assert.equal(service.classifyRegistration({ home: '/Users/kc', platform: 'darwin' }, service.readProbe('launchd', { code: 0, stdout: 'gui/501/x = {\n}\n' })).state, 'unknown')
+  assert.equal(service.classifyRegistration({ home: '/Users/user', platform: 'darwin' }, service.readProbe('launchd', { code: 0, stdout: 'gui/501/x = {\n}\n' })).state, 'unknown')
 })
 
 test('readProbe (linux): FragmentPath, WorkingDirectory and a quoted Environment HOME; not-found is absent; no LoadState is unreadable', () => {
   const show = [
-    'Environment=PATH=/usr/bin:/bin "HOME=/home/k c" USER=kc',
-    'WorkingDirectory=/home/k c/.bgos-agent/watcher',
-    'FragmentPath=/home/k c/.config/systemd/user/bgos-watcher.service',
+    'Environment=PATH=/usr/bin:/bin "HOME=/home/us er" USER=user',
+    'WorkingDirectory=/home/us er/.bgos-agent/watcher',
+    'FragmentPath=/home/us er/.config/systemd/user/bgos-watcher.service',
     'LoadState=loaded',
     'ActiveState=active',
   ].join('\n')
   assert.deepEqual(service.readProbe('systemd', { code: 0, stdout: show }), [
-    { what: 'unit', homes: ['/home/k c', '/home/k c', '/home/k c'], active: true, path: '/home/k c/.config/systemd/user/bgos-watcher.service' },
+    { what: 'unit', homes: ['/home/us er', '/home/us er', '/home/us er'], active: true, path: '/home/us er/.config/systemd/user/bgos-watcher.service' },
   ])
   assert.deepEqual(service.readProbe('systemd', { code: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nFragmentPath=\n' }), [])
   assert.equal(service.readProbe('systemd', { code: 0, stdout: '' }), null)
   assert.equal(service.readProbe('systemd', { code: 1, stdout: 'Failed to connect to bus' }), null)
   // A unit file in the owner's folder that names another HOME is not the owner's (mixed record: foreign).
-  const mixed = service.readProbe('systemd', { code: 0, stdout: 'LoadState=loaded\nFragmentPath=/home/kc/.config/systemd/user/x.service\nEnvironment=HOME=/tmp/rig\n' })
-  assert.equal(service.classifyRegistration({ home: '/home/kc', platform: 'linux' }, mixed).state, 'foreign')
+  const mixed = service.readProbe('systemd', { code: 0, stdout: 'LoadState=loaded\nFragmentPath=/home/user/.config/systemd/user/x.service\nEnvironment=HOME=/tmp/rig\n' })
+  assert.equal(service.classifyRegistration({ home: '/home/user', platform: 'linux' }, mixed).state, 'foreign')
 })
 
 test('hoai-watcher uninstall --purge goes on when the registration cannot be read (no user bus): the HOME\'s files and its bundle, credentials included, are removed', async () => {

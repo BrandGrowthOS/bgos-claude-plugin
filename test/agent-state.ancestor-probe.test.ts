@@ -6,7 +6,7 @@
  * browser context carries that pid (lib/private-turn.mjs publishPrivateContext:
  * live only with a claudePid); the managed browser shim refuses every call
  * while the context is not live (bin/hoai-browser-mcp.mjs readManagedContext,
- * acting_context_unavailable). On AlienAres under normal worker load the probe
+ * acting_context_unavailable). On windows-pc-b under normal worker load the probe
  * took 4.0 to 6.3 s against defaultExecSync's 5 s cap (one Get-CimInstance per
  * parent link, nine links up to wininit), a timed out probe read as "no claude",
  * and the miss was held for 10 minutes: every browser call refused for 10
@@ -39,7 +39,7 @@ const row = (pid: number, ppid: number, name: string, command: string | null = n
   CreationDate: T0 - (100_000 - pid),
   CommandLine: command,
 })
-// The chain measured on AlienAres: the daemon (bun), the launcher (node), the
+// The chain measured on windows-pc-b: the daemon (bun), the launcher (node), the
 // native claude, then everything above it up to wininit.
 const DAEMON = row(29760, 29736, 'bun.exe', 'C:\\Users\\k\\.bun\\bin\\bun.exe C:/Users/k/.claude/plugins/cache/hoai/hoai/0.69.2/server.ts')
 const LAUNCH = row(29736, 29700, 'node.exe', 'node C:/Users/k/.claude/plugins/cache/hoai/hoai/0.69.2/bin/bgos-launch.mjs C:/Users/k/.claude/plugins/cache/hoai/hoai/0.69.2/server.ts')

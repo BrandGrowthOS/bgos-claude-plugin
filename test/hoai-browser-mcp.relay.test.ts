@@ -91,7 +91,7 @@ interface RelayState {
 async function fakeRelay(overrides: Partial<RelayState> = {}) {
   const state: RelayState = {
     online: true,
-    hostLabel: "Kc's MacBook Pro",
+    hostLabel: "Riley's MacBook Pro",
     pendingOnce: false,
     hostOfflineNext: false,
     rateLimited: false,
@@ -424,7 +424,7 @@ test('relay: initialize, list and call travel through the backend with the pairi
     const status = await c.request('tools/call', { name: 'hoai_browser_status', arguments: {} })
     assert.match(
       status.result.content.map((x: any) => x.text).join(' '),
-      /Kc's MacBook Pro/,
+      /Riley's MacBook Pro/,
     )
   } finally {
     c.close()
@@ -548,7 +548,7 @@ test('relay: host offline answers the single status tool with the owner wording;
 
 test("relay: with an assistant id configured, the presence probe names that agent, so an agent placed on its own machine opens a session while the owner's desktop is closed (Mission 25 goal 6)", async () => {
   // The desktop is CLOSED (online false) and agent 42's own host is up and elected for it.
-  const relay = await fakeRelay({ online: false, agentHost: { assistantId: 42, hostLabel: 'AlienAres' } })
+  const relay = await fakeRelay({ online: false, agentHost: { assistantId: 42, hostLabel: 'windows-pc-b' } })
   const c = client({ HOAI_HOME: tempHome(), HOAI_RELAY_BACKEND_URL: relay.url, HOAI_RELAY_API_KEY: 'key-123', HOAI_RELAY_ASSISTANT_ID: '42' })
   try {
     const init = await c.init()
@@ -578,7 +578,7 @@ test("relay: with an assistant id configured, the presence probe names that agen
 })
 
 test("relay: with no assistant id configured, the presence probe stays the owner's plain one (control)", async () => {
-  const relay = await fakeRelay({ online: false, agentHost: { assistantId: 42, hostLabel: 'AlienAres' } })
+  const relay = await fakeRelay({ online: false, agentHost: { assistantId: 42, hostLabel: 'windows-pc-b' } })
   const c = client({ HOAI_HOME: tempHome(), HOAI_RELAY_BACKEND_URL: relay.url, HOAI_RELAY_PAIRING_TOKEN: PAIRING })
   try {
     await c.init()

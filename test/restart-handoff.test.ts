@@ -32,7 +32,7 @@ const h = () => {
 }
 
 const T0 = 1_800_000_000_000
-const HOME = 'C:\\Users\\kc'
+const HOME = 'C:\\Users\\user'
 const STATE = `${HOME}\\.bgos-agent\\909`
 const MARKER = `${STATE}\\restart-requested.json`
 const CLAIMED = `${STATE}\\restart-requested.claimed.json`
@@ -45,13 +45,13 @@ const PIN_FILE = `${STATE}\\session-id`
 const PLUGIN_STATE = `${HOME}\\.bgos-plugin-state\\909`
 const AGENT_STATE = `${PLUGIN_STATE}\\agent-state.json`
 const CREDS = `${HOME}\\.bgos-agent\\credentials-909.json`
-const CWD = 'C:\\agents\\vera'
+const CWD = 'C:\\agents\\agent-d'
 const ROOT = 'C:\\plugins\\bgos-claude-plugin'
 const NODE = 'C:\\Program Files\\nodejs\\node.exe'
 const PIN = '0f0e0d0c-1111-4222-8333-444455556666'
 // The agent task as lib/agent-inventory.mjs names it (board row d6198bb6): this HOME's name, the old
-// one carried for the read-back. 66ede649 = watcherHomeId('C:\\Users\\kc', 'win32') (hashed as c:\users\kc).
-const TASK_NAME = 'HOAI Agent 909 home-66ede649'
+// one carried for the read-back. f46cb28a = watcherHomeId('C:\\Users\\user', 'win32') (hashed as c:\users\user).
+const TASK_NAME = 'HOAI Agent 909 home-f46cb28a'
 const LEGACY_TASK_NAME = 'HOAI Agent 909'
 const MARKER_TEXT = '{"reason":"proof","requestedBy":"mark"}'
 
@@ -364,11 +364,11 @@ test('no way back (no task, no usable recipe): claude is left running and the ma
 
 test('a task registered for a differently spelled folder falls back to the recipe; neither matching refuses', async () => {
   const w = world({ task: true })
-  w.put(TASK_VBS, 'shell.CurrentDirectory = "C:\\hoai-agents\\vera"\r\n')
+  w.put(TASK_VBS, 'shell.CurrentDirectory = "C:\\hoai-agents\\agent-d"\r\n')
   assert.equal((await run(w)).outcome, 'restarted')
   assert.equal(w.restarts[0].row.supervisor, 'none', 'recipe-hidden, not the task')
   const none = world({ task: true, recipe: false })
-  none.put(TASK_VBS, 'shell.CurrentDirectory = "C:\\hoai-agents\\vera"\r\n')
+  none.put(TASK_VBS, 'shell.CurrentDirectory = "C:\\hoai-agents\\agent-d"\r\n')
   assert.equal((await run(none)).outcome, 'no_way_back')
   assert.deepEqual(none.kills, [])
 })
@@ -501,9 +501,9 @@ test('sessionChain, planHandoffRoute and decideLauncherStep are exported for rev
   const at = new Date(T0).toISOString()
   assert.equal(step(supervisorFileBody(LAUNCHER, at, null, { relaunchBy: new Date(T0 + 5_000).toISOString() })), 'wait')
   assert.equal(step(supervisorFileBody(LAUNCHER, at, null)), 'relaunched')
-  assert.equal(sameFolder('C:\\Agents\\Vera\\', 'c:/agents/vera'), true)
-  assert.equal(sameFolder('C:\\agents\\vera', 'C:\\hoai-agents\\vera'), false)
-  assert.equal(taskFolderIs(`x\r\nshell.CurrentDirectory = "${CWD}"\r\n`, 'c:\\agents\\vera\\'), true)
+  assert.equal(sameFolder('C:\\Agents\\Agent-D\\', 'c:/agents/agent-d'), true)
+  assert.equal(sameFolder('C:\\agents\\agent-d', 'C:\\hoai-agents\\agent-d'), false)
+  assert.equal(taskFolderIs(`x\r\nshell.CurrentDirectory = "${CWD}"\r\n`, 'c:\\agents\\agent-d\\'), true)
   assert.equal(taskFolderIs('shell.CurrentDirectory = "C:\\other"', CWD), false)
 })
 

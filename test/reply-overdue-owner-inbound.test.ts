@@ -1,5 +1,5 @@
 /**
- * Data's review of #261 (M1): a reply reminder keeps an owner's private turn (lib/private-turn.mjs rawCard,
+ * The review of #261 (M1): a reply reminder keeps an owner's private turn (lib/private-turn.mjs rawCard,
  * PRIVATE_CARRIED_CARDS) only when the unanswered message it names was the owner's own. server.ts keeps who sent the
  * pending inbound (the lane's privateActor, recordInbound) and marks the reminder card `owner_inbound` only then; a
  * reminder about a share recipient's or a peer agent's message carries no mark and ends the owner's turn as any card
@@ -75,7 +75,7 @@ function overdueSweep() {
   return { ...lifted, cards }
 }
 
-test('Data\'s review (M1): the reminder for the owner\'s own unanswered message is marked owner_inbound', () => {
+test('the review (M1): the reminder for the owner\'s own unanswered message is marked owner_inbound', () => {
   const sweep = overdueSweep()
   sweep.recordInbound('9001', 501, undefined, 'user', OWNER)
   sweep.checkReplyOverdue()
@@ -84,7 +84,7 @@ test('Data\'s review (M1): the reminder for the owner\'s own unanswered message 
   assert.equal(sweep.cards[0].meta.owner_inbound, 'true')
 })
 
-test('Data\'s review control (M1): the reminder for a share recipient\'s, a peer agent\'s or an unknown sender\'s message carries no owner_inbound', () => {
+test('the review control (M1): the reminder for a share recipient\'s, a peer agent\'s or an unknown sender\'s message carries no owner_inbound', () => {
   for (const [label, senderKind, actor] of [['a share recipient', 'user', RECIPIENT], ['a peer agent', 'agent', null], ['no actor', 'user', undefined]] as const) {
     const sweep = overdueSweep()
     sweep.recordInbound('9003', 502, undefined, senderKind, actor)
@@ -94,7 +94,7 @@ test('Data\'s review control (M1): the reminder for a share recipient\'s, a peer
   }
 })
 
-test('Data\'s review control (M1): a later message of someone else in the same chat replaces the owner\'s, so its reminder carries no owner_inbound', () => {
+test('the review control (M1): a later message of someone else in the same chat replaces the owner\'s, so its reminder carries no owner_inbound', () => {
   const sweep = overdueSweep()
   sweep.recordInbound('9001', 501, undefined, 'user', OWNER)
   sweep.recordInbound('9001', 502, undefined, 'user', RECIPIENT)
@@ -104,7 +104,7 @@ test('Data\'s review control (M1): a later message of someone else in the same c
   assert.equal('owner_inbound' in sweep.cards[0].meta, false)
 })
 
-test('Data\'s review (M1): every lane hands recordInbound the same actor it hands privateTurns.deliver', () => {
+test('the review (M1): every lane hands recordInbound the same actor it hands privateTurns.deliver', () => {
   const actorOf = (line: string): string | null => {
     const at = line.indexOf('actingUserId: privateActor(')
     if (at < 0) return null

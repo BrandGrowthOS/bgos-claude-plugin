@@ -40,10 +40,10 @@ const existsIn = (paths: string[]) => (p: string) => paths.includes(p)
 
 test('resolveBunPath: BUN_INSTALL beats home beats PATH', () => {
   const env = { BUN_INSTALL: '/opt/bun', PATH: '/usr/local/bin:/usr/bin' }
-  const home = '/home/kc'
+  const home = '/home/user'
   const everywhere = [
     '/opt/bun/bin/bun',
-    '/home/kc/.bun/bin/bun',
+    '/home/user/.bun/bin/bun',
     '/usr/local/bin/bun',
     '/usr/bin/bun',
   ]
@@ -57,7 +57,7 @@ test('resolveBunPath: BUN_INSTALL beats home beats PATH', () => {
     platform: 'linux',
     exists: existsIn(everywhere.slice(1)),
   })
-  assert.deepEqual(viaHome, { path: '/home/kc/.bun/bin/bun', via: 'home' })
+  assert.deepEqual(viaHome, { path: '/home/user/.bun/bin/bun', via: 'home' })
 
   const viaPath = resolveBunPath({
     env,
@@ -77,16 +77,16 @@ test('resolveBunPath: PATH entries are probed in order', () => {
 
 test('resolveBunPath: bunx is a fallback only, and any bun beats every bunx', () => {
   const env = { BUN_INSTALL: '/opt/bun', PATH: '/usr/bin' }
-  const home = '/home/kc'
+  const home = '/home/user'
 
   // No bun anywhere: the bunx probes run, in the same install/home/path order.
   const bunxHome = resolveBunPath({
     env,
     home,
     platform: 'linux',
-    exists: existsIn(['/home/kc/.bun/bin/bunx']),
+    exists: existsIn(['/home/user/.bun/bin/bunx']),
   })
-  assert.deepEqual(bunxHome, { path: '/home/kc/.bun/bin/bunx', via: 'bunx-home' })
+  assert.deepEqual(bunxHome, { path: '/home/user/.bun/bin/bunx', via: 'bunx-home' })
 
   const bunxInstall = resolveBunPath({
     env,
@@ -116,7 +116,7 @@ test('resolveBunPath: bunx is a fallback only, and any bun beats every bunx', ()
 
 test('resolveBunPath: win32 probes .exe names and also the bare ones', () => {
   const env = { BUN_INSTALL: 'C:\\bun', PATH: 'C:\\Windows\\system32;C:\\tools' }
-  const home = 'C:\\Users\\kc'
+  const home = 'C:\\Users\\user'
 
   const exe = resolveBunPath({
     env,
@@ -153,7 +153,7 @@ test('resolveBunPath: posix never probes .exe names', () => {
   }
   resolveBunPath({
     env: { BUN_INSTALL: '/opt/bun', PATH: '/usr/local/bin:/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: spy,
   })
@@ -167,7 +167,7 @@ test('resolveBunPath: posix never probes .exe names', () => {
   // And an exists that only knows .exe files can never satisfy a posix probe.
   const exeOnly = resolveBunPath({
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: (p: string) => p.endsWith('.exe'),
   })
@@ -178,7 +178,7 @@ test('resolveBunPath: null when nothing exists, and empty inputs do not throw', 
   assert.equal(
     resolveBunPath({
       env: { BUN_INSTALL: '/opt/bun', PATH: '/usr/bin' },
-      home: '/home/kc',
+      home: '/home/user',
       platform: 'linux',
       exists: () => false,
     }),
@@ -271,7 +271,7 @@ test('main: spawns the resolved bun with the given argv, inherit stdio, and the 
   const calls: Array<{ file: string; args: string[]; opts: Record<string, unknown> }> = []
   const done = main(['/opt/plugin/server.ts'], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: ((file: string, args: string[], opts: Record<string, unknown>) => {
@@ -295,7 +295,7 @@ test('main: forwards SIGTERM/SIGINT to the child and maps a signal death to 128+
   const handlers: Record<string, () => void> = {}
   const done = main(['/opt/plugin/wrapper.mjs'], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: (() => child) as never,
@@ -317,7 +317,7 @@ test('main: a spawn error surfaces the hint, not a bare stack, and exits 127', a
   let err = ''
   const done = main(['/opt/plugin/server.ts'], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: (() => child) as never,
@@ -345,7 +345,7 @@ test('main: carries the ORIGINAL cwd through as BGOS_LAUNCH_CWD when it relocate
   const calls: Array<{ opts: Record<string, unknown> }> = []
   const done = main(['/opt/plugin/server.ts'], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: ((_f: string, _a: string[], opts: Record<string, unknown>) => {
@@ -370,8 +370,8 @@ test('main: an explicit BGOS_LAUNCH_CWD is respected, not overwritten', async ()
   const child = new FakeChild()
   const calls: Array<{ opts: Record<string, unknown> }> = []
   const done = main(['/opt/plugin/server.ts'], {
-    env: { PATH: '/usr/bin', BGOS_LAUNCH_CWD: '/home/kc/agents/vexa' },
-    home: '/home/kc',
+    env: { PATH: '/usr/bin', BGOS_LAUNCH_CWD: '/home/user/agents/agent-q' },
+    home: '/home/user',
     platform: 'linux',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: ((_f: string, _a: string[], opts: Record<string, unknown>) => {
@@ -384,7 +384,7 @@ test('main: an explicit BGOS_LAUNCH_CWD is respected, not overwritten', async ()
   child.emit('exit', 0, null)
   assert.equal(await done, 0)
   const env = calls[0].opts.env as Record<string, string>
-  assert.equal(env.BGOS_LAUNCH_CWD, '/home/kc/agents/vexa')
+  assert.equal(env.BGOS_LAUNCH_CWD, '/home/user/agents/agent-q')
 })
 
 test('main: a wrapper argv keeps the inherited cwd and needs no override', async () => {
@@ -394,7 +394,7 @@ test('main: a wrapper argv keeps the inherited cwd and needs no override', async
   const calls: Array<{ opts: Record<string, unknown> }> = []
   const done = main(['/opt/plugin/wrapper.mjs', '--plugin-dir', '/opt/plugin'], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: ((_f: string, _a: string[], opts: Record<string, unknown>) => {
@@ -418,7 +418,7 @@ test('main: on a Node older than 22.12.0 it says so in one plain line and still 
     let spawned = 0
     const done = main(['/opt/plugin/server.ts'], {
       env: { PATH: '/usr/bin' },
-      home: '/home/kc',
+      home: '/home/user',
       platform: 'linux',
       exists: existsIn(['/usr/bin/bun']),
       spawnImpl: (() => { spawned++; return child }) as never,
@@ -491,8 +491,8 @@ test('main: on win32 bun starts with the thread options beside the relocation an
   const calls: Array<{ file: string; opts: Record<string, unknown> }> = []
   const probe = probeSpy({ status: 0, stderr: '' })
   const done = main(['C:\\plugin\\server.ts'], {
-    env: { PATH: 'C:\\bun', USERPROFILE: 'C:\\Users\\kc' },
-    home: 'C:\\Users\\kc',
+    env: { PATH: 'C:\\bun', USERPROFILE: 'C:\\Users\\user' },
+    home: 'C:\\Users\\user',
     platform: 'win32',
     exists: existsIn(['C:\\bun\\bun.exe']),
     spawnImpl: ((file: string, _a: string[], opts: Record<string, unknown>) => {
@@ -513,7 +513,7 @@ test('main: on win32 bun starts with the thread options beside the relocation an
   assert.equal(env.BUN_JSC_useConcurrentJIT, '0')
   assert.equal(env.BGOS_LAUNCH_CWD, process.cwd())
   assert.equal(env.PATH, 'C:\\bun')
-  assert.equal(env.USERPROFILE, 'C:\\Users\\kc')
+  assert.equal(env.USERPROFILE, 'C:\\Users\\user')
   // The same bun ran `-e 0` with the options first, once.
   assert.equal(probe.probes.length, 1)
   assert.equal(probe.probes[0].file, 'C:\\bun\\bun.exe')
@@ -529,7 +529,7 @@ test('main: on win32 a bun that refuses the options starts without them and says
   let err = ''
   const done = main(['C:\\plugin\\server.ts'], {
     env: { PATH: 'C:\\bun' },
-    home: 'C:\\Users\\kc',
+    home: 'C:\\Users\\user',
     platform: 'win32',
     exists: existsIn(['C:\\bun\\bun.exe']),
     spawnImpl: ((_f: string, _a: string[], opts: Record<string, unknown>) => {
@@ -556,7 +556,7 @@ test('main: on win32 a bunx launch gets no thread options and runs no check', as
   const calls: Array<{ file: string; opts: Record<string, unknown> }> = []
   const done = main(['C:\\plugin\\server.ts'], {
     env: { PATH: 'C:\\bun' },
-    home: 'C:\\Users\\kc',
+    home: 'C:\\Users\\user',
     platform: 'win32',
     exists: existsIn(['C:\\bun\\bunx.exe']),
     spawnImpl: ((file: string, _a: string[], opts: Record<string, unknown>) => {
@@ -585,7 +585,7 @@ test('main: on win32 a wrapper argv still gets the thread options, and no reloca
   const calls: Array<{ opts: Record<string, unknown> }> = []
   const done = main(['C:\\plugin\\wrapper.mjs'], {
     env: { PATH: 'C:\\bun' },
-    home: 'C:\\Users\\kc',
+    home: 'C:\\Users\\user',
     platform: 'win32',
     exists: existsIn(['C:\\bun\\bun.exe']),
     spawnImpl: ((_f: string, _a: string[], opts: Record<string, unknown>) => {
@@ -611,7 +611,7 @@ test('main: on macOS bun starts exactly as before, with no runtime options added
   const calls: Array<{ opts: Record<string, unknown> }> = []
   const done = main(['/opt/plugin/server.ts'], {
     env: { PATH: '/usr/bin' },
-    home: '/Users/kc',
+    home: '/Users/user',
     platform: 'darwin',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: ((_f: string, _a: string[], opts: Record<string, unknown>) => {
@@ -656,7 +656,7 @@ test('main: the shim leaves a hangup alone: a daemon that needs one gets it from
   const handlers: Record<string, () => void> = {}
   const done = main(['/opt/plugin/wrapper.mjs'], {
     env: { PATH: '/usr/bin' },
-    home: '/home/kc',
+    home: '/home/user',
     platform: 'linux',
     exists: existsIn(['/usr/bin/bun']),
     spawnImpl: (() => child) as never,

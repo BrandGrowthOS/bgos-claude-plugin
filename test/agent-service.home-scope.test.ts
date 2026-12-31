@@ -29,11 +29,11 @@ import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { fakeServiceHost } from './helpers/fake-service-host.ts'
 
 const ID = '912'
-const MAC = '/Users/kc'
-const LINUX = '/home/kc'
+const MAC = '/Users/user'
+const LINUX = '/home/user'
 const SCRATCH = '/tmp/rig/scratch-home'
-const MAC_ID = '5156882f'
-const LINUX_ID = 'dc88e57d'
+const MAC_ID = '1f3f5235'
+const LINUX_ID = 'b98d692c'
 const SCRATCH_ID = '2ef4c967'
 const UID = 501
 
@@ -52,7 +52,7 @@ function agentPlist(home: string, label: string, id = ID) {
     '    <string>/bin/bash</string>',
     `    <string>${home}/.bgos-agent/${id}/run.sh</string>`,
     '  </array>',
-    `  <key>WorkingDirectory</key><string>${home}/hoai-agents/ava</string>`,
+    `  <key>WorkingDirectory</key><string>${home}/hoai-agents/agent-a</string>`,
     '  <key>EnvironmentVariables</key>',
     '  <dict>',
     `    <key>HOME</key><string>${home}</string>`,
@@ -71,7 +71,7 @@ function agentUnit(home: string, id = ID) {
     '',
     '[Service]',
     'Type=simple',
-    `WorkingDirectory=${home}/hoai-agents/ava`,
+    `WorkingDirectory=${home}/hoai-agents/agent-a`,
     `ExecStart=/bin/bash "${home}/.bgos-agent/${id}/run.sh"`,
     `Environment=HOME=${home}`,
     '',
@@ -110,9 +110,9 @@ test('an agent registration is read back with #237\'s reader: its plist path, it
     const asWatcher = readProbe('launchd', result)
     assert.deepEqual(asWatcher?.[0]?.homes, [MAC, MAC])
     // A win32 probe of an agent task has no Run key line, and needs none.
-    const win = readProbe('schtasks', { code: 0, stdout: `task present Ready - ${Buffer.from('wscript.exe //B "C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs"').toString('base64')}\r\n` }, null, agentServiceRecord(ID))
-    assert.deepEqual(win, [{ what: 'task', homes: ['C:\\Users\\kc'], active: true, path: 'C:\\Users\\kc\\.bgos-agent\\912\\run-agent.vbs', taskState: 'Ready' }])
-    const otherAgent = readProbe('schtasks', { code: 0, stdout: `task present Ready - ${Buffer.from('wscript.exe //B "C:\\Users\\kc\\.bgos-agent\\77\\run-agent.vbs"').toString('base64')}\r\n` }, null, agentServiceRecord(ID))
+    const win = readProbe('schtasks', { code: 0, stdout: `task present Ready - ${Buffer.from('wscript.exe //B "C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs"').toString('base64')}\r\n` }, null, agentServiceRecord(ID))
+    assert.deepEqual(win, [{ what: 'task', homes: ['C:\\Users\\user'], active: true, path: 'C:\\Users\\user\\.bgos-agent\\912\\run-agent.vbs', taskState: 'Ready' }])
+    const otherAgent = readProbe('schtasks', { code: 0, stdout: `task present Ready - ${Buffer.from('wscript.exe //B "C:\\Users\\user\\.bgos-agent\\77\\run-agent.vbs"').toString('base64')}\r\n` }, null, agentServiceRecord(ID))
     assert.deepEqual(otherAgent?.[0]?.homes, [], 'agent 77\'s launcher records nothing about agent 912')
   })
 })
@@ -156,12 +156,12 @@ test('restart (Linux): the unit is read back before systemctl restart; another H
   const fs = memoryFs()
   const host = fakeServiceHost({ platform: 'linux', fs, managerHome: LINUX })
   host.seed.unit(`bgos-agent-${ID}`, agentUnit(LINUX))
-  const before = host.startsOf(`${LINUX}/hoai-agents/ava`)
+  const before = host.startsOf(`${LINUX}/hoai-agents/agent-a`)
   const refused = await restartAgent(row(SCRATCH, { kind: 'systemd', handle: `bgos-agent-${ID}`, file: unitPath(SCRATCH, `bgos-agent-${ID}`) }) as any, { platform: 'linux', fs, exec: host.exec, uid: UID, pidAlive: () => false })
   assert.equal(refused.ok, false)
-  assert.match(refused.message, /^refused: the systemd unit "bgos-agent-912" records another HOME \(\/home\/kc\)/)
+  assert.match(refused.message, /^refused: the systemd unit "bgos-agent-912" records another HOME \(\/home\/user\)/)
   assert.equal(host.calls.some((c) => c.includes(' restart ')), false)
-  assert.equal(host.startsOf(`${LINUX}/hoai-agents/ava`), before)
+  assert.equal(host.startsOf(`${LINUX}/hoai-agents/agent-a`), before)
   const own = await restartAgent(row(LINUX, { kind: 'systemd', handle: `bgos-agent-${ID}`, file: unitPath(LINUX, `bgos-agent-${ID}`) }) as any, { platform: 'linux', fs, exec: host.exec, uid: UID, pidAlive: () => false })
   assert.equal(own.ok, true, own.message)
   assert.ok(host.calls.includes(`systemctl --user restart bgos-agent-${ID}`))
@@ -204,13 +204,13 @@ test('always-on (G11): this HOME\'s renamed job is its own canonical supervisor,
   const fs = memoryFs(files)
   const execSync = (file: string, args: string[]) =>
     file === 'systemctl' && args.includes('list-units') ? { code: 0, stdout: `${unit}.service loaded active running BGOS Claude Code agent 912\nother.service loaded active running other\n` } : { code: 1, stdout: '' }
-  const reading = readAlwaysOnSupervision({ platform: 'linux', home: LINUX, assistantId: ID, cwd: `${LINUX}/hoai-agents/ava`, ownPid: 1, exists: fs.exists, readFile: fs.readFile, listDir: fs.listDir, execSync, pidAlive: () => false } as any)
+  const reading = readAlwaysOnSupervision({ platform: 'linux', home: LINUX, assistantId: ID, cwd: `${LINUX}/hoai-agents/agent-a`, ownPid: 1, exists: fs.exists, readFile: fs.readFile, listDir: fs.listDir, execSync, pidAlive: () => false } as any)
   assert.deepEqual(reading, { state: 'none' })
   // Another HOME's scoped unit file found in this HOME is not ours: it is another supervisor.
   const other = `bgos-agent-${ID}-home-${SCRATCH_ID}`
   const ofs = memoryFs({ [unitPath(LINUX, other)]: agentUnit(LINUX) })
   const oexec = (file: string, args: string[]) => (file === 'systemctl' && args.includes('list-units') ? { code: 0, stdout: `${other}.service loaded active running x\n` } : { code: 1, stdout: '' })
-  const otherReading = readAlwaysOnSupervision({ platform: 'linux', home: LINUX, assistantId: ID, cwd: `${LINUX}/hoai-agents/ava`, ownPid: 1, exists: ofs.exists, readFile: ofs.readFile, listDir: ofs.listDir, execSync: oexec, pidAlive: () => false } as any)
+  const otherReading = readAlwaysOnSupervision({ platform: 'linux', home: LINUX, assistantId: ID, cwd: `${LINUX}/hoai-agents/agent-a`, ownPid: 1, exists: ofs.exists, readFile: ofs.readFile, listDir: ofs.listDir, execSync: oexec, pidAlive: () => false } as any)
   assert.equal(otherReading.state, 'other')
 })
 
@@ -238,7 +238,7 @@ test('bin/hoai-agent-service.mjs bounds every read-back (a hung user bus is an u
   assert.ok(seen.length >= 1)
   for (const call of seen) assert.equal(call.opts?.timeoutMs, PROBE_TIMEOUT_MS, `${call.file} ${call.args.join(' ')}`)
   assert.ok(out.includes('state=unknown'), out.join('\n'))
-  assert.match(out.find((l) => l.startsWith('say='))!, /^say=refused: which HOME the systemd unit "bgos-agent-912-home-dc88e57d" belongs to could not be read/)
+  assert.match(out.find((l) => l.startsWith('say='))!, /^say=refused: which HOME the systemd unit "bgos-agent-912-home-b98d692c" belongs to could not be read/)
 })
 
 // -- round 2 ----------------------------------------------------------------------------------------
@@ -246,9 +246,9 @@ test('bin/hoai-agent-service.mjs bounds every read-back (a hung user bus is an u
 test('round 2 H2: a posix HOME spelled through a symlink is ONE HOME: one id (the real path\'s), and a registration or service file recording the other spelling is its own', { skip: process.platform === 'win32' ? 'a posix HOME is resolved on the posix host it lives on' : false }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'hoai-h2-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const real = join(root, 'Users', 'bgos')
+  const real = join(root, 'Users', 'real')
   mkdirSync(real, { recursive: true })
-  const alias = join(root, 'Users', 'fitecho')
+  const alias = join(root, 'Users', 'alias')
   symlinkSync(real, alias)
   for (const platform of ['darwin', 'linux']) {
     assert.equal(agentHomeId(alias, platform), agentHomeId(real, platform), platform)

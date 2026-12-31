@@ -621,7 +621,7 @@ const presence = (over: Partial<FloorHookPresenceInput> & { files: Record<string
     installMethod: 'clone',
     pluginRoot: '/p',
     folders: ['/agent'],
-    configDir: '/home/kc/.claude',
+    configDir: '/home/user/.claude',
     env: {},
     join: (...parts: string[]) => parts.join('/'),
     ...fs,
@@ -682,7 +682,7 @@ test('an async floor entry cannot stop anything and does not count; a user or pr
   const script = { '/p/bin/hoai-floor-hook.mjs': '' }
   assert.equal(presence({ files: { '/agent/.claude/settings.local.json': asyncEntry, ...script } }).registered, false)
   assert.equal(presence({ files: { '/agent/.claude/settings.json': syncEntry, ...script } }).registered, true)
-  assert.equal(presence({ files: { '/home/kc/.claude/settings.json': syncEntry, ...script } }).registered, true)
+  assert.equal(presence({ files: { '/home/user/.claude/settings.json': syncEntry, ...script } }).registered, true)
   // ${CLAUDE_PLUGIN_ROOT} is expanded only in a plugin's own hooks file.
   const variable = syncEntry.replace('/p/bin', '${CLAUDE_PLUGIN_ROOT}/bin')
   assert.equal(registersFloorHook(JSON.parse(variable), { exists: () => true, pluginRootVariable: false }), false)

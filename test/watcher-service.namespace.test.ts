@@ -6,7 +6,7 @@
  * the end to end proof in design section 11) must never boot out the live
  * watcher. launchd labels live in ONE gui/<uid> domain and systemd --user
  * units in ONE user manager, so a sandboxed HOME is not enough: the second
- * install's `launchctl bootout gui/<uid>/ai.bgos.watcher` would stop KC's live
+ * install's `launchctl bootout gui/<uid>/ai.bgos.watcher` would stop the owner's live
  * watcher. With the namespace set, every name the service is known by moves
  * into it, and the service carries the variable so a reinstall from inside the
  * namespaced watcher stays namespaced.
@@ -29,18 +29,18 @@ import assert from 'node:assert/strict'
 
 import { serviceNamespace, watcherServiceNames, watcherServiceSpec } from '../lib/watcher-service.mjs'
 
-const POSIX = { home: '/home/kc', nodePath: '/usr/local/bin/node', bundleDir: '/home/kc/.bgos-agent/watcher', uid: 501, username: 'kc' }
+const POSIX = { home: '/home/user', nodePath: '/usr/local/bin/node', bundleDir: '/home/user/.bgos-agent/watcher', uid: 501, username: 'user' }
 const WIN = {
-  home: 'C:\\Users\\kc',
+  home: 'C:\\Users\\user',
   nodePath: 'C:\\Program Files\\nodejs\\node.exe',
-  bundleDir: 'C:\\Users\\kc\\.bgos-agent\\watcher',
+  bundleDir: 'C:\\Users\\user\\.bgos-agent\\watcher',
   uid: null,
-  username: 'kc',
+  username: 'user',
 }
 const NS = { HOAI_SERVICE_NAMESPACE: 'stage1' }
 // The HOME id every name carries (board row dfafdfb6), see test/watcher-service.test.ts.
-const POSIX_ID = 'dc88e57d'
-const WIN_ID = '66ede649'
+const POSIX_ID = 'b98d692c'
+const WIN_ID = 'f46cb28a'
 
 test('serviceNamespace: ^[a-z0-9]{1,16}$ or nothing; an invalid value means unset, never a guess', () => {
   assert.equal(serviceNamespace({ HOAI_SERVICE_NAMESPACE: 'stage1' }), 'stage1')
@@ -82,7 +82,7 @@ test('darwin, namespaced: label, plist path, every launchctl target and the serv
   const spec = watcherServiceSpec({ platform: 'darwin', ...POSIX, env: NS })
   const label = `ai.bgos.watcher.stage1.home-${POSIX_ID}`
   assert.equal(spec.label, label)
-  assert.equal(spec.files[0]!.path, `/home/kc/Library/LaunchAgents/${label}.plist`)
+  assert.equal(spec.files[0]!.path, `/home/user/Library/LaunchAgents/${label}.plist`)
   const plist = spec.files[0]!.content
   assert.ok(plist.includes(`<key>Label</key><string>${label}</string>`), plist)
   assert.match(plist, /<key>HOAI_SERVICE_NAMESPACE<\/key><string>stage1<\/string>/)
@@ -94,7 +94,7 @@ test('darwin, namespaced: label, plist path, every launchctl target and the serv
   }
   assert.deepEqual(spec.installCommands.map((c) => c.args.join(' ')), [
     `bootout gui/501/${label}`,
-    `bootstrap gui/501 /home/kc/Library/LaunchAgents/${label}.plist`,
+    `bootstrap gui/501 /home/user/Library/LaunchAgents/${label}.plist`,
   ])
   assert.deepEqual(spec.startCommands.map((c) => c.args.join(' ')), [`kickstart -k gui/501/${label}`])
   assert.deepEqual(spec.statusCommands.map((c) => c.args.join(' ')), [`print gui/501/${label}`])
@@ -106,14 +106,14 @@ test('linux, namespaced: unit file, Description, every systemctl call and the se
   const spec = watcherServiceSpec({ platform: 'linux', ...POSIX, env: NS })
   const name = `bgos-watcher-stage1-home-${POSIX_ID}`
   assert.equal(spec.label, name)
-  assert.equal(spec.files[0]!.path, `/home/kc/.config/systemd/user/${name}.service`)
+  assert.equal(spec.files[0]!.path, `/home/user/.config/systemd/user/${name}.service`)
   const unit = spec.files[0]!.content
   assert.ok(unit.split('\n').includes(`Description=HOAI per-machine watcher (${name})`), unit)
   assert.match(unit, /^Environment=HOAI_SERVICE_NAMESPACE=stage1$/m)
   assert.deepEqual(spec.installCommands.map((c) => c.args.join(' ')), [
     '--user daemon-reload',
     `--user enable --now ${name}`,
-    'enable-linger kc',
+    'enable-linger user',
   ])
   assert.deepEqual(spec.startCommands.map((c) => c.args.join(' ')), [`--user restart ${name}`])
   assert.deepEqual(spec.stopCommands.map((c) => c.args.join(' ')), [`--user stop ${name}`])

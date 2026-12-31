@@ -7,7 +7,7 @@
  * 0.71.x shim knew neither: it mapped every unknown 409 to host_offline, so the agent was told "your owner's Home of
  * Agents desktop app is not running or not signed in" by a desktop that was open, and the desktop's refusal reached
  * it as a bare tool_error. Separately, every host offered the agent a profile question ("profile: preview or
- * signed-in", preview by default) that KC ruled out on 2026-10-19: one browser per agent, and an agent opens its own.
+ * signed-in", preview by default) that the owner ruled out on 2026-10-19: one browser per agent, and an agent opens its own.
  *
  * WHAT THESE TESTS HOLD, against the real shim process and a disposable HTTP backend (no browser, no account):
  *   - every browser_profile_* code the shim knows is answered with that code and ONE plain sentence, each code

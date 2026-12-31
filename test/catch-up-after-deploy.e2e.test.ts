@@ -1004,7 +1004,7 @@ describe('hole 3: a chat that started empty', { concurrency: 3 }, () => {
       w.backend.cutSocket()
       const want = ids(3291, 3300)
       await settle(() => d.cards, GROUP, want)
-      assertExactlyOnceInOrder(arrived(d.cards, GROUP), want, "Data's gate of #265 holds")
+      assertExactlyOnceInOrder(arrived(d.cards, GROUP), want, "the reviewer's gate of #265 holds")
       assert.deepEqual(w.backend.readsOf(GROUP).filter(isContinuation).map((r) => r.beforeId), [], 'no page below the history the cap keeps')
     } finally {
       await w.end()

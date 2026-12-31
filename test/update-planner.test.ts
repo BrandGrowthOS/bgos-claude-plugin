@@ -436,7 +436,7 @@ describe('generated cases beyond the fixture', () => {
   test('a large fleet keeps ids unique, ordered and zero padded past 99 steps', () => {
     const agents = Array.from({ length: 120 }, (_, i) => ({
       assistantId: String(1000 - i),
-      cwd: '/home/kc/hoai-agents/a' + i,
+      cwd: '/home/user/hoai-agents/a' + i,
       supervisor: 'launcher-live',
       recipe: true,
       running: true,
@@ -446,7 +446,7 @@ describe('generated cases beyond the fixture', () => {
       installMethod: 'marketplace',
       runningVersion: '0.38.3',
       marketplace: { registered: true, latestVersion: '0.38.3' },
-      installed: { present: true, version: '0.38.3', installPath: '/home/kc/.claude/plugins/cache/hoai/hoai/0.38.3' },
+      installed: { present: true, version: '0.38.3', installPath: '/home/user/.claude/plugins/cache/hoai/hoai/0.38.3' },
       autoUpdateEnabled: true,
       rollbackLatched: false,
       agents,
@@ -467,10 +467,10 @@ describe('generated cases beyond the fixture', () => {
       installMethod: 'marketplace',
       runningVersion: '0.38.3',
       marketplace: { registered: true, latestVersion: '0.38.3' },
-      installed: { present: true, version: '0.38.3', installPath: '/Users/kc/.claude/plugins/cache/hoai/hoai/0.38.3' },
+      installed: { present: true, version: '0.38.3', installPath: '/Users/user/.claude/plugins/cache/hoai/hoai/0.38.3' },
       autoUpdateEnabled: true,
       rollbackLatched: false,
-      agents: [{ assistantId: '912', cwd: '/Users/kc/hoai-agents/ava', supervisor: 'launcher-live', recipe: true, running: true }],
+      agents: [{ assistantId: '912', cwd: '/Users/user/hoai-agents/agent-a', supervisor: 'launcher-live', recipe: true, running: true }],
     }
     const byIntent = Object.fromEntries(INTENTS.map((intent) => [intent, planMachine({ ...base, intent })]))
     assert.equal(byIntent.update.verdict, 'nothing_to_do')

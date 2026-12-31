@@ -46,7 +46,7 @@
  *                       (three checks in a row with the same finding) on a
  *                       Keep working goal that has NO turn cap, so the
  *                       backend may leave a Keep working mission uncapped by
- *                       default instead of filling in 20 (KC, 2026-09-28).
+ *                       default instead of filling in 20 (the owner, 2026-09-28).
  *                       Before this a goal with no cap ran with no stop at
  *                       all (lib/goal-cap.ts), so the backend fills the old
  *                       default for every daemon that does not say this.

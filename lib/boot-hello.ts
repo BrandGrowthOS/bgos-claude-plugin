@@ -1,5 +1,5 @@
 /**
- * Boot hello + persistent channel-live marker (fix 09, found by the Vulcan
+ * Boot hello + persistent channel-live marker (fix 09, found by an agent's
  * E2E on 2026-08-22).
  *
  * The preflight gate proves the MCP server can start and `claude mcp list`
@@ -136,8 +136,8 @@ export function shouldBackfillLiveMarker(input: {
  * the chat explicitly so even a bare session with no CLAUDE.md acts on it,
  * and the greeting doubles as the user-visible "your agent is alive" moment.
  * With a name it also tells the session that name and to introduce itself by
- * it: the owner's global memory may name somebody else (Kc's PC test,
- * 2026-10-24: agent 1129 said "Ares here"), and this hello is the first thing
+ * it: the owner's global memory may name somebody else (the owner's PC test,
+ * 2026-10-24: agent 1129 said "Agent-E here"), and this hello is the first thing
  * the owner reads from the agent.
  */
 export function buildBootHelloNotification(input: {
@@ -145,7 +145,7 @@ export function buildBootHelloNotification(input: {
   chatId: string
 }): { content: string; meta: Record<string, string> } {
   const who = cleanIdentityName(input.assistantName)
-  // The name as data, last on its own line (Data's review of #281, Low 1).
+  // The name as data, last on its own line (the review of #281, Low 1).
   return {
     content:
       `[hoai] This session just came online for the first time. ` +
@@ -176,7 +176,7 @@ export function shouldSendIdentityNotice(input: {
   helloSent: boolean
   /** The launcher wrote a new identity just before this launch (its
    *  identity-notice.json), so the daemon's own refresh finds it unchanged,
-   *  but a resumed conversation still has the old name (Data's review of
+   *  but a resumed conversation still has the old name (the review of
    *  #281, the Medium). */
   launcherWrote?: boolean
 }): boolean {

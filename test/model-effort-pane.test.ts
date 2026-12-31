@@ -137,7 +137,7 @@ test('the older box composer reads the same way', () => {
 
 test('a screen with no recognisable composer is unknown, never empty', () => {
   assert.equal(readComposer(''), 'unknown')
-  assert.equal(readComposer('kc@mac ~ % '), 'unknown')
+  assert.equal(readComposer('user@mac ~ % '), 'unknown')
   assert.equal(readComposer('❯ '), 'unknown', 'a bare prompt glyph with no frame may be a shell theme')
   assert.equal(readComposer(screen(RULE, '❯ ')), 'unknown', 'a frame that never closes')
   assert.equal(readComposer(screen('Do you want to proceed?', '❯ 1. Yes', '  2. No')), 'unknown')

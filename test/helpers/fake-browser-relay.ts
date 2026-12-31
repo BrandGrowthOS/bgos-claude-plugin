@@ -278,7 +278,7 @@ export async function startFakeRelay(opts: FakeRelayOptions) {
         rpcId,
         clientId: req.clientId,
         assistantId: req.assistantId,
-        assistantName: req.assistantName ?? 'Data',
+        assistantName: req.assistantName ?? 'Agent-O',
         message: req.message,
         deadlineAt: new Date(Date.now() + 130_000).toISOString(),
       }

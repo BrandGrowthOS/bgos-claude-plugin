@@ -1,7 +1,7 @@
 /**
  * send_to_peer's advertised timeout bound must match what the server accepts.
  *
- * 2026-08-04 (Ava, 871): the tool description advertised waits up to 600s
+ * 2026-08-04 (agent 871): the tool description advertised waits up to 600s
  * while the backend rejects anything over 50 with a 400 (its edge closes idle
  * connections at 60s; backend/src/dto/peer.dto.ts pins the cap). An agent
  * following the description got its whole send rejected. The fix is twofold

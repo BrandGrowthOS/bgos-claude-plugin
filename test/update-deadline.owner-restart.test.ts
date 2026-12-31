@@ -33,7 +33,7 @@ const T0 = Date.parse('2026-12-20T10:00:00.000Z')
 const ID = '912'
 const HOME = '/Users/person'
 const STATE = `${HOME}/.bgos-agent/${ID}`
-const FOLDER = `${HOME}/hoai-agents/ava`
+const FOLDER = `${HOME}/hoai-agents/agent-a`
 const restartJob = { op: 'restart_agent', requestedBy: 'owner', targets: [{ assistantId: Number(ID) }] }
 
 function agentFs(): MemoryFs {

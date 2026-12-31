@@ -213,7 +213,7 @@ test('no reset time and no account read: still limited, on every platform', () =
   assert.deepEqual(usageBackFrom({ now: T0 + 30 * 24 * HOUR, limit: { atMs: T0, resetsAtMs: null }, accountAtLimit: null, accountNow: null }), { back: false, how: null })
 })
 
-// Ares's ruling (option A, 2026-11-02): once a press on the login proof was followed by the limit
+// The reviewer's ruling (option A, 2026-11-02): once a press on the login proof was followed by the limit
 // again, only the reset time counts for that agent until the reset passes.
 test('a spent login proof is not proof: another account does not count, the reset time still does', () => {
   const limit = { atMs: T0, resetsAtMs: RESETS_AT }

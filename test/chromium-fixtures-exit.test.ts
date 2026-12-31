@@ -5,7 +5,7 @@
  * browser, and only then registered the hook that closes the server. When the start threw (no
  * browser, a profile folder the vault refuses, Chrome refusing remote debugging), every test failed
  * in under a second and the file's process never exited: seven listening servers kept it alive
- * (process._getActiveHandles() on AlienAres), and --test-timeout does not end a file whose tests
+ * (process._getActiveHandles() on windows-pc-b), and --test-timeout does not end a file whose tests
  * have all finished. agent-browser-vault.chromium and remote-credentials.chromium registered the
  * hook in time, but closed the servers only after engine.stop(), which can throw after a failed
  * start (on Windows it hit EPERM removing a runtime folder Chrome had not yet let go of).

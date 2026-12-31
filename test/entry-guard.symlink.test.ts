@@ -2,7 +2,7 @@
  * Board bbbf3438, second half: four more bin scripts decided "am I the entry
  * point?" with a URL compare that does not resolve symlinks. Node resolves a
  * module's own URL to its real path but leaves argv[1] as the caller wrote it,
- * so a launch through an aliased path (/Users/fitecho is /Users/bgos on KC's
+ * so a launch through an aliased path (/Users/alias is /Users/real on one
  * Mac) made main() silently never run: exit 0, no output, nothing done.
  *
  * Each case runs the REAL script as a child process, once by its real path

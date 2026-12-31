@@ -395,11 +395,11 @@ test('a board NAME is percent-encoded into the path, never spliced raw', async (
   const f = fakeDeps()
   await handleBoardsTool(
     'boards_describe',
-    { board: 'Decisions Pending Kc' },
+    { board: 'Decisions Pending Riley' },
     f.deps,
   )
   const path = f.calls[0]!.path
-  assert.ok(path.includes('Decisions%20Pending%20Kc'), path)
+  assert.ok(path.includes('Decisions%20Pending%20Riley'), path)
   assert.ok(!path.includes(' '), path)
 })
 
@@ -716,8 +716,8 @@ test('an unknown sort direction is refused', async () => {
 
 test('markdown is the default and passes through untouched', () => {
   assert.equal(
-    renderBoardsResponse({ markdown: '# Decisions Pending Kc\n| a |' }, 'markdown'),
-    '# Decisions Pending Kc\n| a |',
+    renderBoardsResponse({ markdown: '# Decisions Pending Riley\n| a |' }, 'markdown'),
+    '# Decisions Pending Riley\n| a |',
   )
 })
 
@@ -892,7 +892,7 @@ test('a long error body survives to the model instead of being cut at 200', asyn
   // The ambiguity error lists name (id) pairs, which runs past 200 chars.
   const pairs = Array.from(
     { length: 5 },
-    (_, i) => `Decisions Pending Kc ${i} (0c27e4b0-8b22-4a52-b433-32efd1a60ce${i})`,
+    (_, i) => `Decisions Pending Riley ${i} (0c27e4b0-8b22-4a52-b433-32efd1a60ce${i})`,
   ).join(', ')
   const body = JSON.stringify({
     error: 'ambiguous_board',
@@ -911,7 +911,7 @@ test('a long error body survives to the model instead of being cut at 200', asyn
   // And through the tool, verbatim.
   const r = await handleBoardsTool(
     'boards_describe',
-    { board: 'Decisions Pending Kc' },
+    { board: 'Decisions Pending Riley' },
     { assistantId: '42', bgosGet: t.bgosGet, bgosPost: t.bgosPost, bgosPatch: t.bgosPatch },
   )
   assert.equal(r.isError, true)

@@ -212,7 +212,7 @@ const ARGS: Record<string, Record<string, unknown>> = {
   add_mission_goals: { mini_goals: [{ name: 'Ship', done_when: 'it shipped' }] },
   cancel_mission_goal: { goal_id: 3 },
   set_goal_working: { goal_ids: [3], working: true },
-  set_goal_waiting: { goal_id: 3, on: 'owner', who: 'Kc', why: 'needs the key' },
+  set_goal_waiting: { goal_id: 3, on: 'owner', who: 'Riley', why: 'needs the key' },
   complete_mission: { summary: 'All done' },
 }
 

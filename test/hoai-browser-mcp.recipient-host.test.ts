@@ -1,7 +1,7 @@
 /**
  * What the browser shim tells the agent about WHOSE browser it reaches on a
  * share recipient's turn (shared agents Phase 0, item 0.2; BGOS
- * docs/reports/2026-10-14-shared-agents-review PLAN.md and MATRIX M8.15; KC's
+ * docs/reports/2026-10-14-shared-agents-review PLAN.md and MATRIX M8.15; the owner's
  * decision D3, msg 123216: a recipient may browse on the agent's own host,
  * never on the owner's HOAI desktop app).
  *

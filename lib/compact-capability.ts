@@ -4,7 +4,7 @@
  *
  * The capability itself (lib/compact-inject.ts, unchanged) needs a tmux
  * target resolved from the environment and a queryable pane. Detection used
- * to be a single synchronous check at boot; on kc-server a normal relaunch
+ * to be a single synchronous check at boot; on server-a a normal relaunch
  * concluded OFF ("no tmux control of the CLI detected") where the identical
  * setup previously printed ON - a startup race where detection ran before
  * the tmux pane was queryable. Detection now:

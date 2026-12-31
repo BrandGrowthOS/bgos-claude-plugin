@@ -39,7 +39,7 @@
  * again. A version latched bad on this computer (lib/idle-update.mjs
  * isVersionHeldBad) is therefore not pending; a newer one is.
  *
- * WHY a bad checkout wins (board row 10f8bc52, Data decided 2026-11-16). A
+ * WHY a bad checkout wins (board row 10f8bc52, the reviewer decided 2026-11-16). A
  * clone restarts onto its checkout, whatever the self updater staged. With a
  * second checkout under the same HOME the checkout moved to a build marked
  * bad here while the self updater's good staged answer came first, so every

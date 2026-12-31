@@ -352,7 +352,7 @@ test('run through server.ts\'s wrapper and the real hold: poll, backlog and stre
   assert.equal(written.length, 3, 'nothing more reached the session')
   assert.equal(r.posts.length, 3, 'no ack for a held, dropped or failed card')
   // Only the three written cards are saved as handed, so a restart skips them
-  // and offers the held (9104) and failed (9105) ones again (Data's review of #479).
+  // and offers the held (9104) and failed (9105) ones again (the review of #479).
   for (const id of [9101, 9102, 9103]) assert.equal(handedEmails.has('7001', id), true, `${id} was handed`)
   for (const id of [9104, 9105]) assert.equal(handedEmails.has('7001', id), false, `${id} was never handed`)
 })

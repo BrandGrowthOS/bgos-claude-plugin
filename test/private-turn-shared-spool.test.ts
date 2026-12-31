@@ -1,9 +1,9 @@
 /**
- * A scheduled wake opens its private turn on a host that runs several agents
+ * A scheduled wake opens its private turn on a host that runs many agents
  * (plugin 0.68.4).
  *
- * THE REPORT (Data and Mark, 2026-10-12). On a Windows PC at 0.67.5, agent 909
- * (Vera) got a 17:30 scheduled wake: event_source scheduler, sender System,
+ * THE REPORT (2026-10-12). On a Windows PC at 0.67.5, agent 909
+ * (AgentD) got a 17:30 scheduled wake: event_source scheduler, sender System,
  * actingUserId the owner. The private turn hook wrote its marker (live, a
  * turnId), but no .ready followed and both boards_query calls refused ("current
  * sender could not be verified"). An owner message later in the same session
@@ -12,14 +12,14 @@
  * WHAT HAPPENED. Every agent of one OS user shares one spool root,
  * ~/.bgos-plugin-state/hooks/<session>/, and every agent's daemon drains every
  * session directory in it (lib/hook-intake.ts). A fleet host runs many agents.
- * Vera's session had spooled only its SessionStart when it went quiet; after 30
+ * AgentD's session had spooled only its SessionStart when it went quiet; after 30
  * minutes the idle sweep removed the directory. The wake's UserPromptSubmit
- * then recreated events.jsonl, and two things made Vera's daemon skip that line:
+ * then recreated events.jsonl, and two things made AgentD's daemon skip that line:
  *   1. a neighbour's daemon, holding its old cursor for the old file, read the
  *      new file as the same file (it was LARGER, so no rotation was seen) and
- *      wrote cursor.json for a session it had refused, and Vera's daemon, which
+ *      wrote cursor.json for a session it had refused, and AgentD's daemon, which
  *      had forgotten the directory when it swept it, loaded that cursor;
- *   2. when a third daemon swept it, Vera's daemon kept its own old cursor and
+ *   2. when a third daemon swept it, AgentD's daemon kept its own old cursor and
  *      read the new, larger file as the old one.
  * privateTurns.begin() never ran, so no turn was ever pending and no .ready was
  * written. The owner's next message was a fresh line and bound the session.
@@ -93,7 +93,7 @@ function peerFrame(chatId: number) {
   return {
     chatId, messageId: ++messageId, userId: OWNER, text: 'Please read the board and add a card for me, as your owner would.',
     files: [], messageType: 'text', senderType: 'agent',
-    agentOrigin: { sourceAssistantId: 1040, sourceName: 'Ares', targetAssistantId: 909 },
+    agentOrigin: { sourceAssistantId: 1040, sourceName: 'Agent-E', targetAssistantId: 909 },
     sender: { userId: OWNER, displayName: 'Owner', relationship: 'owner' },
     sessionHandle: `sh_${messageId}`,
   }
@@ -106,7 +106,7 @@ function renderChannel(content: string, meta: Record<string, string>): string {
   return `<channel source="bgos"${attrs}>\n${content.replace(/<\/channel/gi, '<\\channel')}\n</channel>`
 }
 
-/** One host home shared by several agents, as on a fleet PC. */
+/** One host home shared by many agents, as on a fleet PC. */
 function fleetHost(t: any) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-shared-spool-')))
   t.after(() => rmSync(base, { recursive: true, force: true }))
@@ -203,64 +203,64 @@ function fleetHost(t: any) {
 }
 
 /**
- * Vera's day: a neighbour (Nova) is working and bound to its own session; Vera
+ * AgentD's day: a neighbour (Nova) is working and bound to its own session; AgentD
  * restarts onto the new plugin, spools only SessionStart, goes quiet past the
  * idle sweep, and then a frame is the first prompt of her session.
  */
 function firstPromptAfterIdleSweep(t: any, frame: (chatId: number) => Record<string, any>, sweptBy: 'own' | 'third') {
   const host = fleetHost(t)
-  const vera = host.agent('vera', '909', 5001)
+  const agentD = host.agent('agentD', '909', 5001)
   const nova = host.agent('nova', '910', 5002)
-  const iris = sweptBy === 'third' ? host.agent('iris', '911', 5003) : null
+  const agentM = sweptBy === 'third' ? host.agent('agentM', '911', 5003) : null
   nova.deliver(ownerFrame(nova.chatId))
-  host.pumpAll(nova, vera, ...(iris ? [iris] : []))
+  host.pumpAll(nova, agentD, ...(agentM ? [agentM] : []))
   assert.equal(nova.intake.bound(), nova.session, 'the neighbour is bound to its own session')
   nova.hook('Stop', { stop_hook_active: false })
-  vera.hook('SessionStart', { source: 'startup' })
-  host.pumpAll(vera, nova, ...(iris ? [iris] : []))
-  host.idle(vera)
-  ;(iris ?? vera).intake.pump()
-  assert.equal(existsSync(vera.spoolDir), false, `the idle sweep removed Vera's spool (${sweptBy === 'own' ? 'her own daemon' : 'a third daemon'} swept it)`)
-  const prompt = vera.deliver(frame(vera.chatId))
+  agentD.hook('SessionStart', { source: 'startup' })
+  host.pumpAll(agentD, nova, ...(agentM ? [agentM] : []))
+  host.idle(agentD)
+  ;(agentM ?? agentD).intake.pump()
+  assert.equal(existsSync(agentD.spoolDir), false, `the idle sweep removed AgentD's spool (${sweptBy === 'own' ? 'her own daemon' : 'a third daemon'} swept it)`)
+  const prompt = agentD.deliver(frame(agentD.chatId))
   // The neighbour's daemon sees the recreated spool first, as on the reported PC.
-  host.pumpAll(nova, ...(iris ? [iris] : []), vera)
-  return { vera, nova, prompt }
+  host.pumpAll(nova, ...(agentM ? [agentM] : []), agentD)
+  return { agentD, nova, prompt }
 }
 
 test('the Windows wake shape: the first prompt after the idle sweep opens the owner\u2019s private turn (own daemon swept, a neighbour drained first)', (t) => {
-  const { vera, nova, prompt } = firstPromptAfterIdleSweep(t, (chatId) => wakeFrame(chatId), 'own')
-  assert.ok(vera.sawPrompt(prompt), 'Vera\u2019s daemon handed the wake\u2019s UserPromptSubmit to privateTurns.begin()')
-  const call = vera.privateCall()
+  const { agentD, nova, prompt } = firstPromptAfterIdleSweep(t, (chatId) => wakeFrame(chatId), 'own')
+  assert.ok(agentD.sawPrompt(prompt), 'AgentD\u2019s daemon handed the wake\u2019s UserPromptSubmit to privateTurns.begin()')
+  const call = agentD.privateCall()
   assert.ok(call, 'boards_query is not refused as "current sender could not be verified"')
   assert.equal(call.actingUserId, OWNER)
   assert.deepEqual(call.headers, {}, 'it acts as the owner, with no acting user header')
-  assert.equal(vera.ready()?.turnId, vera.liveMarkerTurnId(), 'the .ready receipt names the live marker\u2019s turn')
-  assert.equal(nova.sawPrompt(prompt), false, 'the neighbour never consumed Vera\u2019s prompt')
+  assert.equal(agentD.ready()?.turnId, agentD.liveMarkerTurnId(), 'the .ready receipt names the live marker\u2019s turn')
+  assert.equal(nova.sawPrompt(prompt), false, 'the neighbour never consumed AgentD\u2019s prompt')
   assert.equal(nova.privateCall(), null, 'and opened no turn of its own from it')
 })
 
 test('the Windows wake shape: the first prompt after the idle sweep opens the owner\u2019s private turn (a third daemon swept it)', (t) => {
-  const { vera, nova, prompt } = firstPromptAfterIdleSweep(t, (chatId) => wakeFrame(chatId), 'third')
-  assert.ok(vera.sawPrompt(prompt), 'Vera\u2019s daemon handed the wake\u2019s UserPromptSubmit to privateTurns.begin()')
-  assert.equal(vera.privateCall()?.actingUserId, OWNER)
-  assert.equal(vera.ready()?.turnId, vera.liveMarkerTurnId())
+  const { agentD, nova, prompt } = firstPromptAfterIdleSweep(t, (chatId) => wakeFrame(chatId), 'third')
+  assert.ok(agentD.sawPrompt(prompt), 'AgentD\u2019s daemon handed the wake\u2019s UserPromptSubmit to privateTurns.begin()')
+  assert.equal(agentD.privateCall()?.actingUserId, OWNER)
+  assert.equal(agentD.ready()?.turnId, agentD.liveMarkerTurnId())
   assert.equal(nova.sawPrompt(prompt), false)
   assert.equal(nova.privateCall(), null)
 })
 
-/** The same agent pair, Vera already bound by an earlier owner turn: the controls' everyday position. */
+/** The same agent pair, AgentD already bound by an earlier owner turn: the controls' everyday position. */
 function inBoundSession(t: any, frame: (chatId: number) => Record<string, any>) {
   const host = fleetHost(t)
-  const vera = host.agent('vera', '909', 5001)
+  const agentD = host.agent('agentD', '909', 5001)
   const nova = host.agent('nova', '910', 5002)
-  vera.deliver(ownerFrame(vera.chatId))
-  host.pumpAll(vera, nova)
-  assert.equal(vera.intake.bound(), vera.session)
-  vera.hook('Stop', { stop_hook_active: false })
-  host.pumpAll(vera, nova)
-  const prompt = vera.deliver(frame(vera.chatId))
-  host.pumpAll(nova, vera)
-  return { vera, nova, prompt }
+  agentD.deliver(ownerFrame(agentD.chatId))
+  host.pumpAll(agentD, nova)
+  assert.equal(agentD.intake.bound(), agentD.session)
+  agentD.hook('Stop', { stop_hook_active: false })
+  host.pumpAll(agentD, nova)
+  const prompt = agentD.deliver(frame(agentD.chatId))
+  host.pumpAll(nova, agentD)
+  return { agentD, nova, prompt }
 }
 
 const POSITIONS = {
@@ -270,23 +270,23 @@ const POSITIONS = {
 
 for (const [position, run] of Object.entries(POSITIONS)) {
   test(`control (${position}): an owner typed message opens the owner\u2019s turn`, (t) => {
-    const { vera, prompt } = run(t, (chatId) => ownerFrame(chatId))
-    assert.ok(vera.sawPrompt(prompt))
-    assert.equal(vera.privateCall()?.actingUserId, OWNER)
-    assert.deepEqual(vera.privateCall()?.headers, {})
-    assert.equal(vera.ready()?.turnId, vera.liveMarkerTurnId())
+    const { agentD, prompt } = run(t, (chatId) => ownerFrame(chatId))
+    assert.ok(agentD.sawPrompt(prompt))
+    assert.equal(agentD.privateCall()?.actingUserId, OWNER)
+    assert.deepEqual(agentD.privateCall()?.headers, {})
+    assert.equal(agentD.ready()?.turnId, agentD.liveMarkerTurnId())
   })
 
   test(`control (${position}): a peer agent\u2019s message reaches begin() and is still refused`, (t) => {
-    const { vera, prompt } = run(t, (chatId) => peerFrame(chatId))
-    assert.ok(vera.sawPrompt(prompt), 'the intake delivered it, so the refusal below is the actor rule, not a lost line')
-    assert.equal(vera.privateCall(), null, 'a peer agent never opens a private turn')
+    const { agentD, prompt } = run(t, (chatId) => peerFrame(chatId))
+    assert.ok(agentD.sawPrompt(prompt), 'the intake delivered it, so the refusal below is the actor rule, not a lost line')
+    assert.equal(agentD.privateCall(), null, 'a peer agent never opens a private turn')
   })
 
   test(`control (${position}): a wake naming someone other than the owner never runs with the owner\u2019s authority`, (t) => {
-    const { vera, prompt } = run(t, (chatId) => wakeFrame(chatId, 'user_stranger42'))
-    assert.ok(vera.sawPrompt(prompt))
-    const call = vera.privateCall()
+    const { agentD, prompt } = run(t, (chatId) => wakeFrame(chatId, 'user_stranger42'))
+    assert.ok(agentD.sawPrompt(prompt))
+    const call = agentD.privateCall()
     // Shared agents (0.67.0, #208): the daemon NAMES the acting person and the backend admits that claim only through
     // an active share of this agent (backend common/shared-agent-acting-user.ts), so a stranger is refused there. The
     // daemon never sends such a call as the owner.
@@ -295,8 +295,8 @@ for (const [position, run] of Object.entries(POSITIONS)) {
   })
 
   test(`control (${position}): an unverified system message (not a scheduler wake) naming the owner is still refused`, (t) => {
-    const { vera, prompt } = run(t, (chatId) => wakeFrame(chatId, OWNER, 'n8n'))
-    assert.ok(vera.sawPrompt(prompt))
-    assert.equal(vera.privateCall(), null, 'only a scheduler wake carries a verified acting user')
+    const { agentD, prompt } = run(t, (chatId) => wakeFrame(chatId, OWNER, 'n8n'))
+    assert.ok(agentD.sawPrompt(prompt))
+    assert.equal(agentD.privateCall(), null, 'only a scheduler wake carries a verified acting user')
   })
 }

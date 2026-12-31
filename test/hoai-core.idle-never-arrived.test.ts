@@ -1,5 +1,5 @@
 /**
- * hoai's half of the way back for a staged build that dies at import (Data's review of #291, follow up 1; board row
+ * hoai's half of the way back for a staged build that dies at import (the review of #291, follow up 1; board row
  * 5a455021). The idle updater's restart relaunches claude onto the new build; its daemon throws at import, so the
  * channel never sends a heartbeat and the record still says `requested`. hoai's channel heartbeat check, 3 min after
  * the launch, is the one supervisor cycle that sees it: it asks the idle update's way back
@@ -20,9 +20,9 @@ import * as core from '../bin/hoai-core.mjs'
 
 const { FOLDER_PIN_FILE, LAUNCH_STATUS_FILE_NAME, superviseClaude } = core
 
-const HOME = 'C:\\Users\\mark'
+const HOME = 'C:\\Users\\person'
 const CWD = 'C:\\agents\\888'
-const SCRIPT_DIR = 'C:\\Users\\mark\\.claude\\plugins\\cache\\hoai\\hoai\\0.69.6\\bin'
+const SCRIPT_DIR = 'C:\\Users\\person\\.claude\\plugins\\cache\\hoai\\hoai\\0.69.6\\bin'
 const STATE_DIR = `${HOME}\\.bgos-agent\\888`
 const STATUS_PATH = `${STATE_DIR}\\${LAUNCH_STATUS_FILE_NAME}`
 const BEACON_PATH = `${HOME}\\.bgos-plugin-state\\888\\channel-beacon.json`

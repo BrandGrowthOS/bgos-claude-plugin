@@ -56,7 +56,7 @@ async function bootDaemon(opts: { meStatus: () => number; recheckMs: number }) {
         res.writeHead(status, { 'Content-Type': 'application/json' })
         return res.end(
           status === 200
-            ? JSON.stringify({ pairing_id: 144, user_id: 'u1', assistants: [{ assistant_id: ASSISTANT_ID, agent_route: 'claude-code', name: 'Ares' }] })
+            ? JSON.stringify({ pairing_id: 144, user_id: 'u1', assistants: [{ assistant_id: ASSISTANT_ID, agent_route: 'claude-code', name: 'Agent-E' }] })
             : JSON.stringify({ message: 'Unauthorized' }),
         )
       }

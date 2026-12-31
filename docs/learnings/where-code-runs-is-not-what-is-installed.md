@@ -10,9 +10,9 @@ lines out of one run that contradicted each other, with a green tick on the wron
 
 ```
 PASS  Install method   clone install, channel server:bgos,
-                       root /Users/alex/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos
+                       root /Users/person/.npm/_npx/c00bcfc5e22688dd/node_modules/claude-channel-bgos
 PASS  claude mcp list  plugin:hoai:bgos: bun
-                       /Users/alex/.claude/plugins/cache/hoai-latest/hoai/0.34.3/server.ts - Connected
+                       /Users/person/.claude/plugins/cache/hoai-latest/hoai/0.34.3/server.ts - Connected
 ```
 
 His install is a marketplace one. He reported a deaf agent twice.

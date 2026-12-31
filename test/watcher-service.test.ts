@@ -34,17 +34,17 @@ import { memoryFs } from './helpers/memory-fs.ts'
 // every expectation below is the un-namespaced service (HOAI_SERVICE_NAMESPACE unset).
 // Every name carries the HOME id (board row dfafdfb6): the first 8 hex chars of the SHA-256 of the
 // normalized HOME, pinned here as literals because an id that drifted between versions would orphan
-// every installed watcher under its old name. '/home/kc' -> dc88e57d, 'C:\Users\kc' (as c:\users\kc) -> 66ede649.
-const POSIX_ID = 'dc88e57d'
-const WIN_ID = '66ede649'
-const POSIX = { home: '/home/kc', nodePath: '/usr/local/bin/node', bundleDir: '/home/kc/.bgos-agent/watcher', uid: 501, username: 'kc', env: {} }
+// every installed watcher under its old name. '/home/user' -> b98d692c, 'C:\Users\user' (as c:\users\user) -> f46cb28a.
+const POSIX_ID = 'b98d692c'
+const WIN_ID = 'f46cb28a'
+const POSIX = { home: '/home/user', nodePath: '/usr/local/bin/node', bundleDir: '/home/user/.bgos-agent/watcher', uid: 501, username: 'user', env: {} }
 const WIN = {
-  home: 'C:\\Users\\kc',
+  home: 'C:\\Users\\user',
   nodePath: 'C:\\Program Files\\nodejs\\node.exe',
-  bundleDir: 'C:\\Users\\kc\\.bgos-agent\\watcher',
+  bundleDir: 'C:\\Users\\user\\.bgos-agent\\watcher',
   uid: null,
-  username: 'kc',
-  localAppData: 'C:\\Users\\kc\\AppData\\Local',
+  username: 'user',
+  localAppData: 'C:\\Users\\user\\AppData\\Local',
   env: {},
 }
 
@@ -69,14 +69,14 @@ test('constants', () => {
 })
 
 test('watcherCredentialsPath: <watcherHome>/credentials.json', () => {
-  assert.equal(watcherCredentialsPath('/home/kc'), '/home/kc/.bgos-agent/watcher/credentials.json')
-  assert.equal(watcherCredentialsPath('C:\\Users\\kc'), 'C:\\Users\\kc\\.bgos-agent\\watcher\\credentials.json')
+  assert.equal(watcherCredentialsPath('/home/user'), '/home/user/.bgos-agent/watcher/credentials.json')
+  assert.equal(watcherCredentialsPath('C:\\Users\\user'), 'C:\\Users\\user\\.bgos-agent\\watcher\\credentials.json')
 })
 
 test('the HOME ids these fixtures pin are the ones watcherHomeId computes', () => {
-  assert.equal(watcherHomeId('/home/kc', 'darwin'), POSIX_ID)
-  assert.equal(watcherHomeId('/home/kc', 'linux'), POSIX_ID)
-  assert.equal(watcherHomeId('C:\\Users\\kc', 'win32'), WIN_ID)
+  assert.equal(watcherHomeId('/home/user', 'darwin'), POSIX_ID)
+  assert.equal(watcherHomeId('/home/user', 'linux'), POSIX_ID)
+  assert.equal(watcherHomeId('C:\\Users\\user', 'win32'), WIN_ID)
 })
 
 test('the fixtures carry an explicit empty env, so a HOAI_SERVICE_NAMESPACE exported in the shell cannot move the names these tests pin', () => {
@@ -101,10 +101,10 @@ test('the fixtures carry an explicit empty env, so a HOAI_SERVICE_NAMESPACE expo
 test('darwin spec: launchd plist (KeepAlive, RunAtLoad, node + watcher run, logs, PATH env) and the launchctl ladder', () => {
   const spec = watcherServiceSpec({ platform: 'darwin', ...POSIX })
   const label = `ai.bgos.watcher.home-${POSIX_ID}`
-  const plistPath = `/home/kc/Library/LaunchAgents/${label}.plist`
+  const plistPath = `/home/user/Library/LaunchAgents/${label}.plist`
   assert.equal(spec.kind, 'launchd')
   assert.equal(spec.label, label)
-  assert.deepEqual(spec.dirs, ['/home/kc/.bgos-agent/watcher/logs'])
+  assert.deepEqual(spec.dirs, ['/home/user/.bgos-agent/watcher/logs'])
   assert.equal(spec.files.length, 1)
   assert.equal(spec.files[0]!.path, plistPath)
   assert.equal(spec.files[0]!.mode, 0o644)
@@ -119,22 +119,22 @@ test('darwin spec: launchd plist (KeepAlive, RunAtLoad, node + watcher run, logs
       '  <key>ProgramArguments</key>',
       '  <array>',
       '    <string>/usr/local/bin/node</string>',
-      '    <string>/home/kc/.bgos-agent/watcher/bin/hoai-watcher.mjs</string>',
+      '    <string>/home/user/.bgos-agent/watcher/bin/hoai-watcher.mjs</string>',
       '    <string>run</string>',
       '  </array>',
-      '  <key>WorkingDirectory</key><string>/home/kc/.bgos-agent/watcher</string>',
+      '  <key>WorkingDirectory</key><string>/home/user/.bgos-agent/watcher</string>',
       '  <key>RunAtLoad</key><true/>',
       '  <key>KeepAlive</key><true/>',
       '  <key>ThrottleInterval</key><integer>10</integer>',
       '  <key>ProcessType</key><string>Background</string>',
-      '  <key>StandardOutPath</key><string>/home/kc/.bgos-agent/watcher/logs/service.out.log</string>',
-      '  <key>StandardErrorPath</key><string>/home/kc/.bgos-agent/watcher/logs/service.err.log</string>',
+      '  <key>StandardOutPath</key><string>/home/user/.bgos-agent/watcher/logs/service.out.log</string>',
+      '  <key>StandardErrorPath</key><string>/home/user/.bgos-agent/watcher/logs/service.err.log</string>',
       '  <key>EnvironmentVariables</key>',
       '  <dict>',
-      '    <key>PATH</key><string>/home/kc/.local/bin:/home/kc/.bun/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>',
-      '    <key>HOME</key><string>/home/kc</string>',
-      '    <key>USER</key><string>kc</string>',
-      '    <key>LOGNAME</key><string>kc</string>',
+      '    <key>PATH</key><string>/home/user/.local/bin:/home/user/.bun/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>',
+      '    <key>HOME</key><string>/home/user</string>',
+      '    <key>USER</key><string>user</string>',
+      '    <key>LOGNAME</key><string>user</string>',
       '  </dict>',
       '</dict>',
       '</plist>',
@@ -164,9 +164,9 @@ test('darwin spec: launchd plist (KeepAlive, RunAtLoad, node + watcher run, logs
     probeCommand: { file: 'launchctl', args: ['print', 'gui/501/ai.bgos.watcher'], ignoreFailure: true },
     retire: { job: { file: 'launchctl', args: ['bootout', 'gui/501/ai.bgos.watcher'], ignoreFailure: false } },
     restoreCommands: [
-      { file: 'launchctl', args: ['bootstrap', 'gui/501', '/home/kc/Library/LaunchAgents/ai.bgos.watcher.plist'], ignoreFailure: false, retry: { attempts: 6, delayMs: 500 } },
+      { file: 'launchctl', args: ['bootstrap', 'gui/501', '/home/user/Library/LaunchAgents/ai.bgos.watcher.plist'], ignoreFailure: false, retry: { attempts: 6, delayMs: 500 } },
     ],
-    files: ['/home/kc/Library/LaunchAgents/ai.bgos.watcher.plist'],
+    files: ['/home/user/Library/LaunchAgents/ai.bgos.watcher.plist'],
   })
 })
 
@@ -184,7 +184,7 @@ test('linux spec: systemd --user unit (Restart=always, RestartSec=5, quoted Exec
   const unit = `bgos-watcher-home-${POSIX_ID}`
   assert.equal(spec.kind, 'systemd')
   assert.equal(spec.label, unit)
-  assert.equal(spec.files[0]!.path, `/home/kc/.config/systemd/user/${unit}.service`)
+  assert.equal(spec.files[0]!.path, `/home/user/.config/systemd/user/${unit}.service`)
   assert.equal(spec.files[0]!.mode, 0o644)
   assert.equal(
     spec.files[0]!.content,
@@ -195,14 +195,14 @@ test('linux spec: systemd --user unit (Restart=always, RestartSec=5, quoted Exec
       '',
       '[Service]',
       'Type=simple',
-      'WorkingDirectory=/home/kc/.bgos-agent/watcher',
-      'ExecStart="/usr/local/bin/node" "/home/kc/.bgos-agent/watcher/bin/hoai-watcher.mjs" run',
+      'WorkingDirectory=/home/user/.bgos-agent/watcher',
+      'ExecStart="/usr/local/bin/node" "/home/user/.bgos-agent/watcher/bin/hoai-watcher.mjs" run',
       'Restart=always',
       'RestartSec=5',
-      'Environment=PATH=/home/kc/.local/bin:/home/kc/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-      'Environment=HOME=/home/kc',
-      'Environment=USER=kc',
-      'Environment=LOGNAME=kc',
+      'Environment=PATH=/home/user/.local/bin:/home/user/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+      'Environment=HOME=/home/user',
+      'Environment=USER=user',
+      'Environment=LOGNAME=user',
       'StandardOutput=journal',
       'StandardError=journal',
       '',
@@ -214,7 +214,7 @@ test('linux spec: systemd --user unit (Restart=always, RestartSec=5, quoted Exec
   assert.deepEqual(spec.installCommands, [
     { file: 'systemctl', args: ['--user', 'daemon-reload'], ignoreFailure: false },
     { file: 'systemctl', args: ['--user', 'enable', '--now', unit], ignoreFailure: false },
-    { file: 'loginctl', args: ['enable-linger', 'kc'], ignoreFailure: true },
+    { file: 'loginctl', args: ['enable-linger', 'user'], ignoreFailure: true },
   ])
   assert.deepEqual(spec.startCommands, [
     { file: 'systemctl', args: ['--user', 'restart', unit], ignoreFailure: false },
@@ -242,12 +242,12 @@ test('linux spec: systemd --user unit (Restart=always, RestartSec=5, quoted Exec
     retire: { unit: { file: 'systemctl', args: ['--user', 'disable', '--now', 'bgos-watcher'], ignoreFailure: false } },
     disableCommands: [{ file: 'systemctl', args: ['--user', 'disable', 'bgos-watcher'], ignoreFailure: false }],
     restoreCommands: [{ file: 'systemctl', args: ['--user', 'enable', '--now', 'bgos-watcher'], ignoreFailure: false }],
-    files: ['/home/kc/.config/systemd/user/bgos-watcher.service'],
+    files: ['/home/user/.config/systemd/user/bgos-watcher.service'],
   })
   // The rename's swap is one manager job: start the new unit, whose drop-in conflicts with (and orders after) the old one.
   assert.deepEqual(spec.swapCommands, [{ file: 'systemctl', args: ['--user', 'start', unit], ignoreFailure: false }])
   assert.deepEqual(spec.renameDropIn, {
-    path: `/home/kc/.config/systemd/user/${unit}.service.d/hoai-rename.conf`,
+    path: `/home/user/.config/systemd/user/${unit}.service.d/hoai-rename.conf`,
     content: '# Written by lib/watcher-service.mjs for the rename from the old unit; removed once it is done.\n[Unit]\nConflicts=bgos-watcher.service\nAfter=bgos-watcher.service\n',
   })
 })
@@ -257,7 +257,7 @@ test('linux spec: an Environment assignment holding whitespace is quoted (system
   const lines = spec.files[0]!.content.split('\n')
   assert.ok(lines.includes('Environment="HOME=/home/k c"'), spec.files[0]!.content)
   assert.ok(lines.some((l) => l.startsWith('Environment="PATH=/home/k c/.local/bin:')), spec.files[0]!.content)
-  assert.ok(lines.includes('Environment=USER=kc'))
+  assert.ok(lines.includes('Environment=USER=user'))
   assert.ok(lines.includes('WorkingDirectory=/home/k c/.bgos-agent/watcher'))
 })
 
@@ -273,9 +273,9 @@ test('win32 spec: run-hidden.vbs plus a generated install-task.ps1 driven throug
   const spec = watcherServiceSpec({ platform: 'win32', ...WIN })
   assert.equal(spec.kind, 'schtasks')
   assert.equal(spec.label, `HOAI Watcher home-${WIN_ID}`)
-  assert.deepEqual(spec.dirs, ['C:\\Users\\kc\\.bgos-agent\\watcher\\logs'])
+  assert.deepEqual(spec.dirs, ['C:\\Users\\user\\.bgos-agent\\watcher\\logs'])
   assert.equal(spec.files.length, 2)
-  assert.equal(spec.files[0]!.path, 'C:\\Users\\kc\\.bgos-agent\\watcher\\run-hidden.vbs')
+  assert.equal(spec.files[0]!.path, 'C:\\Users\\user\\.bgos-agent\\watcher\\run-hidden.vbs')
   assert.equal(spec.files[0]!.mode, null)
   assert.equal(
     spec.files[0]!.content,
@@ -283,29 +283,29 @@ test('win32 spec: run-hidden.vbs plus a generated install-task.ps1 driven throug
       "' HOAI Watcher: start the per-machine watcher with no console window.",
       `' Generated by lib/watcher-service.mjs; the Scheduled Task 'HOAI Watcher home-${WIN_ID}' runs this at logon.`,
       'Set shell = CreateObject("WScript.Shell")',
-      'shell.CurrentDirectory = "C:\\Users\\kc\\.bgos-agent\\watcher"',
-      'shell.Environment("Process")("USERPROFILE") = "C:\\Users\\kc"',
-      'shell.Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\Users\\kc\\.bgos-agent\\watcher\\bin\\hoai-watcher.mjs"" run", 0, False',
+      'shell.CurrentDirectory = "C:\\Users\\user\\.bgos-agent\\watcher"',
+      'shell.Environment("Process")("USERPROFILE") = "C:\\Users\\user"',
+      'shell.Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\Users\\user\\.bgos-agent\\watcher\\bin\\hoai-watcher.mjs"" run", 0, False',
       '',
     ].join('\r\n'),
   )
   const script = spec.files[1]!
-  assert.equal(script.path, 'C:\\Users\\kc\\.bgos-agent\\watcher\\install-task.ps1')
+  assert.equal(script.path, 'C:\\Users\\user\\.bgos-agent\\watcher\\install-task.ps1')
   assert.match(script.content, /Register-ScheduledTask -TaskName \$name/)
   assert.match(script.content, /New-ScheduledTaskTrigger -AtLogOn/)
   assert.match(script.content, /-RunLevel Limited/)
   assert.match(script.content, /ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/)
   assert.match(script.content, /HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run/)
-  assert.match(script.content, /\$vbs = 'C:\\Users\\kc\\\.bgos-agent\\watcher\\run-hidden\.vbs'/)
+  assert.match(script.content, /\$vbs = 'C:\\Users\\user\\\.bgos-agent\\watcher\\run-hidden\.vbs'/)
   assert.ok(!/schtasks/.test(script.content), 'schtasks.exe is never used')
   // The stop action targets THIS bundle's node process by exact script path;
   // matching the bare file name killed any process that merely mentioned it.
-  assert.ok(script.content.includes("$watcherScript = 'C:\\Users\\kc\\.bgos-agent\\watcher\\bin\\hoai-watcher.mjs'"), 'the exact script path is pinned')
+  assert.ok(script.content.includes("$watcherScript = 'C:\\Users\\user\\.bgos-agent\\watcher\\bin\\hoai-watcher.mjs'"), 'the exact script path is pinned')
   assert.ok(script.content.includes('$_.Name -eq \"node.exe\" -and $_.ProcessId -ne $PID -and $_.CommandLine -like (\"*\" + $watcherScript + \"*\")'), 'stop matches node.exe by exact path, never itself')
   assert.ok(!script.content.includes('-match \"hoai-watcher.mjs\"'), 'never a bare file-name match')
   const ps = (action: string, ignoreFailure: boolean) => ({
     file: 'powershell.exe',
-    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\kc\\.bgos-agent\\watcher\\install-task.ps1', '-Action', action],
+    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\user\\.bgos-agent\\watcher\\install-task.ps1', '-Action', action],
     ignoreFailure,
   })
   assert.deepEqual(spec.installCommands, [ps('install', false)])
@@ -407,9 +407,9 @@ test('service PATH: the dirs where node, bun, claude, tmux, expect and git were 
   const mac = watcherServiceSpec({ ...POSIX, platform: 'darwin', nodePath: '/opt/node-22/bin/node', env, exists })
   const plist = mac.files[0]!.content
   const pathLine = plist.split('\n').find((l) => l.includes('<key>PATH</key>'))!
-  assert.match(pathLine, /<string>\/opt\/node-22\/bin:\/opt\/tools\/bun\/bin:\/opt\/tools\/claude\/bin:\/home\/kc\/\.local\/bin:/)
+  assert.match(pathLine, /<string>\/opt\/node-22\/bin:\/opt\/tools\/bun\/bin:\/opt\/tools\/claude\/bin:\/home\/user\/\.local\/bin:/)
   const linux = watcherServiceSpec({ ...POSIX, platform: 'linux', nodePath: '/opt/node-22/bin/node', env, exists })
-  assert.match(linux.files[0]!.content, /Environment=PATH=\/opt\/node-22\/bin:\/opt\/tools\/bun\/bin:\/opt\/tools\/claude\/bin:\/home\/kc\/\.local\/bin:/)
+  assert.match(linux.files[0]!.content, /Environment=PATH=\/opt\/node-22\/bin:\/opt\/tools\/bun\/bin:\/opt\/tools\/claude\/bin:\/home\/user\/\.local\/bin:/)
   // /usr/bin (expect) is already a default: listed once, in its default place.
   assert.equal(pathLine.split('/usr/bin:').length - 1, 1)
   // Nothing found off the defaults (the fixture's node is /usr/local/bin/node): byte for byte as before.
@@ -431,16 +431,16 @@ test('installWatcherService (darwin): mkdirs logs, reads back both names (print)
   assert.equal(result.message, 'installed')
   assert.deepEqual(result.legacy, { label: 'ai.bgos.watcher', state: 'absent', home: null })
   assert.deepEqual(result.notes, [])
-  assert.equal(fs.dirs.has('/home/kc/.bgos-agent/watcher/logs'), true)
-  assert.equal(fs.files.get(`/home/kc/Library/LaunchAgents/${label}.plist`), spec.files[0]!.content)
-  assert.equal(fs.modes.get(`/home/kc/Library/LaunchAgents/${label}.plist`), 0o644)
+  assert.equal(fs.dirs.has('/home/user/.bgos-agent/watcher/logs'), true)
+  assert.equal(fs.files.get(`/home/user/Library/LaunchAgents/${label}.plist`), spec.files[0]!.content)
+  assert.equal(fs.modes.get(`/home/user/Library/LaunchAgents/${label}.plist`), 0o644)
   assert.deepEqual(
     calls.map((c) => `${c.file} ${c.args.join(' ')}`),
     [
       `launchctl print gui/501/${label}`,
       'launchctl print gui/501/ai.bgos.watcher',
       `launchctl bootout gui/501/${label}`,
-      `launchctl bootstrap gui/501 /home/kc/Library/LaunchAgents/${label}.plist`,
+      `launchctl bootstrap gui/501 /home/user/Library/LaunchAgents/${label}.plist`,
       `launchctl kickstart -k gui/501/${label}`,
     ],
   )
@@ -526,7 +526,7 @@ test('installWatcherService (linux): a failing START command is reported by name
     result.message,
     `systemctl --user restart ${unit} failed (rc 5): Failed to restart ${unit}.service: Unit not found.`,
   )
-  assert.equal(fs.files.has(`/home/kc/.config/systemd/user/${unit}.service`), true)
+  assert.equal(fs.files.has(`/home/user/.config/systemd/user/${unit}.service`), true)
   const show = '--user show --property=LoadState,ActiveState,FragmentPath,WorkingDirectory,Environment'
   assert.deepEqual(
     calls.map((c) => `${c.file} ${c.args.join(' ')}`),
@@ -535,12 +535,12 @@ test('installWatcherService (linux): a failing START command is reported by name
       `systemctl ${show} bgos-watcher`,
       'systemctl --user daemon-reload',
       `systemctl --user enable --now ${unit}`,
-      'loginctl enable-linger kc',
+      'loginctl enable-linger user',
       `systemctl --user restart ${unit}`,
     ],
   )
   // The best-effort linger failure was recorded as ignored, not fatal.
-  assert.deepEqual(result.ran.find((r) => r.file === 'loginctl'), { file: 'loginctl', args: ['enable-linger', 'kc'], code: 1, ignored: true })
+  assert.deepEqual(result.ran.find((r) => r.file === 'loginctl'), { file: 'loginctl', args: ['enable-linger', 'user'], code: 1, ignored: true })
 })
 
 /** A task-script exec keyed on `-Action <action>`: probes say nothing is registered, `fail` names the actions that fail. */
@@ -565,8 +565,8 @@ test('installWatcherService (win32): writes the vbs + task script, reads back bo
   assert.equal(result.ok, false)
   assert.match(result.message, /-Action install failed \(rc 1\): run key refused: Access is denied\./)
   assert.deepEqual(refused.actions, ['probe', 'probe-legacy', 'install'])
-  assert.equal(fs.files.get('C:\\Users\\kc\\.bgos-agent\\watcher\\run-hidden.vbs'), spec.files[0]!.content)
-  assert.equal(fs.files.get('C:\\Users\\kc\\.bgos-agent\\watcher\\install-task.ps1'), spec.files[1]!.content)
+  assert.equal(fs.files.get('C:\\Users\\user\\.bgos-agent\\watcher\\run-hidden.vbs'), spec.files[0]!.content)
+  assert.equal(fs.files.get('C:\\Users\\user\\.bgos-agent\\watcher\\install-task.ps1'), spec.files[1]!.content)
   const fine = taskScriptExec()
   const ok = await installWatcherService(spec, { exec: fine.exec, fs })
   assert.equal(ok.ok, true, ok.message)
@@ -607,7 +607,7 @@ test('installWatcherService: a file write failure is reported before any command
 test('uninstallWatcherService: stop + uninstall commands (failures recorded, never fatal), then service files removed', async () => {
   const spec = watcherServiceSpec({ platform: 'linux', ...POSIX })
   const unit = `bgos-watcher-home-${POSIX_ID}`
-  const fs = memoryFs({ [`/home/kc/.config/systemd/user/${unit}.service`]: 'x' })
+  const fs = memoryFs({ [`/home/user/.config/systemd/user/${unit}.service`]: 'x' })
   const calls: string[] = []
   const exec = async (_file: string, args: readonly string[]) => {
     calls.push(args.join(' '))
@@ -618,8 +618,8 @@ test('uninstallWatcherService: stop + uninstall commands (failures recorded, nev
   assert.equal(result.ok, true)
   const show = '--user show --property=LoadState,ActiveState,FragmentPath,WorkingDirectory,Environment'
   assert.deepEqual(calls, [`${show} ${unit}`, `--user stop ${unit}`, `--user disable --now ${unit}`, '--user daemon-reload', `${show} bgos-watcher`])
-  assert.equal(fs.files.has(`/home/kc/.config/systemd/user/${unit}.service`), false)
-  assert.deepEqual(result.removed, [`/home/kc/.config/systemd/user/${unit}.service`])
+  assert.equal(fs.files.has(`/home/user/.config/systemd/user/${unit}.service`), false)
+  assert.deepEqual(result.removed, [`/home/user/.config/systemd/user/${unit}.service`])
 })
 
 // -- credentials ---------------------------------------------------------------------------------
@@ -628,44 +628,44 @@ const CREDS = { pairingId: 77, token: 'bgp_' + 'a'.repeat(40), backendUrl: 'http
 
 test('writeWatcherCredentials: exact JSON, mode 0600, returns the path; readWatcherCredentials round trips', () => {
   const fs = memoryFs()
-  const path = writeWatcherCredentials('/home/kc', CREDS, fs)
-  assert.equal(path, '/home/kc/.bgos-agent/watcher/credentials.json')
+  const path = writeWatcherCredentials('/home/user', CREDS, fs)
+  assert.equal(path, '/home/user/.bgos-agent/watcher/credentials.json')
   assert.equal(fs.files.get(path), `${JSON.stringify(CREDS, null, 2)}\n`)
   assert.equal(fs.modes.get(path), 0o600)
-  assert.deepEqual(readWatcherCredentials('/home/kc', fs), CREDS)
+  assert.deepEqual(readWatcherCredentials('/home/user', fs), CREDS)
 })
 
 test('writeWatcherCredentials: refuses incomplete credentials (no half-written secret file)', () => {
   const fs = memoryFs()
-  assert.throws(() => writeWatcherCredentials('/home/kc', { ...CREDS, token: '' }, fs), /token/)
-  assert.throws(() => writeWatcherCredentials('/home/kc', { ...CREDS, backendUrl: '' }, fs), /backendUrl/)
-  assert.throws(() => writeWatcherCredentials('/home/kc', { ...CREDS, machineId: '' }, fs), /machineId/)
-  assert.throws(() => writeWatcherCredentials('/home/kc', { ...CREDS, pairingId: 'x' }, fs), /pairingId/)
+  assert.throws(() => writeWatcherCredentials('/home/user', { ...CREDS, token: '' }, fs), /token/)
+  assert.throws(() => writeWatcherCredentials('/home/user', { ...CREDS, backendUrl: '' }, fs), /backendUrl/)
+  assert.throws(() => writeWatcherCredentials('/home/user', { ...CREDS, machineId: '' }, fs), /machineId/)
+  assert.throws(() => writeWatcherCredentials('/home/user', { ...CREDS, pairingId: 'x' }, fs), /pairingId/)
   assert.equal(fs.files.size, 0)
 })
 
 test('readWatcherCredentials: null for absent, junk, or incomplete; a numeric-string pairingId is kept as given', () => {
-  assert.equal(readWatcherCredentials('/home/kc', memoryFs()), null)
-  assert.equal(readWatcherCredentials('/home/kc', memoryFs({ '/home/kc/.bgos-agent/watcher/credentials.json': 'junk' })), null)
+  assert.equal(readWatcherCredentials('/home/user', memoryFs()), null)
+  assert.equal(readWatcherCredentials('/home/user', memoryFs({ '/home/user/.bgos-agent/watcher/credentials.json': 'junk' })), null)
   assert.equal(
-    readWatcherCredentials('/home/kc', memoryFs({ '/home/kc/.bgos-agent/watcher/credentials.json': JSON.stringify({ ...CREDS, token: 1 }) })),
+    readWatcherCredentials('/home/user', memoryFs({ '/home/user/.bgos-agent/watcher/credentials.json': JSON.stringify({ ...CREDS, token: 1 }) })),
     null,
   )
   assert.deepEqual(
-    readWatcherCredentials('/home/kc', memoryFs({ '/home/kc/.bgos-agent/watcher/credentials.json': JSON.stringify({ ...CREDS, pairingId: '77' }) })),
+    readWatcherCredentials('/home/user', memoryFs({ '/home/user/.bgos-agent/watcher/credentials.json': JSON.stringify({ ...CREDS, pairingId: '77' }) })),
     { ...CREDS, pairingId: '77' },
   )
 })
 
 test('applyWin32CredentialsAcl: the exact icacls argv from bgos-pair (inheritance:r + grant:r user:F), reported honestly', async () => {
   const { calls, exec } = recordingExec()
-  const ok = await applyWin32CredentialsAcl('C:\\Users\\kc\\.bgos-agent\\watcher\\credentials.json', { username: 'kc', exec })
+  const ok = await applyWin32CredentialsAcl('C:\\Users\\user\\.bgos-agent\\watcher\\credentials.json', { username: 'user', exec })
   assert.deepEqual(ok, { ok: true, message: 'locked to your Windows user' })
   assert.deepEqual(calls, [
-    { file: 'icacls', args: ['C:\\Users\\kc\\.bgos-agent\\watcher\\credentials.json', '/inheritance:r', '/grant:r', 'kc:F'] },
+    { file: 'icacls', args: ['C:\\Users\\user\\.bgos-agent\\watcher\\credentials.json', '/inheritance:r', '/grant:r', 'user:F'] },
   ])
   const denied = recordingExec({ icacls: { code: 5, stderr: 'Access is denied.' } })
-  const bad = await applyWin32CredentialsAcl('C:\\x', { username: 'kc', exec: denied.exec })
+  const bad = await applyWin32CredentialsAcl('C:\\x', { username: 'user', exec: denied.exec })
   assert.equal(bad.ok, false)
   assert.match(bad.message, /UNPROTECTED.*Access is denied/)
   const noUser = await applyWin32CredentialsAcl('C:\\x', { username: '', exec })
@@ -676,30 +676,30 @@ test('applyWin32CredentialsAcl: the exact icacls argv from bgos-pair (inheritanc
 // -- the user's own directories lead the service PATH (board row 84296679) ----------------------
 
 test('servicePath: ~/.local/bin and ~/.bun/bin come before /usr/local/bin, so a stale system claude never shadows the native one', () => {
-  // kc-server, 2026-10-12: /usr/local/bin/claude 2.1.22 sat ahead of ~/.local/bin/claude, the
+  // server-a, 2026-10-12: /usr/local/bin/claude 2.1.22 sat ahead of ~/.local/bin/claude, the
   // keep-alive reinstall baked it, and five agents crash-looped about 420 times.
-  const parts = servicePath('/home/kc').split(':')
-  assert.ok(parts.indexOf('/home/kc/.local/bin') >= 0)
-  assert.ok(parts.indexOf('/home/kc/.local/bin') < parts.indexOf('/usr/local/bin'))
-  assert.ok(parts.indexOf('/home/kc/.bun/bin') < parts.indexOf('/usr/local/bin'))
+  const parts = servicePath('/home/user').split(':')
+  assert.ok(parts.indexOf('/home/user/.local/bin') >= 0)
+  assert.ok(parts.indexOf('/home/user/.local/bin') < parts.indexOf('/usr/local/bin'))
+  assert.ok(parts.indexOf('/home/user/.bun/bin') < parts.indexOf('/usr/local/bin'))
   assert.ok(parts.indexOf('/usr/local/bin') < parts.indexOf('/usr/bin'))
 })
 
 test('servicePath: a directory is listed once even when it is found and is also a default', () => {
-  const parts = servicePath('/home/kc', ['/home/kc/.local/bin', '/usr/local/bin', '/opt/x/bin']).split(':')
+  const parts = servicePath('/home/user', ['/home/user/.local/bin', '/usr/local/bin', '/opt/x/bin']).split(':')
   assert.equal(new Set(parts).size, parts.length)
   assert.equal(parts[0], '/opt/x/bin')
 })
 
-// -- the baked PATH is correct for its OS (board row 84296679, Nicole: /opt/homebrew/bin on Linux) --------------
+// -- the baked PATH is correct for its OS (board row 84296679: /opt/homebrew/bin on Linux) --------------
 
 test('servicePath: /opt/homebrew/bin is on a macOS service PATH and never on a Linux one', () => {
-  assert.ok(servicePath('/home/kc', [], 'darwin').split(':').includes('/opt/homebrew/bin'))
-  assert.equal(servicePath('/home/kc', [], 'linux').split(':').includes('/opt/homebrew/bin'), false)
+  assert.ok(servicePath('/home/user', [], 'darwin').split(':').includes('/opt/homebrew/bin'))
+  assert.equal(servicePath('/home/user', [], 'linux').split(':').includes('/opt/homebrew/bin'), false)
   // The user's own and the shared system directories are on both.
   for (const platform of ['darwin', 'linux']) {
-    const parts = servicePath('/home/kc', [], platform).split(':')
-    for (const dir of ['/home/kc/.local/bin', '/usr/local/bin', '/usr/bin', '/bin']) assert.ok(parts.includes(dir), `${platform} ${dir}`)
+    const parts = servicePath('/home/user', [], platform).split(':')
+    for (const dir of ['/home/user/.local/bin', '/usr/local/bin', '/usr/bin', '/bin']) assert.ok(parts.includes(dir), `${platform} ${dir}`)
   }
 })
 

@@ -118,8 +118,8 @@ function machine() {
           `    <key>PATH</key><string>${path}</string>`,
           `    <key>HOME</key><string>${x(home)}</string>`,
           '    <key>TERM</key><string>xterm-256color</string>',
-          '    <key>USER</key><string>kc</string>',
-          '    <key>LOGNAME</key><string>kc</string>',
+          '    <key>USER</key><string>user</string>',
+          '    <key>LOGNAME</key><string>user</string>',
           '    <key>CLAUDE_CODE_ENABLE_TODO_TOOLS</key><string>1</string>',
           '  </dict>',
           '</dict>',
@@ -145,8 +145,8 @@ function machine() {
           `Environment=PATH=${path}`,
           `Environment=HOME=${home}`,
           'Environment=TERM=xterm-256color',
-          'Environment=USER=kc',
-          'Environment=LOGNAME=kc',
+          'Environment=USER=user',
+          'Environment=LOGNAME=user',
           'Environment=CLAUDE_CODE_ENABLE_TODO_TOOLS=1',
           'StandardOutput=journal',
           'StandardError=journal',
@@ -162,14 +162,14 @@ function machine() {
     const r = spawnSync(BASH!, [agentBin, ...args], {
       encoding: 'utf8',
       timeout: 30_000,
-      env: { HOME: home, USER: 'kc', LOGNAME: 'kc', NO_COLOR: '1', PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin` },
+      env: { HOME: home, USER: 'user', LOGNAME: 'user', NO_COLOR: '1', PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin` },
     })
     return { status: r.status, out: `${r.stdout}\n${r.stderr}` }
   }
   /** The same command in the background: resolves with its exit code and output when it ends. */
   const start = (args: string[]) => {
     const child = spawn(BASH!, [agentBin, ...args], {
-      env: { HOME: home, USER: 'kc', LOGNAME: 'kc', NO_COLOR: '1', PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin` },
+      env: { HOME: home, USER: 'user', LOGNAME: 'user', NO_COLOR: '1', PATH: `${shims}:/usr/bin:/bin:/usr/sbin:/sbin` },
     })
     let out = ''
     child.stdout.on('data', (d) => (out += String(d)))
@@ -337,7 +337,7 @@ test('status names a crash loop: an installed, loaded unit is not an agent that 
   t.after(m.cleanup)
   mkdirSync(m.state, { recursive: true })
   writeFileSync(join(m.state, 'supervisor-generation'), '2\n')
-  // kc-server: claude 2.1.22 exited rc=1 at once on every launch, about 420 times.
+  // server-a: claude 2.1.22 exited rc=1 at once on every launch, about 420 times.
   writeFileSync(
     join(m.state, 'launch-status'),
     "2026-10-12 10:41:03 outcome=exited-during-startup answered=[] screen=\"error: unknown option '--dangerously-load-development-channels'\" rc=1\n",

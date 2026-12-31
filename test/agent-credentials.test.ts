@@ -465,7 +465,7 @@ test('BGOS_CREDENTIALS_PATH overrides the default pairing credentials path', () 
   assert.equal(
     resolveCredentialsPath({
       env: { BGOS_CREDENTIALS_PATH: '/agents/888/credentials.json' },
-      defaultPath: '/home/kc/.bgos-agent/credentials.json',
+      defaultPath: '/home/user/.bgos-agent/credentials.json',
     }),
     '/agents/888/credentials.json',
   )
@@ -475,10 +475,10 @@ test('credentials path keeps the existing default when no override is set', () =
   assert.equal(
     resolveCredentialsPath({
       env: {},
-      defaultPath: '/home/kc/.bgos-agent/credentials.json',
+      defaultPath: '/home/user/.bgos-agent/credentials.json',
       exists: () => true,
     }),
-    '/home/kc/.bgos-agent/credentials.json',
+    '/home/user/.bgos-agent/credentials.json',
   )
 })
 
@@ -487,8 +487,8 @@ test('credentials path keeps the existing default when no override is set', () =
 test('per-assistant credentials file is preferred when it exists for the configured id', () => {
   // Built the way server.ts builds the default (joinPath(homedir(), ...)), so the fixture
   // and the per-assistant path the lib joins share one separator on every host.
-  const defaultPath = join('/home/kc', '.bgos-agent', 'credentials.json')
-  const perAssistant = join('/home/kc', '.bgos-agent', 'credentials-871.json')
+  const defaultPath = join('/home/user', '.bgos-agent', 'credentials.json')
+  const perAssistant = join('/home/user', '.bgos-agent', 'credentials-871.json')
   assert.equal(
     resolveCredentialsPath({
       env: { BGOS_ASSISTANT_ID: '871' },
@@ -500,7 +500,7 @@ test('per-assistant credentials file is preferred when it exists for the configu
 })
 
 test('legacy single credentials file still resolves when no per-assistant file exists (fleet backward compat)', () => {
-  // Mirrors kc-server TODAY: Guru (872) authenticates off the legacy
+  // Mirrors server-a TODAY: agent 872 authenticates off the legacy
   // ~/.bgos-agent/credentials.json with no BGOS_CREDENTIALS_PATH and no
   // per-assistant file; this machine's assistant 900 is the identical shape.
   // If this fallback regresses, those agents silently drop to api-key.
@@ -508,11 +508,11 @@ test('legacy single credentials file still resolves when no per-assistant file e
   // finding 4; another agent's legacy file is never read for 872).
   const path = resolveCredentialsPath({
     env: { BGOS_ASSISTANT_ID: '872' },
-    defaultPath: '/home/kc/.bgos-agent/credentials.json',
-    exists: (p: string) => p === '/home/kc/.bgos-agent/credentials.json',
-    readText: (p: string) => (p === '/home/kc/.bgos-agent/credentials.json' ? JSON.stringify({ assistantId: 872, pairingToken: 'pair_secret' }) : null),
+    defaultPath: '/home/user/.bgos-agent/credentials.json',
+    exists: (p: string) => p === '/home/user/.bgos-agent/credentials.json',
+    readText: (p: string) => (p === '/home/user/.bgos-agent/credentials.json' ? JSON.stringify({ assistantId: 872, pairingToken: 'pair_secret' }) : null),
   })
-  assert.equal(path, '/home/kc/.bgos-agent/credentials.json')
+  assert.equal(path, '/home/user/.bgos-agent/credentials.json')
   const auth = resolveAuth({
     env: { BGOS_ASSISTANT_ID: '872' },
     creds: {
@@ -534,10 +534,10 @@ test('legacy file with no configured assistant id keeps resolving (single-agent 
   assert.equal(
     resolveCredentialsPath({
       env: {},
-      defaultPath: '/home/kc/.bgos-agent/credentials.json',
+      defaultPath: '/home/user/.bgos-agent/credentials.json',
       exists: () => true,
     }),
-    '/home/kc/.bgos-agent/credentials.json',
+    '/home/user/.bgos-agent/credentials.json',
   )
 })
 
@@ -545,7 +545,7 @@ test('BGOS_CREDENTIALS_PATH wins outright over an existing per-assistant file', 
   assert.equal(
     resolveCredentialsPath({
       env: { BGOS_CREDENTIALS_PATH: '/agents/871/credentials.json', BGOS_ASSISTANT_ID: '871' },
-      defaultPath: '/home/kc/.bgos-agent/credentials.json',
+      defaultPath: '/home/user/.bgos-agent/credentials.json',
       exists: () => true,
     }),
     '/agents/871/credentials.json',
@@ -556,15 +556,15 @@ test('unsubstituted assistant id placeholder never selects a per-assistant path'
   assert.equal(
     resolveCredentialsPath({
       env: { BGOS_ASSISTANT_ID: '${user_config.assistant_id}' },
-      defaultPath: '/home/kc/.bgos-agent/credentials.json',
+      defaultPath: '/home/user/.bgos-agent/credentials.json',
       exists: () => true,
     }),
-    '/home/kc/.bgos-agent/credentials.json',
+    '/home/user/.bgos-agent/credentials.json',
   )
 })
 
 test('read order in lib and the bgos-pair mirror never drift apart', () => {
-  const home = '/home/kc'
+  const home = '/home/user'
   // Exactly what server.ts passes (joinPath(homedir(), '.bgos-agent', 'credentials.json')),
   // which is also what the mirror joins from home: one spelling on every host.
   const defaultPath = join(home, '.bgos-agent', 'credentials.json')
@@ -653,9 +653,9 @@ test('a mismatch-rejected pairing file surfaces rejection info with both ids', (
     fileAssistantId: '872',
     configuredAssistantId: '871',
   })
-  const warn = formatPairingRejection(auth, '/home/kc/.bgos-agent/credentials.json')
+  const warn = formatPairingRejection(auth, '/home/user/.bgos-agent/credentials.json')
   assert.ok(warn, 'rejection warn must be non-null')
-  assert.match(String(warn), /\/home\/kc\/\.bgos-agent\/credentials\.json/)
+  assert.match(String(warn), /\/home\/user\/\.bgos-agent\/credentials\.json/)
   assert.match(String(warn), /IGNORED/)
   assert.match(String(warn), /872/)
   assert.match(String(warn), /871/)
@@ -861,7 +861,7 @@ function stubHost(opts: {
 
 // Joined, as server.ts joins the real default from homedir(): stubHost registers its files
 // with join(), and dirname(DEFAULT_PATH) must be AGENT_DIR in the host's own spelling.
-const AGENT_DIR = join('/home/kc', '.bgos-agent')
+const AGENT_DIR = join('/home/user', '.bgos-agent')
 const DEFAULT_PATH = join(AGENT_DIR, 'credentials.json')
 
 test('selection: BGOS_CREDENTIALS_PATH override wins as ok/env-path', () => {
@@ -1159,7 +1159,7 @@ test('every identity call site uses the SAME directory', () => {
   }
 })
 
-// 2026-08-29. Mark (888) found a 12-agent Windows host where identity rested
+// 2026-08-29. Agent 888 found a 12-agent Windows host where identity rested
 // entirely on BGOS_ASSISTANT_ID in each agent's .mcp.json: twelve credential
 // files, zero folder pins. It boots perfectly and its log is indistinguishable
 // from a robust host's. Strip the env pin and the resolver refuses, and the

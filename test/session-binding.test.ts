@@ -488,8 +488,8 @@ test('binder: a custom claudeHome (CLAUDE_CONFIG_DIR) and the agent folder find 
   const root = scratchDir('binder-config-dir-')
   const home = join(root, 'home')
   const configDir = join(root, 'claude-config')
-  const agentFolder = '/home/kc/agents/vexa'
-  const pluginCache = '/home/kc/.claude/plugins/cache/hoai-marketplace/hoai/0.62.0'
+  const agentFolder = '/home/user/agents/agent-q'
+  const pluginCache = '/home/user/.claude/plugins/cache/hoai-marketplace/hoai/0.62.0'
   const projectDir = join(configDir, 'projects', mungeCwd(agentFolder))
   mkdirSync(projectDir, { recursive: true })
   const sid = '8c1f2d3e-4a5b-4c6d-8e7f-901234567890'
@@ -593,7 +593,7 @@ test('server.ts builds the usage tracker and the resting watcher from the agent 
 test('the usage tracker finds the agent transcript under a custom config dir, and not from the plugin cache', () => {
   const root = scratchDir('readers-config-dir-')
   const configDir = join(root, 'claude-config')
-  const agentFolder = '/home/kc/agents/vexa'
+  const agentFolder = '/home/user/agents/agent-q'
   const projectDir = join(configDir, 'projects', mungeCwd(agentFolder))
   mkdirSync(projectDir, { recursive: true })
   const transcript = join(projectDir, '8c1f2d3e-4a5b-4c6d-8e7f-901234567890.jsonl')
@@ -604,7 +604,7 @@ test('the usage tracker finds the agent transcript under a custom config dir, an
   assert.ok(report, 'the tracker reads the agent transcript')
   assert.equal(report.inputTokens, 50_000)
   // The plugin cache under ~/.claude names a dir with nothing in it.
-  const before = new UsageTracker('/home/kc/.claude/plugins/cache/hoai/0.62.0', join(root, 'home', '.claude'))
+  const before = new UsageTracker('/home/user/.claude/plugins/cache/hoai/0.62.0', join(root, 'home', '.claude'))
   assert.equal(before.collect({}), null)
 })
 

@@ -1,6 +1,6 @@
 /**
  * The REAL server.ts, booted as the marketplace plugin's copy under a stand-in
- * `claude`, answers a duplicate with a notice and nothing else (kc-server,
+ * `claude`, answers a duplicate with a notice and nothing else (server-a,
  * 2026-10-13).
  *
  * What is real: `bun server.ts` from a copy of this checkout placed where

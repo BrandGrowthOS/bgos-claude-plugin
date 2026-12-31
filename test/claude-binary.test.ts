@@ -1,6 +1,6 @@
 /**
  * lib/claude-binary.mjs and bin/hoai-select-claude.mjs: which `claude` an
- * always-on install may bake (board row 84296679, kc-server, 2026-10-12).
+ * always-on install may bake (board row 84296679, server-a, 2026-10-12).
  *
  * A stale /usr/local/bin/claude 2.1.22 led the watcher's service PATH, the
  * keep-alive reinstall baked it, and five agents crash-looped about 420 times
@@ -99,7 +99,7 @@ test('chooseClaude: the stale one FIRST on PATH is stepped over and named, the n
   const home = join(root, 'home')
   const native = standIn(join(home, '.local', 'bin'), '2.1.296', 'good')
   const stale = standIn(join(root, 'usr-local-bin'), '2.1.22', 'stale')
-  // The watcher's service PATH: the system dir leads, exactly as on kc-server.
+  // The watcher's service PATH: the system dir leads, exactly as on server-a.
   const chosen = chooseClaude({ pathVar: `${dirname(stale)}:${dirname(native)}`, home })
   assert.equal(chosen.ok, true)
   if (!chosen.ok) return
@@ -141,7 +141,7 @@ test('hoai-select-claude prints one machine line and names what it skipped on st
   const code = selectMain({
     choose: () => ({
       ok: true,
-      path: '/home/kc/.local/bin/claude',
+      path: '/home/user/.local/bin/claude',
       version: '2.1.296',
       flag: 'supported',
       skipped: [{ path: '/usr/local/bin/claude', version: '2.1.22', flag: 'unsupported', detail: 'error: unknown option' }],
@@ -150,7 +150,7 @@ test('hoai-select-claude prints one machine line and names what it skipped on st
     writeErr: (s) => err.push(s),
   })
   assert.equal(code, 0)
-  assert.deepEqual(out, ['HOAI_CLAUDE_OK\t/home/kc/.local/bin/claude\t2.1.296\n'])
+  assert.deepEqual(out, ['HOAI_CLAUDE_OK\t/home/user/.local/bin/claude\t2.1.296\n'])
   assert.match(err.join(''), /skipping \/usr\/local\/bin\/claude 2\.1\.22 does not know/)
 })
 

@@ -249,7 +249,7 @@ test("every way the resolver can choose credentials is a backend route, so no ro
 })
 
 test('the coarse lock words and anything unlisted are reported as unknown, never as themselves', () => {
-  for (const junk of [...COARSE_ROUTES, 'Folder-Pin', 'folder-pin ', '', 'C:\\agents\\ares', '/home/kc/agent', null, undefined, 7, {}]) {
+  for (const junk of [...COARSE_ROUTES, 'Folder-Pin', 'folder-pin ', '', 'C:\\agents\\agent-e', '/home/user/agent', null, undefined, 7, {}]) {
     assert.equal(lib.reportedIdentityRoute?.(junk), 'unknown', String(junk))
   }
 })
@@ -284,7 +284,7 @@ test('a backend URL that already ends in /api/v1, or carries a trailing slash, s
   assert.deepEqual(backend.requests.map((r) => r.path), ['/api/v1/integrations/stand-downs', '/api/v1/integrations/stand-downs'])
 })
 
-test("Data's rule: a report never sends pin, env or elimination as a route, nor a key outside the list, whatever route it is handed", async () => {
+test("the reviewer's rule: a report never sends pin, env or elimination as a route, nor a key outside the list, whatever route it is handed", async () => {
   const backend = await startBackend()
   for (const route of [...BACKEND_ROUTES, ...COARSE_ROUTES, 'junk', undefined]) {
     await reporterFor(backend, { route }).report('passive_at_boot', 'boot')
@@ -373,7 +373,7 @@ test('settleWithin lets an exit wait for the report, never past its deadline, an
   await lib.settleWithin(new Promise(() => {}), 200)
   assert.ok(Date.now() - t < 1000 && Date.now() - t >= 150, 'a report that never settles is waited for 200 ms')
   t = Date.now()
-  await lib.settleWithin(Promise.reject(new Error('C:\\Users\\karim boom')), 2000)
+  await lib.settleWithin(Promise.reject(new Error('C:\\Users\\winuser boom')), 2000)
   assert.ok(Date.now() - t < 200, 'a rejection releases at once')
   t = Date.now()
   await lib.settleWithin(settle(20), 2000)
@@ -383,7 +383,7 @@ test('settleWithin lets an exit wait for the report, never past its deadline, an
 test('a report never throws, even when every provider does', async () => {
   const backend = await startBackend()
   const boom = () => {
-    throw new Error('C:\\Users\\karim\\.bgos-agent\\credentials.json unreadable')
+    throw new Error('C:\\Users\\winuser\\.bgos-agent\\credentials.json unreadable')
   }
   for (const over of [{ credentials: boom }, { machineId: boom }, { pluginVersion: boom }, { log: boom }]) {
     const r = reporterFor(backend, over)
@@ -414,7 +414,7 @@ test('a site with no pairing credentials sends nothing: no credentials, an empty
 test('a value the backend would refuse is never sent: no machine id, a bad version, a reason or phase off the list', async () => {
   const backend = await startBackend()
   await reporterFor(backend, { machineId: () => '' }).report('lock_lost', 'run')
-  await reporterFor(backend, { machineId: () => 'C:\\Users\\karim' }).report('lock_lost', 'run')
+  await reporterFor(backend, { machineId: () => 'C:\\Users\\winuser' }).report('lock_lost', 'run')
   await reporterFor(backend, { pluginVersion: () => null }).report('lock_lost', 'run')
   await reporterFor(backend, { pluginVersion: () => '0.65.3-' + 'x'.repeat(40) }).report('lock_lost', 'run')
   await reporterFor(backend).report('lock_lost because C:\\agents', 'run')
@@ -425,7 +425,7 @@ test('a value the backend would refuse is never sent: no machine id, a bad versi
 // ── Nothing but tokens, in the body and in the log ──────────────────────────
 
 test('no folder, path, pid, session id, error text or token in any body or log line', async () => {
-  const secrets = [TOKEN, 'karim', 'C:\\', '/home/', 'unreadable', 'refused', 'statusCode']
+  const secrets = [TOKEN, 'winuser', 'C:\\', '/home/', 'unreadable', 'refused', 'statusCode']
   const lines: string[] = []
   for (const mode of ['validate', 400, 401, 500, 'hang'] as Mode[]) {
     const backend = await startBackend(mode)
@@ -542,7 +542,7 @@ test('the exit sender gets the token on stdin, never on its command line, and ne
 test('an exit report that cannot even start its sender never throws', () => {
   const r = reporterFor({ url: 'http://127.0.0.1:9' }, { execPath: 'E:\\nowhere\\missing-runtime.exe' })
   r.reportSync('exit_uncaught', 'run')
-  const s = reporterFor({ url: 'http://127.0.0.1:9' }, { spawnSyncImpl: () => { throw new Error('C:\\Users\\karim spawn') } })
+  const s = reporterFor({ url: 'http://127.0.0.1:9' }, { spawnSyncImpl: () => { throw new Error('C:\\Users\\winuser spawn') } })
   s.reportSync('exit_uncaught', 'run')
   assert.deepEqual([...r.logs, ...s.logs], [
     'stand-down exit_uncaught (run) could not be sent, not retried',
@@ -597,7 +597,7 @@ test('the heartbeat env carries the fine identity route and homeConfirmed, and o
   }
 })
 
-test("Data's rule on the heartbeat: the beat sends the fine route, never a coarse word, and no env key the backend does not declare", async () => {
+test("the reviewer's rule on the heartbeat: the beat sends the fine route, never a coarse word, and no env key the backend does not declare", async () => {
   const root = fileURLToPath(new URL('..', import.meta.url))
   const bodies: Array<Record<string, any>> = []
   for (const [identityRoute, homeConfirmed] of [

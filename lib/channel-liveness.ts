@@ -27,7 +27,7 @@
  * WHY THE PASSIVE SIGNAL ALONE WAS WRONG (2026-08-26, Observer/930). Silence
  * is a CORRECT outcome here, and we ship it as one twice over: the
  * reply-overdue nudge itself ends "If you intended to stay silent, ignore
- * this notification", and most watch-style standing orders end "tell KC only
+ * this notification", and most watch-style standing orders end "tell the owner only
  * if blocked". So the daemon invited silence and then read silence as proof
  * of a broken install. Observer received its 00:30 wake, worked for 7m37s,
  * correctly stood down without calling a bgos tool, and at 00:38 was told in
@@ -49,7 +49,7 @@
  * backlog and redelivers it. That direction is safe: its failure mode on a
  * healthy-but-quiet session is one duplicate batch, not a false accusation.
  *
- * Semantics confirmed by Data (2026-08-22, oneclick handoff reply 1):
+ * Semantics confirmed by the reviewer (2026-08-22, oneclick handoff reply 1):
  * at-least-once is the intended contract, a duplicate beats a silent loss.
  * The redelivery CAP is structural rather than a counter: within one
  * process the in-memory cursor dedups every poll (no notification loops),
@@ -72,7 +72,7 @@
  * this session hearing us NOW", which is the question the deaf-session
  * decision and the heartbeat's unresponsive report actually ask.
  *
- * WHY THE LATCH ALONE WAS WRONG (2026-09-12, Data/900). A latch that only
+ * WHY THE LATCH ALONE WAS WRONG (2026-09-12, agent 900). A latch that only
  * flips one way cannot see a session that was live and then stopped. 900's
  * session made its last bgos tool call at 07:49Z (a reply) and was then
  * wedged by a queued /exit; the daemon stayed connected and heartbeating for
@@ -380,7 +380,7 @@ export function deafNoticeChat(input: {
  * scheduler wake card is not one: it is a notification the backend writes to
  * the agent's own chat (`sender='system'`, `message_type='event'`), and its
  * body routinely ENDS by asking for silence. The hourly board-check wake says
- * "Tell KC in 1048 only if blocked"; a watch-style standing order says the
+ * "Tell the owner in 1048 only if blocked"; a watch-style standing order says the
  * same. Arming an overdue tracker on it means that four minutes after every
  * such wake the daemon tells the agent to reply to a notification that just
  * told it not to.

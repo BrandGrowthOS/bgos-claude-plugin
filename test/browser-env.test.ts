@@ -40,10 +40,10 @@ import { scratchDir } from './helpers/scratch-dirs.ts'
 const FIXTURE: Record<string, string> = {
   // What a process needs.
   PATH: '/usr/local/bin:/usr/bin:/bin',
-  HOME: '/Users/kc',
+  HOME: '/Users/user',
   TMPDIR: '/var/folders/xy/T/',
-  USER: 'kc',
-  LOGNAME: 'kc',
+  USER: 'user',
+  LOGNAME: 'user',
   LANG: 'en_US.UTF-8',
   LC_ALL: 'en_US.UTF-8',
   TZ: 'Asia/Dubai',
@@ -59,7 +59,7 @@ const FIXTURE: Record<string, string> = {
   CLAUDE_CODE_MESSAGING_TOKEN: 'marker-messaging',
   // Desktop session: only for a browser that is shown, on linux.
   DISPLAY: ':0',
-  XAUTHORITY: '/home/kc/.Xauthority',
+  XAUTHORITY: '/home/user/.Xauthority',
   DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
   XDG_RUNTIME_DIR: '/run/user/1000',
   // Host settings (only the host gets them).
@@ -81,7 +81,7 @@ const FIXTURE: Record<string, string> = {
   HOMEBREW_PREFIX: '/opt/homebrew',
   LANGSMITH_ENDPOINT: 'https://example.test',
   TZDIR: '/tmp/zoneinfo',
-  USERNAME: 'kc',
+  USERNAME: 'user',
   TEMPLATE_DIR: '/tmp/templates',
   PATH_TRANSLATED: '/tmp/x',
 }
@@ -126,7 +126,7 @@ test('a shown Chrome on linux also gets the display and the session, a headless 
 })
 
 test('on windows the system folders pass, matched whatever their case', () => {
-  const win = { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', USERPROFILE: 'C:\\Users\\kc', LOCALAPPDATA: 'C:\\Users\\kc\\AppData\\Local', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', SSH_AUTH_SOCK: '\\\\.\\pipe\\openssh-ssh-agent', GH_PAT: 'marker' }
+  const win = { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', USERPROFILE: 'C:\\Users\\user', LOCALAPPDATA: 'C:\\Users\\user\\AppData\\Local', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', SSH_AUTH_SOCK: '\\\\.\\pipe\\openssh-ssh-agent', GH_PAT: 'marker' }
   const out = chromeEnv(win, { platform: 'win32' })
   assert.deepEqual(Object.keys(out).sort(), ['LOCALAPPDATA', 'Path', 'ProgramFiles(x86)', 'SystemRoot', 'USERPROFILE'])
 })
@@ -135,7 +135,7 @@ test('the OneDrive folders reach the host, whose kept downloads guard refuses th
   // HOAI board row 67562770: a kept download must never sit in a synced
   // folder, and only these variables say where OneDrive is (a business
   // folder is "OneDrive - <Org>", which no fixed path under the home finds).
-  const win = { Path: 'C:\\Windows', USERPROFILE: 'C:\\Users\\kc', OneDrive: 'C:\\Users\\kc\\OneDrive', OneDriveConsumer: 'C:\\Users\\kc\\OneDrive', OneDriveCommercial: 'D:\\OneDrive - Org', GH_PAT: 'marker' }
+  const win = { Path: 'C:\\Windows', USERPROFILE: 'C:\\Users\\user', OneDrive: 'C:\\Users\\user\\OneDrive', OneDriveConsumer: 'C:\\Users\\user\\OneDrive', OneDriveCommercial: 'D:\\OneDrive - Org', GH_PAT: 'marker' }
   const host = hostEnv(win, { platform: 'win32' })
   for (const name of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) {
     assert.equal(host[name], (win as Record<string, string>)[name], `the host gets ${name}`)

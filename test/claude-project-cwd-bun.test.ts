@@ -31,23 +31,23 @@ function scratch(prefix: string): string {
 
 test('a folder reached through a link resolves to the real folder; a plain or missing folder stays as given', () => {
   const root = scratch('hoai-linked-bun-')
-  const real = join(root, 'agents', 'vera')
+  const real = join(root, 'agents', 'agent-d')
   mkdirSync(real, { recursive: true })
   // A junction on Windows (no privilege needed), a symlink elsewhere.
   symlinkSync(join(root, 'agents'), join(root, 'hoai-agents'), 'junction')
   cleanups.push(() => {
     try { unlinkSync(join(root, 'hoai-agents')) } catch { /* already gone */ }
   })
-  expect(claudeProjectCwd(join(root, 'hoai-agents', 'vera'))).toBe(real)
+  expect(claudeProjectCwd(join(root, 'hoai-agents', 'agent-d'))).toBe(real)
   expect(claudeProjectCwd(real)).toBe(real)
-  const missing = join(root, 'not-created', 'vera')
+  const missing = join(root, 'not-created', 'agent-d')
   expect(existsSync(missing)).toBe(false)
   expect(claudeProjectCwd(missing)).toBe(missing)
 })
 
 test.skipIf(!win)('an 8.3 short name and the drive letter stay as spelled (Windows)', () => {
   const root = scratch('hoai-short-bun-')
-  const long = join(root, 'LongFolderName', 'vera')
+  const long = join(root, 'LongFolderName', 'agent-d')
   mkdirSync(long, { recursive: true })
   const lowerDrive = long.replace(/^[A-Z]:/, (drive) => drive.toLowerCase())
   expect(lowerDrive).not.toBe(long)

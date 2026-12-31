@@ -1,5 +1,5 @@
 /**
- * Remote compact capability detection resilience (peer-871-3): on kc-server
+ * Remote compact capability detection resilience (peer-871-3): on server-a
  * a normal relaunch concluded "remote compact capability OFF" where the
  * identical setup previously printed ON with a tmux target - a startup race
  * where detection runs before the tmux pane is queryable. The detection now
@@ -80,7 +80,7 @@ test('success on attempt 2 resolves ON and the log line says detection succeeded
 })
 
 test('a target that only becomes resolvable on a later attempt still turns ON', async () => {
-  // The kc-server shape: at attempt 1 nothing resolves; by attempt 3 it does.
+  // The server-a shape: at attempt 1 nothing resolves; by attempt 3 it does.
   let attempt = 0
   const outcome = await detectCompactCapability({
     resolveTarget: () => (++attempt >= 3 ? TARGET : null),

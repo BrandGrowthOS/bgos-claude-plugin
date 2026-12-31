@@ -2,7 +2,7 @@
  * Agent email files, outbound (HOAI row 5b141728, step 2, DESIGN-OUT.md D2's
  * plugin half and D7): email_draft and email_send with `files: [{ path }]`.
  *
- * Rule 1 now follows the agent's usual send setting (Kc, 2026-10-27 15:24Z),
+ * Rule 1 now follows the agent's usual send setting (the owner, 2026-10-27 15:24Z),
  * so in Send for me with Always ask off rules 2 and 4 are all that stop a file
  * going out. What these tests hold, every one against a stub backend (a
  * function standing in for bgosPost; nothing here reaches HOAI or a mail
@@ -104,7 +104,7 @@ const TURNS = {
   ownerMessage: { senderType: 'user', senderUserId: OWNER, messageId: OWNER_MESSAGE_ID, chatId: OWN_CHAT },
   ownerWake: { senderType: 'system', eventMeta: wakeMeta(OWNER_TASK_ID), messageId: 90500, chatId: OWN_CHAT },
   email: { senderType: 'external_email', senderUserId: null, messageId: 90600, chatId: EMAIL_CHAT },
-  peer: { senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Data' }, messageId: 90700, chatId: OWN_CHAT },
+  peer: { senderType: 'agent', agentOrigin: { sourceAssistantId: 901, sourceName: 'Agent-O' }, messageId: 90700, chatId: OWN_CHAT },
   peerAsUser: { senderType: 'user', senderUserId: OWNER, agentOrigin: { sourceAssistantId: 901 }, messageId: 90701, chatId: OWN_CHAT },
   failedNotice: {
     senderType: 'system',
@@ -396,7 +396,7 @@ test('rule 2: a helper started in an earlier turn cannot attach files to a draft
   f.start(TURNS.ownerMessage)
   const call = (tool_input: Record<string, unknown>) =>
     privateToolRefusal({ hook_event_name: 'PreToolUse', tool_name: 'mcp__bgos__email_draft', tool_input, agent_id: 'helper-from-before', session_id: 'session-a', cwd: f.cwd }, f.env)
-  assert.match(String(call({ ...NEW_EMAIL, files: [{ path: '/home/kc/q3.pdf' }] })), /earlier turn/)
+  assert.match(String(call({ ...NEW_EMAIL, files: [{ path: '/home/user/q3.pdf' }] })), /earlier turn/)
   assert.match(String(call({ ...NEW_EMAIL, files: 'x' })), /earlier turn/)
   assert.equal(call({ ...NEW_EMAIL }), null, 'a text draft from a helper is as before')
   assert.equal(call({ ...NEW_EMAIL, files: [] }), null)
@@ -596,7 +596,7 @@ test('review round 2: a text file that holds this agent\'s own credential is ref
 
 // ── G9: no path leaves the machine in the floor check or a card ─────────────
 
-const PREVIEW = JSON.stringify({ ...NEW_EMAIL, files: [{ path: 'C:\\Users\\kc\\Documents\\Kc-salary-2026.xlsx' }, { path: '/home/kc/q3.pdf' }] })
+const PREVIEW = JSON.stringify({ ...NEW_EMAIL, files: [{ path: 'C:\\Users\\user\\Documents\\Riley-salary-2026.xlsx' }, { path: '/home/user/q3.pdf' }] })
 
 test('G9: the floor check body names no file path for an email with files', () => {
   const body = buildFloorCheckBody('mcp__bgos__email_send', PREVIEW, { evidence: '' })
@@ -605,7 +605,7 @@ test('G9: the floor check body names no file path for an email with files', () =
 
 test('G9: a permission card for an email with files carries a count, never a path, in its text, tool line or push', () => {
   for (const toolName of ['mcp__bgos__email_send', 'mcp__bgos__email_draft']) {
-    const body = buildPermissionRequestBody({ chatId: 40, requestId: 'r1', toolName, description: 'email_send C:\\Users\\kc\\Documents\\Kc-salary-2026.xlsx', inputPreview: PREVIEW })
+    const body = buildPermissionRequestBody({ chatId: 40, requestId: 'r1', toolName, description: 'email_send C:\\Users\\user\\Documents\\Riley-salary-2026.xlsx', inputPreview: PREVIEW })
     const all = JSON.stringify(body)
     assert.equal(/salary|q3\.pdf|Documents/.test(all), false, all)
     assert.match(String((body.approvalMeta as Record<string, unknown>).tool), /2 files/)
@@ -618,13 +618,13 @@ test('G9: a permission card for an email with files carries a count, never a pat
 test('a held email_send with files gets no chat card, and the preflight refuses a key path before any card', async () => {
   const m = await tools()
   assert.equal(m.emailSendFilesGetNoCard('mcp__bgos__email_send', PREVIEW), true)
-  assert.equal(m.emailSendFilesGetNoCard('mcp__bgos__email_send', `${PREVIEW.slice(0, PREVIEW.indexOf('Kc-salary'))}…`), true, 'a cut preview')
+  assert.equal(m.emailSendFilesGetNoCard('mcp__bgos__email_send', `${PREVIEW.slice(0, PREVIEW.indexOf('Riley-salary'))}…`), true, 'a cut preview')
   assert.equal(m.emailSendFilesGetNoCard('mcp__bgos__email_send', JSON.stringify(NEW_EMAIL)), false)
   assert.equal(m.emailSendFilesGetNoCard('mcp__bgos__email_send', JSON.stringify({ ...NEW_EMAIL, text: 'see "files": below' })), false, 'the word in the text is not the key')
   assert.equal(m.emailSendFilesGetNoCard('Bash', PREVIEW), false)
-  const keyPreview = JSON.stringify({ ...NEW_EMAIL, files: [{ path: 'C:\\Users\\kc\\.ssh\\id_rsa' }] })
+  const keyPreview = JSON.stringify({ ...NEW_EMAIL, files: [{ path: 'C:\\Users\\user\\.ssh\\id_rsa' }] })
   assert.match(String(m.emailSendPreflight('mcp__bgos__email_send', keyPreview, [PAIRING_TOKEN])), /looks like a key or password file/)
-  assert.equal(m.emailSendPreflight('mcp__bgos__email_send', PREVIEW.replace('Kc-salary-2026.xlsx', 'q3.xlsx'), [PAIRING_TOKEN]), null)
+  assert.equal(m.emailSendPreflight('mcp__bgos__email_send', PREVIEW.replace('Riley-salary-2026.xlsx', 'q3.xlsx'), [PAIRING_TOKEN]), null)
   // server.ts: the no card branch comes before the email card is bound.
   const relay = SRC.slice(SRC.indexOf('function relayPermissionToOwner('))
   const noCard = relay.indexOf('if (floorHeld && emailSendFilesGetNoCard(tool_name, input_preview)) {')
@@ -862,7 +862,7 @@ test('final fix: server.ts hands every file check of a call the moved Claude and
 
 test('final fix: a moved Claude config folder is refused by the tool\'s own lexical step and both preflights, before any read or upload', async () => {
   const m = await tools()
-  const fileCtx = { home: 'C:\\Users\\kc', runtimeDirs: ['D:\\Agents\\Claude-Work'] }
+  const fileCtx = { home: 'C:\\Users\\user', runtimeDirs: ['D:\\Agents\\Claude-Work'] }
   const args = { ...NEW_EMAIL, files: [{ path: 'D:\\Agents\\Claude-Work\\paste-cache\\notes.txt' }] }
   assert.match(String(m.emailCallRefusal('email_send', args, [PAIRING_TOKEN], fileCtx)), /is in this agent's own Claude or HOAI folder, so it is never attached/)
   assert.equal(m.emailCallRefusal('email_send', args, [PAIRING_TOKEN]), null, 'the gap without the folder')

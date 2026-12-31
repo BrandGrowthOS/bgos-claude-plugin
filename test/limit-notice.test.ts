@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import { LIMIT_NOTICE_RETRY_MS, createLimitNoticeIntake } from '../lib/limit-notice.ts'
 
-const PATH = '/home/kc/.bgos-agent/912/limit-notice.json'
+const PATH = '/home/user/.bgos-agent/912/limit-notice.json'
 const notice = (over: Record<string, unknown> = {}) =>
   JSON.stringify({
     schemaVersion: 1,

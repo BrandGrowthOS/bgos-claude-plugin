@@ -43,7 +43,7 @@ function paired(assistantId: number | string, extra: Partial<CredentialsFile> = 
     userId: 'user_1',
     assistantId,
     pairedAt: '2026-11-01T08:00:00.000Z',
-    homeDir: '/agents/ares',
+    homeDir: '/agents/agent-e',
     homeSource: 'pairing',
     ...extra,
   }
@@ -60,7 +60,7 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
 }
 
-const ME_871 = { pairing_id: 144, user_id: 'user_1', assistants: [{ assistant_id: 871, name: 'Ares' }] }
+const ME_871 = { pairing_id: 144, user_id: 'user_1', assistants: [{ assistant_id: 871, name: 'Agent-E' }] }
 
 /** A restorer over the real file system, with the real exclusive writer and a stand in backend. */
 function rig(opts: {
@@ -224,18 +224,18 @@ test('the exclusive writer itself refuses an existing file', async () => {
 test('a file for another assistant is untouched, and never written for this one', async () => {
   const { root, dir } = tempAgentDir()
   try {
-    // Ares (871) lost its file; Iris (935) still has hers. Only 871's comes back.
+    // Agent 871 lost its file; agent 935 still has its own. Only 871's comes back.
     const ours = join(dir, 'credentials-871.json')
     const theirs = join(dir, 'credentials-935.json')
-    writeJson(theirs, paired(935, { pairingToken: 'bgp_iris_token', pairingId: 145 }))
-    const irisBefore = readFileSync(theirs)
+    writeJson(theirs, paired(935, { pairingToken: 'bgp_other_token', pairingId: 145 }))
+    const theirsBefore = readFileSync(theirs)
     const r = rig({ path: ours })
     assert.equal(await r.restorer.check(), 'restored')
-    assert.deepEqual(readFileSync(theirs), irisBefore, "the other agent's file is byte for byte the same")
+    assert.deepEqual(readFileSync(theirs), theirsBefore, "the other agent's file is byte for byte the same")
     assert.equal(JSON.parse(readFileSync(ours, 'utf8')).assistantId, 871)
 
-    // A daemon whose boot path names ANOTHER assistant (an env path pointing at Iris's file while
-    // the daemon runs as Ares) never writes it, even with a valid token.
+    // A daemon whose boot path names ANOTHER assistant (an env path pointing at agent 935's file while
+    // the daemon runs as agent 871) never writes it, even with a valid token.
     rmSync(theirs)
     const wrong = rig({ path: theirs, via: 'env-path' })
     assert.equal(wrong.restorer.eligible, false, 'never poll a different assistant’s file')
@@ -300,7 +300,7 @@ test('the restored body keeps a home confirmed after boot, and never takes field
   const auth = resolveAuth({ env: {}, creds: paired(871, { homeDir: '', homeSource: undefined }) })
   const boot = paired(871, { homeDir: '', homeSource: undefined })
   // Seen on disk after boot: the same pairing, with a home a pinned start confirmed.
-  const seen = paired(871, { homeDir: '/agents/ares', homeSource: 'pin' })
+  const seen = paired(871, { homeDir: '/agents/agent-e', homeSource: 'pin' })
   assert.equal(restoredCredentials({ bootCreds: boot, lastSeen: seen, auth }).homeSource, 'pin')
   // Seen on disk after boot: a NEWER pairing. The daemon cannot write its token, and does not mix
   // its fields with the token it holds: it writes back its own boot file.
@@ -322,12 +322,12 @@ test('a home confirmed on disk after boot survives the restore', async () => {
     const r = rig({ path, creds: boot })
     await r.restorer.check()
     // confirmHomeDir writes the pinned folder into the file while the daemon runs.
-    writeJson(path, { ...boot, homeDir: '/agents/ares', homeSource: 'pin' })
+    writeJson(path, { ...boot, homeDir: '/agents/agent-e', homeSource: 'pin' })
     await r.restorer.check()
     rmSync(path)
     assert.equal(await r.restorer.check(), 'restored')
     const back = JSON.parse(readFileSync(path, 'utf8'))
-    assert.equal(back.homeDir, '/agents/ares')
+    assert.equal(back.homeDir, '/agents/agent-e')
     assert.equal(back.homeSource, 'pin')
   } finally {
     rmSync(root, { recursive: true, force: true })

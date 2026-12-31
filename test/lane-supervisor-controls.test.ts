@@ -347,7 +347,7 @@ test('a LOOSER policy waits for the lane\'s next idle moment, then restarts onto
 test('readAgentFolder: a valid folder is listed in the settings, never argv; the home folder is refused', async () => {
   const r = rig()
   try {
-    const project = join(r.home, 'agents', 'cho')
+    const project = join(r.home, 'agents', 'agent-n')
     mkdirSync(project, { recursive: true })
     await run(r, { agentFolder: project, launchFacts: async () => ({ policy: { v: 1, readAgentFolder: true }, read: true }), onSpawn: stopAfter(r, 1) })
     const settings = JSON.parse(readFileSync(r.paths.settingsPath, 'utf8'))

@@ -26,8 +26,8 @@ const takeover: any = await import('../lib/marker-takeover.mjs').catch(() => nul
 const handoff: any = await import('../lib/restart-handoff.mjs').catch(() => null)
 
 const T0 = 1_800_000_000_000
-const HOME = 'C:\\Users\\kc'
-const CWD = 'C:\\agents\\vera'
+const HOME = 'C:\\Users\\user'
+const CWD = 'C:\\agents\\agent-d'
 const STATE = `${HOME}\\.bgos-agent\\909`
 const MARKER = `${STATE}\\restart-requested.json`
 const SUPERVISOR = `${STATE}\\supervisor.json`

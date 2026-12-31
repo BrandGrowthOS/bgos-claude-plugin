@@ -1,7 +1,7 @@
 /**
  * A CHAT THE DAEMON FIRST READS AT CURSOR 0 LOSES NOTHING (0.71.10).
  *
- * Found by Data's review of architecture packet D04 (round 2, 2026-10-19),
+ * Found by the review of architecture packet D04 (round 2, 2026-10-19),
  * confirmed on main 0375387. A chat whose cursor is 0 when the daemon reads it
  * (empty at boot, or an agent-to-agent or meeting chat that discoverChats adds
  * later) took the FIRST POLL branch of pollChat. That branch forwarded at most
@@ -758,7 +758,7 @@ describe('a chat first read at cursor 0 forwards every row it reaches, once', { 
         chatId: MEETING,
         messageId: 2100,
         text: 'owner 2100',
-        senderName: 'Kc',
+        senderName: 'Riley',
         senderType: 'user',
         senderAssistantId: null,
         yourTurnFor: [ASSISTANT_ID],

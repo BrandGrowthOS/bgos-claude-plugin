@@ -1,5 +1,5 @@
 /**
- * set_goal_working and set_goal_waiting (board row 9d7880bf, KC 1048 msg
+ * set_goal_working and set_goal_waiting (board row 9d7880bf, the owner, 1048 msg
  * 170414, "it is a must").
  *
  * THE GAP. BGOS #3575 (5.26.0) shipped the working mark: PATCH
@@ -155,20 +155,20 @@ test('set_goal_working input: one or more positive integer ids and a boolean, an
 
 test('set_goal_waiting body: { on, who, why } trimmed, or null to clear, judged as the backend judges it', () => {
   assert.deepEqual(
-    m.buildMissionGoalWaitingBody({ on: 'owner', who: ' Kc ', why: ' needs the API key ' }),
-    { ok: true, body: { waiting: { on: 'owner', who: 'Kc', why: 'needs the API key' } } },
+    m.buildMissionGoalWaitingBody({ on: 'owner', who: ' Riley ', why: ' needs the API key ' }),
+    { ok: true, body: { waiting: { on: 'owner', who: 'Riley', why: 'needs the API key' } } },
   )
-  assert.deepEqual(m.buildMissionGoalWaitingBody({ on: 'agent', who: 'Ares', why: 'reviews the PR' }).body.waiting.on, 'agent')
+  assert.deepEqual(m.buildMissionGoalWaitingBody({ on: 'agent', who: 'Agent-E', why: 'reviews the PR' }).body.waiting.on, 'agent')
   assert.deepEqual(m.buildMissionGoalWaitingBody({ clear: true }), { ok: true, body: { waiting: null } })
   const refusals: Array<[unknown, RegExp]> = [
-    [{ on: 'team', who: 'Kc', why: 'x' }, /on must be "owner" or "agent"/],
-    [{ who: 'Kc', why: 'x' }, /on must be "owner" or "agent"/],
+    [{ on: 'team', who: 'Riley', why: 'x' }, /on must be "owner" or "agent"/],
+    [{ who: 'Riley', why: 'x' }, /on must be "owner" or "agent"/],
     [{ on: 'owner', who: '  ', why: 'x' }, /who must name them/],
     [{ on: 'owner', who: 'K'.repeat(81), why: 'x' }, /who is too long \(81 chars, max 80\)/],
-    [{ on: 'owner', who: 'Kc\nX', why: 'x' }, /who must be one line/],
-    [{ on: 'owner', who: 'Kc', why: '' }, /why must say what they owe/],
-    [{ on: 'owner', who: 'Kc', why: 'w'.repeat(201) }, /why is too long \(201 chars, max 200\)/],
-    [{ clear: true, on: 'owner', who: 'Kc', why: 'x' }, /clear: true takes no on, who or why/],
+    [{ on: 'owner', who: 'Riley\nX', why: 'x' }, /who must be one line/],
+    [{ on: 'owner', who: 'Riley', why: '' }, /why must say what they owe/],
+    [{ on: 'owner', who: 'Riley', why: 'w'.repeat(201) }, /why is too long \(201 chars, max 200\)/],
+    [{ clear: true, on: 'owner', who: 'Riley', why: 'x' }, /clear: true takes no on, who or why/],
     [{ clear: 'yes' }, /clear must be true/],
   ]
   for (const [input, error] of refusals) {
@@ -298,15 +298,15 @@ test('with no open mission in the chat neither tool writes, and each says so', a
 
 test('set_goal_waiting sends one PATCH to the waiting route with { waiting: { on, who, why } }', async () => {
   const r = rig(recipientCall)
-  const result = await r.run('set_goal_waiting', { goal_id: 4, on: 'owner', who: 'Kc', why: 'needs to send the API key' })
+  const result = await r.run('set_goal_waiting', { goal_id: 4, on: 'owner', who: 'Riley', why: 'needs to send the API key' })
   assert.notEqual(result?.isError, true, textOf(result))
   assert.deepEqual(r.writes().map((c) => [c.method, c.path, c.body]), [
-    ['PATCH', 'integrations/assistants/900/missions/77/goals/4/waiting', { waiting: { on: 'owner', who: 'Kc', why: 'needs to send the API key' } }],
+    ['PATCH', 'integrations/assistants/900/missions/77/goals/4/waiting', { waiting: { on: 'owner', who: 'Riley', why: 'needs to send the API key' } }],
   ])
   for (const call of r.sent) assert.deepEqual(call.headers, { 'X-BGOS-Acting-User': RECIPIENT }, `${call.method} ${call.path}`)
   assert.deepEqual(r.stamped, [])
   assert.deepEqual(r.remembered, [77])
-  assert.match(textOf(result), /waiting on Kc/i)
+  assert.match(textOf(result), /waiting on Riley/i)
 })
 
 test('set_goal_waiting with clear: true sends { waiting: null }', async () => {
@@ -318,10 +318,10 @@ test('set_goal_waiting with clear: true sends { waiting: null }', async () => {
 
 test('set_goal_waiting refuses a bad goal id or shape before ANY request', async () => {
   for (const args of [
-    { goal_id: 0, on: 'owner', who: 'Kc', why: 'x' },
-    { goal_id: 'four', on: 'owner', who: 'Kc', why: 'x' },
-    { on: 'owner', who: 'Kc', why: 'x' },
-    { goal_id: 4, on: 'everyone', who: 'Kc', why: 'x' },
+    { goal_id: 0, on: 'owner', who: 'Riley', why: 'x' },
+    { goal_id: 'four', on: 'owner', who: 'Riley', why: 'x' },
+    { on: 'owner', who: 'Riley', why: 'x' },
+    { goal_id: 4, on: 'everyone', who: 'Riley', why: 'x' },
     { goal_id: 4, on: 'owner', who: '', why: 'x' },
   ]) {
     const r = rig(ownerCall)
@@ -334,7 +334,7 @@ test('set_goal_waiting refuses a bad goal id or shape before ANY request', async
 
 test('set_goal_waiting surfaces the backend refusal word for word', async () => {
   const r = rig(ownerCall, async () => { throw new Error('PATCH 409: Goal 4 is ticked; a ticked goal waits on nobody.') })
-  const result = await r.run('set_goal_waiting', { goal_id: 4, on: 'agent', who: 'Ares', why: 'reviews it' })
+  const result = await r.run('set_goal_waiting', { goal_id: 4, on: 'agent', who: 'Agent-E', why: 'reviews it' })
   assert.equal(result?.isError, true)
   assert.match(textOf(result), /PATCH 409: Goal 4 is ticked; a ticked goal waits on nobody\./)
 })
@@ -347,7 +347,7 @@ test("after a mark the owner's next Pause and Resume are still heard (found in r
   // mission_updated, so a pending stamp taken for it would linger and the
   // backend's pause and resume, which carry no cleared_by, would read as the
   // agent's own write: the owner taps Pause and the agent is never told.
-  for (const [tool, args] of [['set_goal_working', { goal_ids: [2, 3], working: true }], ['set_goal_waiting', { goal_id: 4, on: 'owner', who: 'Kc', why: 'needs the key' }]] as const) {
+  for (const [tool, args] of [['set_goal_working', { goal_ids: [2, 3], working: true }], ['set_goal_waiting', { goal_id: 4, on: 'owner', who: 'Riley', why: 'needs the key' }]] as const) {
     const ledger = createMissionSelfWriteLedger()
     const real = rig(ownerCall)
     ;(real as any).run = async (name: string, rawArgs: Record<string, unknown>) =>
@@ -377,7 +377,7 @@ test("after a mark the owner's next Pause and Resume are still heard (found in r
 test('set_goal_waiting takes a goal id only as a number, as set_goal_working does', async () => {
   for (const goal_id of ['3', ' 3', '0x10', '1e1']) {
     const r = rig(ownerCall)
-    const result = await r.run('set_goal_waiting', { goal_id, on: 'owner', who: 'Kc', why: 'x' })
+    const result = await r.run('set_goal_waiting', { goal_id, on: 'owner', who: 'Riley', why: 'x' })
     assert.equal(result?.isError, true, JSON.stringify(goal_id))
     assert.match(textOf(result), /goal_id must be a positive integer/)
     assert.deepEqual(r.sent, [], `${JSON.stringify(goal_id)} sent nothing`)
@@ -386,7 +386,7 @@ test('set_goal_waiting takes a goal id only as a number, as set_goal_working doe
 
 test('who refuses the line and paragraph separators the backend refuses', () => {
   for (const sep of ['\u2028', '\u2029']) {
-    const built = m.buildMissionGoalWaitingBody({ on: 'owner', who: `Kc${sep}X`, why: 'x' })
+    const built = m.buildMissionGoalWaitingBody({ on: 'owner', who: `Riley${sep}X`, why: 'x' })
     assert.equal(built.ok, false, JSON.stringify(sep))
     assert.match(built.error, /who must be one line/)
   }
@@ -457,7 +457,7 @@ test('mission_goal_working is declared on every host, so the served canon tells 
   }
 })
 
-// ── Held marks: a mark kept for background work (KC 2026-11-17 msg 241497) ──
+// ── Held marks: a mark kept for background work (the owner, 2026-11-17 msg 241497) ──
 
 test('set_goal_working input: held true holds for the default, held_minutes 1 to 240 picks the time, a bad hold is refused with the value named', () => {
   assert.equal(m.MISSION_GOAL_WORKING_HOLD_DEFAULT_MINUTES, 120)

@@ -1,7 +1,7 @@
 /**
  * The pairing lock yields to the daemon whose channel is loaded (0.63.2).
  *
- * Assistant 873, kc-server, 2026-10-09: one session ran the clone (loaded as
+ * Assistant 873, server-a, 2026-10-09: one session ran the clone (loaded as
  * its channel via --dangerously-load-development-channels server:bgos) and the
  * globally enabled hoai@hoai plugin (no channel). Both raced for the lock; when
  * the plugin won, every inbound message went into a channel the session never

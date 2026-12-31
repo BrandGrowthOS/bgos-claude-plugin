@@ -180,7 +180,7 @@ export function resolveCredentialsSelection(opts: {
 /**
  * Would this daemon still boot if the env pin were removed?
  *
- * 2026-08-29, found by Mark (888) on a 12-agent Windows host. Every agent there
+ * 2026-08-29, found by agent 888 on a 12-agent Windows host. Every agent there
  * carries BGOS_ASSISTANT_ID in its own .mcp.json, `~/.bgos-agent/` holds twelve
  * `credentials-<id>.json`, and there is not a single folder pin anywhere. That
  * resolves via 'env-assistant' and works perfectly. But the env pin is the ONLY
@@ -445,7 +445,7 @@ export function loadCredentialsFile(path: string): CredentialsFile | null {
 // WHO MAY WRITE THE HOME (0.65.0, board fc75c7c3). Up to 0.64.3 pairing never
 // wrote homeDir and pinned agents never recorded one, so the first daemon to
 // hold the channel for 60 s by elimination recorded ITS folder. On a one agent
-// computer whose agent was down, that was any stray: Ares' file recorded the
+// computer whose agent was down, that was any stray: one agent's file recorded the
 // BGOS repo on 2026-09-19, and every stray started there was then waved
 // through. So the home now has a source (homeSource):
 //   'pairing' bgos-pair writes the folder it pairs in, the same folder it bakes
