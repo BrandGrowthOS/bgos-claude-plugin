@@ -33,7 +33,8 @@ function fixture(t: any) {
     inventory: async () => [row],
     measure: async (account: any) => ({ readAt: clock.at, ...(readings.get(account.id) ?? { signedIn: false, usage: null }) }),
     ownAccount: async () => ({ readAt: clock.at, read: true, account: seatToken('seat-own') }),
-    restart: async (_r: any, choice: string | null) => {
+    restart: async (_r: any, choice: string | null, opts?: { publish: () => void }) => {
+      opts?.publish()
       row.accountId = choice // the agent now runs on the new login
       hooks.afterRestart?.()
       return true
@@ -120,15 +121,16 @@ test('control: a job that threw before it changed anything (job_in_flight) is st
   const f = fixture(t)
   const a = await f.add('A')
   f.readings.set(a, { signedIn: true, usage, account: seatToken('seat-a') })
-  f.row.ready = false
   const first = randomUUID()
-  await f.frame(first, { action: 'assign', mode: 'now', accountId: a, assistantId: 41 }) // waits for its turn
   const second = randomUUID()
+  // Overlap the two calls while the first one is still reading inventory.
+  const running = f.frame(first, { action: 'assign', mode: 'now', accountId: a, assistantId: 41 })
   const outcome = await f.frame(second, { action: 'assign', mode: 'now', accountId: a, assistantId: 41 })
+  assert.equal(await running, 'ran')
   const snap = await f.watcher.snapshot()
   assert.equal(outcome, 'threw:job_in_flight')
   assert.deepEqual(snap.refusedRpcIds, [second])
-  assert.deepEqual([snap.status, snap.statusRpcId === first], ['waiting_for_turn', true])
+  assert.deepEqual([snap.status, snap.statusRpcId === first], ['back_online', true])
 })
 
 test('a reported failure held in memory gives way to the next status the registry records, and the next job runs', async (t) => {

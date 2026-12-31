@@ -14,8 +14,8 @@ const dispatchJs = ts.transpileModule(`async function dispatch(rawArgs: Record<s
 function fixture(assistantId: unknown) {
   const calls: Array<{ path: string; body: unknown }> = []
   const post = async (path: string, body: unknown) => { calls.push({ path, body }); return {} }
-  const dispatch = new Function('handleReactTool', 'bgosPost', 'AUTH', 'ASSISTANT_ID', `${dispatchJs}; return dispatch`)(
-    handleReactTool, post, { mode: 'pairing' }, assistantId,
+  const dispatch = new Function('handleReactTool', 'bgosPost', 'AUTH', 'ASSISTANT_ID', 'reactionAnswered', `${dispatchJs}; return dispatch`)(
+    handleReactTool, post, { mode: 'pairing' }, assistantId, () => undefined,
   )
   return { calls, dispatch }
 }

@@ -1118,7 +1118,10 @@ test('main reaches the post-success pin check without a home ReferenceError', as
     // resolves it; exit 3 for this shape is what broke onboarding on a
     // ten-agent host while the server side had paired fine.
     assert.equal(code, PAIR_EXIT_CODES.DONE)
-    assert.equal(requests.length, 4)
+    // Exchange, catalog, bind, me, and the install of
+    // the agent's signing key by this pairing's own token.
+    assert.equal(requests.length, 5)
+    assert.ok(requests[4].endsWith('/integrations/pairings/77/signing-key'))
     assert.match(output.join('\n'), /verified: this file resolves to assistant 936/)
     assert.match(output.join('\n'), /live-safe via the launch-folder pin/)
     assert.match(output.join('\n'), /done\. To go live/)
@@ -1145,7 +1148,7 @@ test('main reaches the post-success pin check without a home ReferenceError', as
       },
     )
     assert.equal(safeCode, PAIR_EXIT_CODES.DONE)
-    assert.equal(requests.length, 4)
+    assert.equal(requests.length, 5)
     assert.match(output.join('\n'), /done\. To go live/)
     assert.doesNotMatch(errors.join('\n'), /NOT DONE/)
   } finally {
@@ -1342,6 +1345,49 @@ test('writeCredentialsFile reports both icacls failures when the ACL stays unpro
     assert.match(description, /spawn icacls ENOENT/)
     assert.match(description, /Access is denied/)
   } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the icacls run gets a time limit: 15 s by itself, or what the pairing has left, and the fallback too', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bgos-pair-acl-limit-'))
+  try {
+    for (const [given, limit] of [[undefined, 15_000], [5_000, 5_000]] as const) {
+      const limits: unknown[] = []
+      await writeCredentialsFile(join(dir, 'credentials.json'), mkCreds(936), {
+        platform: 'win32',
+        username: 'sam',
+        systemRoot: 'C:\\Windows',
+        timeoutMs: given,
+        run: async (file: string, _args: string[], options: { timeoutMs: number }) => {
+          limits.push(options?.timeoutMs)
+          if (file === 'icacls') throw Object.assign(new Error('spawn icacls ENOENT'), { code: 'ENOENT' })
+        },
+      })
+      assert.deepEqual(limits, [limit, limit])
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('an icacls that never ends is stopped, and the file is told as UNPROTECTED with the reason', {
+  skip: process.platform === 'win32' ? 'the stand in is a shell script' : false, timeout: 60_000,
+}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bgos-pair-acl-hang-'))
+  const { PATH } = process.env
+  try {
+    await writeFile(join(dir, 'icacls'), '#!/bin/sh\nexec sleep 50\n', { mode: 0o755 })
+    process.env.PATH = `${dir}:${PATH}`
+    const started = Date.now()
+    const result = await writeCredentialsFile(join(dir, 'credentials.json'), mkCreds(936), {
+      platform: 'win32', username: 'sam', timeoutMs: 1_000.5,
+    })
+    assert.ok(Date.now() - started < 40_000)
+    assert.equal(result.aclApplied, false)
+    assert.match(describeFileProtection(result), /^UNPROTECTED.*icacls failed: it did not finish in 1 s/)
+  } finally {
+    process.env.PATH = PATH
     await rm(dir, { recursive: true, force: true })
   }
 })
@@ -1569,6 +1615,9 @@ test('main still exits PIN_REQUIRED on a multi-agent host when the pin cannot ba
     )
     assert.equal(code, PAIR_EXIT_CODES.PIN_REQUIRED)
     assert.match(errors.join('\n'), /NOT DONE/)
+    // The code is used and the pairing is saved, so the same line must not be run again.
+    assert.doesNotMatch(errors.join('\n'), /\bre-?run\b/i)
+    assert.match(errors.join('\n'), /The pairing itself is saved, so do not pair again/)
     assert.match(output.join('\n'), /REQUIRED: set BGOS_ASSISTANT_ID=936/)
   } finally {
     console.log = originalLog

@@ -196,9 +196,7 @@ function rig(opts: { lockHeld?: boolean; live?: number[]; handedOn?: number[]; c
     // What the pairing lock file says, read apart from lockHeld (second fresh review of the recheck, Minor 1).
     pairingLockNamesThisDaemon: () => lockFileNamesUs,
     updateDrainMode: false,
-    ownerAnnounceRefused: () => false,
-    lanesOnForThisAgent: false,
-    chatOwnership: { isOthers: () => false },
+    tapRefusedHere: () => false,
     noteLaneMisroute: () => {},
     askDelivering,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),
@@ -214,6 +212,7 @@ function rig(opts: { lockHeld?: boolean; live?: number[]; handedOn?: number[]; c
     // The click row reader every tap site calls; an ask answer passes none (lib/skill-origins.ts).
     isHumanClick,
     privateTurns: {},
+    questionTurn: null,
     tellRetiredOwnOnTick,
     retiredOwnNotes,
     // This session's channel, as lib/channel-presence.ts reads it off the claude command line.
@@ -992,7 +991,7 @@ test('lease follow-up review, Important 2: a card in a share recipient\'s chat i
     r.foreignGroup('recipients', [795, 796], asker, START - MIN)
     r.answer(795)
     // Lanes are on and the chat is a share recipient's: the connected daemon tells no owner session.
-    r.known.ownerAnnounceRefused = () => true
+    r.known.tapRefusedHere = () => true
     for (let i = 0; i < 3; i++) {
       await r.retireOrphanedAsks?.('timer')
       r.advance(15_000)

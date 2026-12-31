@@ -328,7 +328,7 @@ test('the owner\'s turn and the email\'s own turn send no acting user', async (t
 test('a person reaching the turn that nobody verified is refused before anything is posted', async () => {
   const refused = await admitKeepUnread(null, { prompt: RECIPIENT, people: [] })
   assert.equal(refused?.isError, true)
-  assert.equal(refused.content[0].text, (privateTurn as any).TURN_AWARE_REFUSAL)
+  assert.ok(String(refused.content[0].text).startsWith(`${(privateTurn as any).TURN_AWARE_REFUSAL} This turn counts as user_`), refused.content[0].text)
 })
 
 test('server.ts hands the admitted turn\'s headers to the keep unread post', () => {

@@ -64,6 +64,7 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/helper-accounts.mjs',
     'lib/subscription-usage.mjs',
     'lib/subscription-usage-store.mjs',
+    'lib/claude-usage.mjs',
     'lib/helper-account-watcher.mjs',
     'lib/helper-account-launch.mjs',
     'lib/helper-account-limits.mjs',
@@ -85,6 +86,9 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     // The keep-alive sweep (design 5) and its imports.
     'lib/watcher-keepalive.mjs',
     'lib/keepalive-plan.mjs',
+    'lib/update-deadline.mjs',
+    // A deadline restart the watcher makes keeps the computer's update protocol (lease, canary, held bad, record).
+    'lib/idle-update.mjs',
     'lib/watcher-checkup.mjs',
     'lib/agent-checkup.mjs',
     // A lost login file named as such (board row 23415823): watcher-core imports it, so a bundle
@@ -92,12 +96,24 @@ test('WATCHER_BUNDLE_FILES is exactly the design 7.5 list (order and names)', ()
     'lib/lost-login.mjs',
     // The limit watch (Kc 2026-11-01): the pass, its key module, its pure rules, the Windows helper.
     'lib/watcher-limit.mjs',
+    'lib/limit-refusals.mjs',
     'lib/limit-keys.mjs',
     'lib/limit-screen.mjs',
+    // restartlimit1: the pass's second login proof, and the restart shared with the owner's Restart.
+    'lib/limit-wake-record.mjs',
+    'lib/agent-relaunch.mjs',
     'bin/win32-limit-screen.ps1',
+    // The account watch: a running agent on Claude Code's "This session belongs to another account".
+    'lib/watcher-account.mjs',
+    'lib/account-keys.mjs',
+    'lib/account-screen.mjs',
+    'lib/claude-login-email.mjs',
+    'bin/win32-account-screen.ps1',
     'lib/process-tree.mjs',
     // Lone repair: each agent's claude stamp, read by the keep-alive sweep (watcher-keepalive.mjs imports it).
     'lib/claude-stamp.mjs',
+    // The start script follows the plugin: read by the same sweep.
+    'lib/run-sh-refresh.mjs',
     'lib/agent-task-win32.mjs',
     // The read-back of an agent's own service before the sweep or a restart acts on it
     // (board row d6198bb6): agent-task-win32 and agent-restart import it, so a bundle
@@ -367,6 +383,37 @@ test('nodeFs: the real adapter round trips a bundle install in a temp dir (mode,
     assert.equal(fs.exists(join(home, 'moved.json')), true)
     fs.rm(join(home, '.bgos-agent'))
     assert.equal(fs.exists(join(home, '.bgos-agent')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('round 16: nodeFs readLinesFrom gives a file of any length in whole lines, part by part: nothing lost, nothing twice, no letter cut in half', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-bundle-lines-'))
+  try {
+    const fs = nodeFs()
+    const path = join(dir, 'long.jsonl')
+    const all = (maxBytes: number) => {
+      const parts: string[] = []
+      for (let from: number | null = 0; from !== null; ) {
+        const part: { text: string; next: number | null } | null = fs.readLinesFrom!(path, from, maxBytes)
+        assert.ok(part)
+        assert.ok(part.next === null || part.next > from, 'each part goes on from the one before')
+        if (part.next !== null) assert.equal(part.text.endsWith('\n'), true, 'whole lines')
+        parts.push(part.text)
+        from = part.next
+      }
+      return parts
+    }
+    const body = ['short', '\u2019 \u00e9 \ud83d\ude00 '.repeat(9), 'a line longer than any part '.repeat(40), '', 'after it', 'the last one is not finished'].join('\n')
+    for (const text of [body, `${body}\n`, '', '\n', 'one']) {
+      fs.writeFile(path, text)
+      for (const maxBytes of [1, 7, 64, 100_000]) assert.equal(all(maxBytes).join(''), text, `${maxBytes} bytes`)
+    }
+    fs.writeFile(path, body)
+    assert.ok(all(64).length > 2, 'in parts')
+    assert.equal(all(100_000).length, 1)
+    assert.equal(fs.readLinesFrom!(join(dir, 'nope'), 0, 64), null, 'a file that cannot be read')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

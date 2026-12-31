@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 
 import {
   LIMIT_ENTER_MIN_INTERVAL_MS,
+  LIMIT_TO_TITLE_MAX_ROWS,
   UNSAFE_DIALOG_REASONS,
   accountAtLimitFrom,
   createReadLog,
@@ -26,6 +27,7 @@ import {
   usageBackFrom,
 } from '../lib/limit-screen.mjs'
 import { seatToken } from './helpers/claude-auth-status.ts'
+import { limitScreen } from './helpers/limit-screens.ts'
 
 const T0 = Date.parse('2026-11-01T16:39:03.000Z')
 const MIN = 60_000
@@ -145,6 +147,18 @@ test('anything dialog like below the footer (another choice list, another footer
   const second = ['╭──────────────────────────╮', '│ Do you trust this folder? │', '│ ❯ 1. Yes                  │', '│   2. No                   │', '│ Enter to confirm          │', '╰──────────────────────────╯']
   assert.deepEqual(pick(readLimitScreen([picker(), ...second].join('\n'))), [false, 'below_footer'])
   assert.deepEqual(pick(readLimitScreen([picker(), '  Esc to cancel'].join('\n'))), [false, 'below_footer'])
+})
+
+test('a row the Windows console did not hand over (U+FFFD alone) between the limit line and the footer is a row nobody read: no key, and the owner is told', () => {
+  const rows = picker().split('\n')
+  const footer = rows.findIndex((row) => row.includes('Enter to confirm'))
+  const withUnread = (at: number) => [...rows.slice(0, at), '\ufffd', ...rows.slice(at)].join('\n')
+  for (let at = 1; at <= footer; at++) assert.deepEqual(pick(readLimitScreen(withUnread(at))), [false, 'row_unread'], `before row ${at}`)
+  assert.ok(UNSAFE_DIALOG_REASONS.includes('row_unread'), 'the owner is told')
+  // Above the limit line it is the chat's, and under the footer a status line may hold a sign that cannot be handed over.
+  for (const at of [0, footer + 1, rows.length]) assert.equal(readLimitScreen(withUnread(at)).ok, true, `before row ${at}`)
+  // A sign in a row that was read is no such row.
+  assert.equal(readLimitScreen(picker().replace('Wait here, then', 'Wait here \ufffd then')).ok, true)
 })
 
 test('two limit dialogs on one screen are never pressed: the newest copy could hide the real one (pointer on "Add funds")', () => {
@@ -338,11 +352,45 @@ test('still limited never contradicts itself or promises a press: usage only LOO
   }
 })
 
+test('round 17: the row an Enter may land on is on the screen twice, once in the chat: nothing is pressed, since nobody could tell the two apart when the pointer moves', () => {
+  for (const quote of ['> 1. Stop and wait for limit to reset', '  It says "❯ 1. Stop and wait for limit to reset", what now?']) assert.deepEqual(pick(readLimitScreen([quote, picker()].join('\n'))), [false, 'two_dialogs'], quote)
+  // Its words alone are no such row.
+  assert.deepEqual(pick(readLimitScreen(['  Choose Stop and wait for limit to reset there.', picker()].join('\n'))), [true, 'limit_picker_on_safe_option'])
+})
+
+test('round 16: held at its reset by another limit: the owner reads which login holds it and until when, or that it may be so', () => {
+  const held = notice({ outcome: 'still_limited', otherLimit: true, how: 'reset_passed', resetsAt: '2026-11-09T08:30:00.000Z', pressedAt: null })
+  assert.equal(
+    limitNoticeText(parseLimitNotice(JSON.stringify(held))!),
+    'Your agent stopped at 2026-11-01 16:39 UTC on the Claude usage limit screen. That limit has reset, but the Claude login signed in right now is at a usage limit of its own until 2026-11-09 08:30 UTC. Sign in to another Claude login, or wait for that.',
+  )
+  // With no time nobody knows that for sure, and the owner is told so, with a way to try that login all the same.
+  assert.equal(
+    limitNoticeText(parseLimitNotice(JSON.stringify({ ...held, resetsAt: null }))!),
+    'Your agent stopped at 2026-11-01 16:39 UTC on the Claude usage limit screen. That limit has reset, but the Claude login signed in right now may be at a usage limit of its own, so the Helper waits. Sign in to another Claude login, or tap Restart now in the app to try this one.',
+  )
+  // The mark is refused anywhere else, and so is the name an earlier draft gave this outcome, which no older version knows.
+  for (const bad of [{ how: 'login_changed' }, { outcome: 'not_taken' }, { outcome: 'freed' }, { otherLimit: 'yes' }, { otherLimit: false }, { outcome: 'other_limit' }]) assert.equal(parseLimitNotice(JSON.stringify({ ...held, ...bad })), null, JSON.stringify(bad))
+})
+
 test('cannot press (no tmux): the owner gets the one tap fix, Restart now, or Enter in the window', () => {
   const text = limitNoticeText(parseLimitNotice(JSON.stringify(notice({ outcome: 'cannot_press', why: 'no_tmux', pressedAt: null })))!)
   assert.match(text, /Restart now/)
   assert.match(text, /Stop and wait for limit to reset/)
   assert.doesNotMatch(text, /pressed Enter/)
+})
+
+test('no restart went out: the owner is told that the Helper could not restart the agent, and to tap Restart now, on both outcomes a daemon from before that mark knows, which still asks for that tap', () => {
+  for (const over of [{ outcome: 'not_taken' }, { outcome: 'cannot_press', why: 'screen_unclear', pressedAt: null }]) {
+    const parsed = parseLimitNotice(JSON.stringify(notice({ how: 'login_changed', ...over, notRestarted: true })))!
+    assert.equal(parsed.notRestarted, true, over.outcome)
+    const text = limitNoticeText(parsed)
+    assert.match(text, /The Helper tried three times to restart the agent on another Claude login, and that did not work\. Tap Restart now in the app\.$/, over.outcome)
+    assert.doesNotMatch(text, /still refuses|limit screen did not close|waits/, over.outcome)
+    const { notRestarted: _unknownToIt, ...older } = parsed
+    assert.match(limitNoticeText(older as typeof parsed), /Tap Restart now in the app/, `${over.outcome}, an older daemon`)
+  }
+  assert.equal('notRestarted' in parseLimitNotice(JSON.stringify(notice({ outcome: 'not_taken' })))!, false)
 })
 
 test('a notice with an unknown token or a bad time is refused whole, so no text ever comes from the file', () => {
@@ -353,6 +401,10 @@ test('a notice with an unknown token or a bad time is refused whole, so no text 
     notice({ limitAt: 'yesterday' }),
     notice({ schemaVersion: 2 }),
     notice({ key: '' }),
+    // The mark of a restart that never went out, where no such restart is told.
+    notice({ outcome: 'not_taken', how: 'login_changed', notRestarted: 'yes' }),
+    notice({ outcome: 'not_taken', how: 'reset_passed', notRestarted: true }),
+    notice({ outcome: 'still_limited', how: 'login_changed', notRestarted: true }),
   ]) {
     assert.equal(parseLimitNotice(JSON.stringify(bad)), null, JSON.stringify(bad))
   }
@@ -444,4 +496,84 @@ test('R5: the account at a limit needs both reads to name the same account; a si
   assert.equal(accountAtLimitFrom(at('seat-a'), null), null)
   assert.equal(accountAtLimitFrom(at(null), at(null)), null, 'signed out (or no email) on both: still unknown')
   assert.equal(accountAtLimitFrom(at('seat-a'), at(null)), null, 'the first read since it found the login signed out')
+})
+
+// -- Recorded screens of real Claude Code at its usage limit (test/fixtures/limit-screens.json) ----------
+//
+// Claude Code 2.1.348, 2.1.352 and 2.1.353, by default, show no picker at the limit: "Usage limit reached ·
+// set to continue automatically at <time>" and "Continuing automatically at <time> · esc to cancel", and
+// they go on by themselves after the reset. With autoContinueAtUsageLimit false in their settings they show
+// the picker this rule was written for, word for word. Recorded with a stand in for Claude's API on loopback.
+
+const LIMIT_SCREENS = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/limit-screens.json', import.meta.url)), 'utf8')).screens as Record<string, { capture: string }>
+const capture = (name: string) => LIMIT_SCREENS[name]!.capture
+const decideOn = (text: string) => decideLimitFree({ now: T0 + MIN, limit: LIMIT, usage: BACK, lastEnterAtMs: null, keyPath: TMUX, screen: readLimitScreen(text) })
+
+test('recorded: at the limit 2.1.352 and 2.1.353 continue by themselves, with no picker, so the Helper presses nothing and tells nobody of a stuck screen', () => {
+  for (const name of ['auto-2.1.352', 'auto-2.1.353']) {
+    assert.match(capture(name), /Continuing automatically at \S+ · esc to cancel/, name)
+    assert.deepEqual(readLimitScreen(capture(name)), { ok: false, reason: 'no_picker', limitLine: capture(name).split('\n').find((row) => row.includes("You've hit your"))!.trim() }, name)
+    assert.notEqual(decideOn(capture(name)).act, 'press', name)
+  }
+  assert.ok(!UNSAFE_DIALOG_REASONS.includes('no_picker'), 'not a dialog the owner must be told about')
+})
+
+test('recorded: with automatic continue turned off, 2.1.352 and 2.1.353 show the same old picker; the safe choice is pressed where it opens under the limit line, and where it opens at the foot of a short chat', () => {
+  const same = (text: string) => text.replace(/2\.1\.35[23]/g, 'V').replace(/\d+:\d+am/g, 'T')
+  for (const kind of ['auto', 'picker-near', 'picker-far']) assert.equal(same(capture(`${kind}-2.1.353`)), same(capture(`${kind}-2.1.352`)), kind)
+  for (const version of ['2.1.352', '2.1.353']) {
+    const near = capture(`picker-near-${version}`)
+    assert.match(near, /What do you want to do\?[\s\S]*❯ 1\. Stop and wait for limit to reset[\s\S]*enter to confirm · esc to cancel/)
+    assert.equal(readLimitScreen(near).reason, 'limit_picker_on_safe_option', version)
+    assert.equal(decideOn(near).act, 'press', version)
+    // Refused as limit_line_far until restartlimit1: only empty rows lie between, so it IS that limit's picker.
+    const far = readLimitScreen(capture(`picker-far-${version}`))
+    assert.equal(far.reason, 'limit_picker_on_safe_option', version)
+    assert.equal(decideOn(capture(`picker-far-${version}`)).act, 'press', version)
+  }
+})
+
+// -- Recorded screens of real Claude Code 2.1.357, weekly and five hour, at an agent's own pane size --------
+
+test('recorded 2.1.357: every limit picker is read, weekly and five hour, right under the limit line, at the foot of a 200 by 50 pane, and wrapped in a narrow one', () => {
+  for (const name of ['week-picker-near', 'week-picker-far', 'week-picker-narrow', 'five-picker-near', 'five-picker-far']) {
+    const screen = limitScreen(name)
+    assert.match(screen, name.startsWith('week') ? /You've hit your weekly limit/ : /You've hit your 5-hour limit/, name)
+    const read = readLimitScreen(screen)
+    assert.deepEqual([read.ok, read.reason], [true, 'limit_picker_on_safe_option'], name)
+    assert.equal(decideOn(screen).act, 'press', name)
+  }
+})
+
+test('recorded 2.1.357: the screens with no picker (the automatic continue, a resumed session) are never pressed', () => {
+  for (const name of ['five-auto', 'week-resumed']) {
+    assert.deepEqual(pick(readLimitScreen(limitScreen(name))), [false, 'no_picker'], name)
+    assert.notEqual(decideOn(limitScreen(name)).act, 'press', name)
+  }
+})
+
+test('the picker at the foot of the pane is still refused when anything is written between it and the limit line', () => {
+  const rows = limitScreen('week-picker-far').split('\n')
+  const limit = rows.findIndex((row) => row.includes("You've hit your weekly limit"))
+  for (const between of ['● Here is the dialog you asked about.', '❯', '  2. Another choice', '> a typed line']) {
+    const screen = [...rows.slice(0, limit + 10), between, ...rows.slice(limit + 11)].join('\n')
+    assert.deepEqual(pick(readLimitScreen(screen)), [false, 'limit_line_far'], between)
+  }
+  // The pointer rule holds at the foot of the pane too: never an Enter on another choice.
+  const moved = limitScreen('week-picker-far').replace('❯ 1. Stop', '  1. Stop').replace('  3. Upgrade', '❯ 3. Upgrade')
+  assert.deepEqual(pick(readLimitScreen(moved)), [false, 'selection_elsewhere'])
+})
+
+test('the picker at the foot of the pane and a row the Windows console did not hand over (U+FFFD alone): no key anywhere between the limit line and the footer, and the owner is told', () => {
+  const rows = limitScreen('week-picker-far').split('\n')
+  const limit = rows.findIndex((row) => row.includes("You've hit your weekly limit"))
+  const title = rows.findIndex((row) => row.includes('What do you want to do?'))
+  const footer = rows.findIndex((row) => /enter to confirm/i.test(row))
+  assert.ok(title - limit > LIMIT_TO_TITLE_MAX_ROWS && footer > title, 'the recorded picker is far under its limit line')
+  const withUnread = (at: number) => readLimitScreen([...rows.slice(0, at), '\ufffd', ...rows.slice(at + 1)].join('\n'))
+  // Above the title nobody can say that nothing is written between the two: that row is not an empty one.
+  for (let at = limit + 1; at < title; at++) assert.deepEqual(pick(withUnread(at)), [false, 'limit_line_far'], `row ${at}`)
+  for (let at = title + 1; at < footer; at++) assert.deepEqual(pick(withUnread(at)), [false, 'row_unread'], `row ${at}`)
+  for (const reason of ['limit_line_far', 'row_unread']) assert.ok(UNSAFE_DIALOG_REASONS.includes(reason), 'the owner is told')
+  assert.equal(readLimitScreen(rows.join('\n')).ok, true, 'the same screen, every row read, is pressed')
 })

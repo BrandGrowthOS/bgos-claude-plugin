@@ -42,7 +42,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
@@ -50,6 +50,7 @@ import type { AddressInfo } from 'node:net'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Server as SocketServer } from 'socket.io'
+import { buildStoppedJobs } from '../lib/update-deadline.mjs'
 
 const ROOT = join(import.meta.dirname, '..')
 const BUN = spawnSync('bun', ['-e', 'process.stdout.write(process.execPath)'], { encoding: 'utf8' }).stdout ?? ''
@@ -1341,6 +1342,62 @@ describe('what a long read must not break', { concurrency: 3 }, () => {
       await reconnectAndRead(w.backend, MAIN)
       await settle(() => d.cards, MAIN, [...above, 2000])
       assertExactlyOnceInOrder(arrived(d.cards, MAIN), [...above, 2000], 'the parked chat, read again after the drain')
+    } finally {
+      await w.end()
+    }
+  })
+})
+
+describe('the update deadline restart', { concurrency: 2 }, () => {
+  /** What the watcher or the idle update writes before it restarts a never idle agent (lib/update-deadline.mjs). */
+  const stoppedJobsPath = (rig: Rig) => join(rig.home, '.bgos-agent', String(ASSISTANT_ID), 'stopped-jobs.json')
+  const POLLER = 'python3 inbox_poll.py --every 60'
+
+  test('its first wake names the background jobs the restart stopped, with their folders, once', OPTS, async () => {
+    const w = await world({ '999': 5, [MAIN]: 100 })
+    try {
+      primed(w.backend, MAIN, 91)
+      const record = stoppedJobsPath(w.rig)
+      mkdirSync(dirname(record), { recursive: true })
+      const jobDir = join(w.rig.folder, 'inbox')
+      // Written by the very builder the watcher and the idle update use before a deadline restart.
+      writeFileSync(
+        record,
+        JSON.stringify(buildStoppedJobs({ assistantId: String(ASSISTANT_ID), from: '0.92.60', target: '0.92.73', now: Date.now(), jobs: [{ command: POLLER, cwd: jobDir }] })),
+      )
+      const d = await w.boot()
+      await waitQuietly(() => d.cards.some((c) => c.content.includes(POLLER)), 20_000)
+      const told = d.cards.filter((c) => c.content.includes(POLLER))
+      assert.equal(told.length, 1, `told once: ${d.stderr.slice(-10).join('\n')}`)
+      assert.ok(told[0]!.content.includes(jobDir), 'with the folder it ran in')
+      assert.match(told[0]!.content, /start .* again|run .* again/i, 'and what to do: start the jobs it still needs again')
+      await waitQuietly(() => !existsSync(record), 5_000)
+      assert.equal(existsSync(record), false, 'the record is spent once told')
+      await d.stop()
+      const again = await w.boot()
+      await sleep(3_000)
+      assert.equal(again.cards.filter((c) => c.content.includes(POLLER)).length, 0, 'a later boot says nothing again')
+    } finally {
+      await w.end()
+    }
+  })
+
+  test('a message sent while the session restarts arrives after it, once', OPTS, async () => {
+    const w = await world({ '999': 5, [MAIN]: 100 })
+    try {
+      primed(w.backend, MAIN, 91)
+      const first = await w.boot()
+      await quietAfterBoot(w.backend, MAIN)
+      // A live session, so the cursor store persists on the way out.
+      await first.client.callTool({ name: 'channel_ack', arguments: {} })
+      // The restart: the old session ends (the service stop or the marker ends claude, and its daemon with it).
+      await first.stop()
+      // Sent in the window: one live push nobody is connected to hear, one written only.
+      w.backend.pushLive(ownerRow(MAIN, 102))
+      w.backend.rows.push(ownerRow(MAIN, 103))
+      const second = await w.boot()
+      await settle(() => second.cards, MAIN, [102, 103])
+      assertExactlyOnceInOrder(arrived(second.cards, MAIN), [102, 103], 'the restart window')
     } finally {
       await w.end()
     }

@@ -120,10 +120,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      # HELPER_CHECK_WINDOWS_TESTS: the Helper check's tests that start hidden PowerShell and type into a hidden
+      # console run only where asked for, so a run on a computer whose antivirus stops that shape never starts them.
       - name: Run tests
         run: npm test
         env:
           HOAI_REQUIRE_BASH: '1'
+          HELPER_CHECK_WINDOWS_TESTS: '1'
 
       - name: Type check
         if: success() || failure()

@@ -45,6 +45,8 @@ export interface LiveMarker {
    * teardown, and lastLiveAt alone cannot tell the two apart.
    */
   bootedAt?: string
+  /** The daemon that wrote this boot's acknowledgement. Absent on older builds. */
+  pid?: number
 }
 
 /** The marker path for a given state dir (the cursor file's directory). */
@@ -62,7 +64,9 @@ export function parseLiveMarker(raw: string | null): LiveMarker | null {
     const last = typeof parsed.lastLiveAt === 'string' ? parsed.lastLiveAt : ''
     if (!first && !last) return null
     const bootedAt = typeof parsed.bootedAt === 'string' && parsed.bootedAt ? parsed.bootedAt : undefined
-    return { firstLiveAt: first || last, lastLiveAt: last || first, ...(bootedAt ? { bootedAt } : {}) }
+    const pid = parsed.pid
+    if (pid !== undefined && (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0)) return null
+    return { firstLiveAt: first || last, lastLiveAt: last || first, ...(bootedAt ? { bootedAt } : {}), ...(pid && { pid }) }
   } catch {
     return null
   }
@@ -234,6 +238,7 @@ export function recordLiveMarker(path: string, nowIso: string, bootedAtIso?: str
   try {
     mkdirSync(dirname(path), { recursive: true })
     const next = nextLiveMarker(readLiveMarker(path), nowIso, bootedAtIso)
+    if (bootedAtIso) next.pid = process.pid
     // Write-then-rename: a verify poll must never read a torn marker with a
     // fresh mtime and call that proof.
     const tmp = `${path}.${process.pid}.tmp`

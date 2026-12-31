@@ -49,6 +49,16 @@ test('agentLimitFrom reads the newest refusal, its model and the reset Claude ga
   })
 })
 
+test('only a valid UUID from the current refusal identifies a copied limit', () => {
+  const uuid = 'ABCDE123-4567-4890-ABCD-0123456789AB'
+  const previous = { ...JSON.parse(refusal(NOW - 2 * MIN, "You've hit your weekly limit")), uuid }
+  const current = JSON.parse(refusal(NOW - MIN, "You've hit your Opus limit"))
+  const limit = (id: unknown) => agentLimitFrom([line(previous), line({ ...current, uuid: id })].join('\n'), NOW)
+  assert.equal(limit(undefined)?.eventId, undefined)
+  assert.equal(limit('arbitrary transcript text')?.eventId, undefined)
+  assert.equal(limit(uuid)?.eventId, uuid.toLowerCase())
+})
+
 test('a real turn after the refusal ends the limit', () => {
   const tail = [refusal(NOW - 10 * MIN, "You've hit your session limit", NOW + HOUR), turn(NOW - 2 * MIN)].join('\n')
   assert.equal(agentLimitFrom(tail, NOW), null)
@@ -124,4 +134,18 @@ test('mostWeekRoom: a tie keeps the current account, no room or no reading waits
   // The account that just hit the limit is never picked again for that model.
   const hit = [{ id: 'a', signedIn: true, room: 90, blocks: { '*': iso(NOW + HOUR) } }]
   assert.equal(mostWeekRoom({ accounts: hit, model: 'opus', current: 'a', now: NOW }), null)
+})
+
+test('round 16: a limit with no reset blocks the account for as long as the limit itself lasts, also where only its kind says that it is weekly, or its words are one string', () => {
+  const at = NOW - HOUR
+  const lasts = (words: string, over: object = {}, plain = false) => {
+    const entry = JSON.parse(refusal(at, words))
+    return (agentLimitFrom(line({ ...entry, ...over, message: { ...entry.message, content: plain ? words : entry.message.content } }), NOW)!.resetsAtMs - at) / HOUR
+  }
+  const kind = (rateLimitType: string) => ({ apiErrorParams: { rate_limit_info: { rateLimitType } } })
+  assert.equal(lasts("You've hit your session limit"), 5)
+  assert.equal(lasts("You've hit your usage limit", kind('five_hour')), 5)
+  assert.equal(lasts("You've hit your usage limit", kind('seven_day')), 168)
+  assert.equal(lasts("You've hit your weekly limit", {}, true), 168)
+  assert.equal(lasts("You've hit your Opus limit"), 168)
 })

@@ -30,9 +30,43 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 
-import { lanePaths, laneDaemonEnv, LANE_NOTICES, laneEventLine, laneNoticeSentence, parseLaneEventLine } from '../lib/lane-core.mjs'
+import { applyBrainEnv } from '../lib/claude-code-brain.mjs'
+import { laneChildEnv as streamChildEnv } from '../lib/stream-json-child.ts'
+import { laneChildEnv, lanePaths, laneDaemonEnv, LANE_NOTICES, laneEventLine, laneNoticeSentence, parseLaneEventLine } from '../lib/lane-core.mjs'
 import * as laneOwner from '../lib/lane-owner.ts'
 import { drainLaneEvents, handleLaneRevoked, handleLaneWake, lanesOnFor, readLaneWake, supervisorEnv } from '../lib/lane-owner.ts'
+
+const backendUrl = 'https://api.test.invalid'
+const inherit = (ownerEnv: Record<string, string>) => laneChildEnv({
+  ownerEnv, login: { mode: 'inherit' }, assistantId: '42', userId: 'user_guest',
+  workDir: '/work', laneDir: '/lane', stateDir: '/state', backendUrl,
+})
+
+for (const [name, child] of [
+  ['supervisor', (env: Record<string, string>) => supervisorEnv(env, backendUrl)],
+  ['person lane through the supervisor', (env: Record<string, string>) => inherit(supervisorEnv(env, backendUrl))],
+  ['person lane with an older supervisor', inherit],
+  ['group or thread lane', streamChildEnv],
+] as const) {
+  test(`${name} excludes the owner bridge and preserves ordinary Claude login settings`, () => {
+    const login = { ANTHROPIC_BASE_URL: 'https://proxy.example', ANTHROPIC_AUTH_TOKEN: 'ordinary-login', CLAUDE_CONFIG_DIR: '/profile' }
+    const env: Record<string, string> = { ...login }
+    const local = { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' }
+    const previous = applyBrainEnv(env, { source: 'provider', modelId: 'model' }, { local })
+    for (const parent of [env, { ...env, ANTHROPIC_AUTH_TOKEN: '' }, { ...env, HOAI_PROVIDER_BRIDGE: '' }]) {
+      const out = child(parent)
+      assert.equal(out.ANTHROPIC_BASE_URL, undefined)
+      assert.equal(out.ANTHROPIC_AUTH_TOKEN, undefined)
+      assert.equal(out.HOAI_PROVIDER_BRIDGE, undefined)
+      assert.equal(out.CLAUDE_CONFIG_DIR, '/profile')
+    }
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, local.authToken, 'the owner keeps the bridge')
+    assert.equal(env.ANTHROPIC_BASE_URL, local.baseUrl)
+    applyBrainEnv(env, { source: 'account' }, { previous, launchEnv: login })
+    assert.equal(child(env).ANTHROPIC_AUTH_TOKEN, login.ANTHROPIC_AUTH_TOKEN)
+    assert.equal(child(env).ANTHROPIC_BASE_URL, login.ANTHROPIC_BASE_URL)
+  })
+}
 
 const WAKE = { assistantId: 1076, actorUserId: 'user_ana', laneTicket: 'lt_abc123', ticketExpiresAt: '2026-10-17T10:02:00Z', reason: 'delivery' }
 

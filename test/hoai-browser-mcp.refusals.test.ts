@@ -242,7 +242,7 @@ const LEGACY_MESSAGES = {
 }
 const OWNER_NOT_READY = "browser_profile_authority_required: Your owner's computer is not ready to reopen your browser. Ask your owner to open it in Home of Agents on that computer."
 
-test('after an idle close, a managed reopen requires the owner and sends no command to the stopped writer', async t => {
+test('a backend without open support gets one open request and no call to the stopped writer', async t => {
   const f = await rig(t, { setup: backend => { backend.resolve = 'active' } })
   const open = () => f.call('hoai_browser_open_session', { purpose: 'Resume the two pages' })
   assert.notEqual((await open()).isError, true)
@@ -253,7 +253,8 @@ test('after an idle close, a managed reopen requires the owner and sends no comm
   assert.equal(textOf(result), line('browser_profile_restart_review_required'))
   const frames = f.frames.slice(before)
   assert.ok(frames.some(frame => frame.path.endsWith('/resolve')))
-  assert.ok(frames.every(frame => frame.path.endsWith('/resolve') || frame.path.startsWith('/api/v1/integrations/browser/host?')))
+  assert.equal(frames.filter(frame => frame.path.endsWith('/rpc/open')).length, 1)
+  assert.ok(frames.every(frame => frame.path.endsWith('/resolve') || frame.path.endsWith('/rpc/open') || frame.path.startsWith('/api/v1/integrations/browser/host?')))
 })
 
 test("after an idle close, a legacy reopen names the owner's computer on the existing connection and on initialize", async t => {

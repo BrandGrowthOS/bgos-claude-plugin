@@ -282,6 +282,7 @@ function harness(backend: Backend, opts: HarnessOptions = {}): Harness {
   const known: Record<string, unknown> = {
     ...peerRefusal,
     ...peerClosedReply,
+    questionTurn: null,
     log: (line: string) => logs.push(line),
     // HTTP: the daemon's own client against the stub.
     boundedFetch,

@@ -276,6 +276,7 @@ function streamHarness(record: { requesterUserId?: string } = { requesterUserId:
     declaredFunction('foreignPlanTap'),
     declaredFunction('applyPlanAnswer'),
     declaredFunction('applyStreamButtonsAnswered'),
+    declaredFunction('tapRefusedHere'),
   ]
     .filter((s) => s !== '')
     .join('\n')
@@ -318,6 +319,7 @@ function streamHarness(record: { requesterUserId?: string } = { requesterUserId:
     routeGroupStreamTap: () => false,
     lanesOnForThisAgent: false,
     chatOwnership: { isOthers: () => false },
+    groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     USER_ID: OWNER,
     ASSISTANT_ID: 9,
     // The daemon's own tracker (server.ts): a tap by anyone but the owner is noted with it (70f1898b).

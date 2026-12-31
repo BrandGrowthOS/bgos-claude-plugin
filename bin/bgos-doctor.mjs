@@ -65,6 +65,7 @@ import {
   selfAndAncestorPids,
 } from './hoai-core.mjs'
 import { alternateSlashSpelling, claudeConfigFilePath } from '../lib/claude-preseed.mjs'
+import { CHANNEL_SOURCES } from '../lib/channel-source.mjs'
 import { observeMarketplaceInstall } from '../lib/plugin-cli.mjs'
 import { mcpEnvValues, MCP_CONFIG_FILE_NAME } from '../lib/service-supervision.mjs'
 import { assertBrowserNodeVersion } from '../lib/browser-profile-node-runtime.mjs'
@@ -78,7 +79,7 @@ import {
 
 export const DEFAULT_BACKEND_URL = 'https://api.brandgrowthos.ai/api/v1'
 /** The MCP server names `claude mcp list` may print for this plugin. */
-export const MCP_SERVER_NAMES = Object.freeze(['bgos', 'plugin:hoai:bgos'])
+export const MCP_SERVER_NAMES = CHANNEL_SOURCES
 export const HANDSHAKE_TIMEOUT_MS = 60_000
 
 /**

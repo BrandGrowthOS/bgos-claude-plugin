@@ -82,6 +82,20 @@ test('parsePsOutput: pid, ppid, local start time and the full command line', () 
   assert.equal(rows[7]!.command, '', 'a process with an empty command line is still a row')
 })
 
+test('a signed macOS uid keeps the whole listing readable and matches the unsigned owner id', async () => {
+  // Darwin ps prints uid with %d. The system account with uid 4294967294 prints as -2.
+  const stdout = PS_FIXTURE + ' 5100 4200 -2 Tue Oct  6 18:00:00 2026 helper\n'
+  const fixture = recordingExec({ 'ps ': { code: 0, stdout } })
+  const listing = await listProcesses({ platform: 'darwin', exec: fixture.exec })
+  if (!listing.ok) assert.fail(listing.error)
+  assert.equal(listing.processes.length, 9)
+  assert.equal(listing.processes[2]!.uid, 501)
+  assert.equal(listing.processes[8]!.uid, 4294967294)
+  for (const bad of ['-', '-2147483649', '4294967296', '??']) {
+    assert.equal(parsePsOutput(stdout.replace(' -2 ', ` ${bad} `)), null, bad)
+  }
+})
+
 test('parsePsOutput: any line that does not parse makes the whole listing unreadable (fail closed); empty is unreadable', () => {
   assert.equal(parsePsOutput(`${PS_FIXTURE}\nthis is not a ps line\n`), null)
   assert.equal(parsePsOutput(''), null)

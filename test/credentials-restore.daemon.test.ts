@@ -6,9 +6,10 @@
  * copy of server.ts under bun) against a stand in BGOS backend, deletes its credentials file while
  * it runs, and checks:
  *   1. with the token still good, the file comes back (mode 0600, this assistant, the same token),
- *      one WARN names the path, nothing is posted, and a second deletion is caught again (the
- *      watch is re-armed on the restored file). The time from delete to file is printed.
- *   2. with integrations/me refusing the token, nothing is written through the file watch and the
+ *      one WARN names the path, nothing is posted, and a second deletion is caught again.
+ *   2. losing the whole folder can silence both watches. Only this agent's file comes back,
+ *      well before the default full recheck. The time from deletion to recovery is printed.
+ *   3. with integrations/me refusing the token, nothing is written through the file watch and the
  *      interval rechecks, and the backend is asked once inside the 60 s back-off.
  *
  * Run with: npx tsx --test test/credentials-restore.daemon.test.ts
@@ -113,14 +114,24 @@ async function bootDaemon(opts: { meStatus: () => number; recheckMs: number }) {
     for (const line of lines) if (line) stderr.push(line)
   })
   const client = new Client({ name: 'claude-code-stand-in', version: '0.0.0' }, { capabilities: {} })
-  await client.connect(transport)
-  await client.listTools()
-  await waitQuietly(
-    () => connectedAt > 0 && stderr.some((l) => l.includes('auth recheck enabled')) && stderr.some((l) => l.includes('startup complete: polling armed')),
-    60_000,
-  )
-  assert.ok(stderr.some((l) => l.includes('auth recheck enabled')), `the recheck never armed; stderr tail:\n${stderr.slice(-20).join('\n')}`)
-  await sleep(300)
+  const close = async () => {
+    await client.close().catch(() => {})
+    await new Promise<void>((resolve) => io.close(() => resolve()))
+    rmSync(root, { recursive: true, force: true })
+  }
+  const tail = () => `\nstderr tail:\n${stderr.slice(-20).join('\n')}`
+  try {
+    await client.connect(transport)
+    await client.listTools()
+    const ready = () => connectedAt > 0 &&
+      stderr.some((l) => l.includes('auth recheck enabled') && l.includes('+ credentials-file watch')) &&
+      stderr.some((l) => l.includes('startup complete: polling armed'))
+    await waitQuietly(ready, 60_000)
+    assert.ok(ready(), `the daemon and its watch never became ready${tail()}`)
+  } catch (err) {
+    await close()
+    throw err
+  }
 
   return {
     calls,
@@ -128,17 +139,21 @@ async function bootDaemon(opts: { meStatus: () => number; recheckMs: number }) {
     credsPath,
     otherPath,
     original,
-    tail: () => `\nstderr tail:\n${stderr.slice(-20).join('\n')}`,
-    close: async () => {
-      await client.close().catch(() => {})
-      await new Promise<void>((resolve) => io.close(() => resolve()))
-      rmSync(root, { recursive: true, force: true })
+    // Exclusive creation makes the path visible before the write and chmod finish.
+    // The daemon logs success only after both. Keep the original 20 s watchdog.
+    waitForRestore: async (round: number) => {
+      const completed = () => existsSync(credsPath) &&
+        stderr.filter((l) => l.includes('WARN credentials file restored') && l.includes(credsPath)).length >= round
+      await waitQuietly(completed, 20_000, 5)
+      assert.ok(completed(), `round ${round}: restore never completed${tail()}`)
     },
+    tail,
+    close,
   }
 }
 
 test('a deleted credentials file is written back by the running daemon while its token is good', { skip: SKIP, timeout: 180_000 }, async () => {
-  // The default 10 min interval: only the file watch can be this fast.
+  // The default full recheck is 10 minutes. The watches and missing-file check run sooner.
   const d = await bootDaemon({ meStatus: () => 200, recheckMs: 600_000 })
   try {
     const otherBefore = readFileSync(d.otherPath)
@@ -147,10 +162,8 @@ test('a deleted credentials file is written back by the running daemon while its
       const posts = d.calls.filter((c) => c.method !== 'GET').length
       const deletedAt = Date.now()
       rmSync(d.credsPath)
-      await waitQuietly(() => existsSync(d.credsPath), 20_000, 5)
+      await d.waitForRestore(round)
       const restoredAt = Date.now()
-      assert.ok(existsSync(d.credsPath), `round ${round}: the file never came back${d.tail()}`)
-      await sleep(150)
       timings.push(restoredAt - deletedAt)
 
       assert.equal(statSync(d.credsPath).mode & 0o777, 0o600, `round ${round}: mode`)
@@ -175,10 +188,9 @@ test('the whole .bgos-agent folder deleted: this agent\'s file comes back, at 07
   try {
     const deletedAt = Date.now()
     rmSync(dirname(d.credsPath), { recursive: true, force: true })
-    await waitQuietly(() => existsSync(d.credsPath), 20_000, 5)
+    await d.waitForRestore(1)
     const took = Date.now() - deletedAt
-    assert.ok(existsSync(d.credsPath), `the file never came back${d.tail()}`)
-    await sleep(150)
+    assert.ok(d.calls.some((c) => c.path === 'integrations/me' && c.at >= deletedAt && c.pairing === TOKEN), 'checked the token after folder loss')
     assert.equal(statSync(dirname(d.credsPath)).mode & 0o777, 0o700)
     assert.equal(statSync(d.credsPath).mode & 0o777, 0o600)
     assert.deepEqual(JSON.parse(readFileSync(d.credsPath, 'utf8')), d.original)

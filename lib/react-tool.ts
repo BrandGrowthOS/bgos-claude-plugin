@@ -18,6 +18,9 @@ export const REACT_TOOL = {
   },
 }
 
+/** 👀 says the work has started: the result is still owed, so it never stands in for the reply. */
+const WORK_STARTED = /^\s*👀/u
+
 type ReactToolResult = {
   content: Array<{ type: 'text'; text: string }>
   isError?: boolean
@@ -75,6 +78,8 @@ export async function handleReactTool(
     authMode: 'pairing' | 'apikey'
     assistantId: string | null | undefined
     post: (path: string, body: Record<string, unknown>) => Promise<unknown>
+    /** The server saved a reaction that stands in for a reply to this message. */
+    answered: (messageId: number) => void
   },
 ): Promise<ReactToolResult> {
   if (deps.authMode !== 'pairing') {
@@ -103,6 +108,7 @@ export async function handleReactTool(
       emoji,
       fromAgent: { assistantId: Number(configuredId) },
     })
+    if (!remove && !WORK_STARTED.test(emoji)) deps.answered(Number(message_id))
     return { content: [{ type: 'text' as const, text: remove ? 'You have no reaction with that emoji on that message.' : 'Reaction added.' }] }
   } catch (error) {
     // A refusal can contain private message, chat or actor data. None is a tool result.

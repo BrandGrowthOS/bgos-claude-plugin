@@ -254,6 +254,7 @@ function runScheduleCase(
   const bindings = {
     name: 'schedule',
     rawArgs,
+    ownerSchedule: false,
     privateCall: { actingUserId: 'user_owner', chatId: '200', headers: { 'X-Caller-Assistant-Id': 'agent-1' } },
     buildScheduleCancelPath,
     buildScheduleCreateBody,

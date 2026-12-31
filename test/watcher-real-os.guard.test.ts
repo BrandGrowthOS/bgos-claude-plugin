@@ -23,8 +23,8 @@
  *     the listing, the unowned viewer stays open, and the sentinel saw nothing.
  * And one real OS case (posix only, through the sentinel's start time door): the start the daemon
  * stamps (lib/claude-stamp.mjs readClaudeStartMs, its `ps -o lstart=` of one pid) equals, exactly,
- * the start the watcher's real listing (lib/process-tree.mjs listProcesses) gives the same process,
- * a child of this test. A stamp matches a claude only on that equality: if the two differed, every
+ * the start the watcher's listProcesses reads for the same child. Only that row is requested, with
+ * comm in place of arguments. A stamp matches a claude only on that equality: if the two differed, every
  * claude would read as unstamped and lone repair would never happen.
  */
 
@@ -47,6 +47,7 @@ import {
   START_PROBE_CHILD_SOURCE,
   allowedRealChild,
   realOsSentinelInstalled,
+  startProbeArgs,
   startTimeProbeChild,
   takeRealOsRefusals,
   throughStartTimeProbe,
@@ -168,6 +169,8 @@ test(
     // The door is shut outside throughStartTimeProbe, and lets nothing else through inside it.
     const list = psCommand(process.platform)
     assert.equal(startTimeProbeChild(list.file, list.args), false)
+    assert.equal(throughStartTimeProbe(() => startTimeProbeChild(list.file, list.args)), false)
+    assert.equal(throughStartTimeProbe(() => startTimeProbeChild('ps', startProbeArgs(process.pid))), false)
     assert.equal(throughStartTimeProbe(() => startTimeProbeChild('ps', ['-e', '-o', 'pid=,args='])), false)
     assert.equal(throughStartTimeProbe(() => startTimeProbeChild(process.execPath, ['-e', 'process.exit(0)'])), false)
     assert.equal(throughStartTimeProbe(() => startTimeProbeChild('env', ['sh', '-c', 'true', '1'])), false)
@@ -189,9 +192,14 @@ test(
       const listing = await listProcesses({
         platform: process.platform,
         env: process.env,
-        exec: (file, args, opts) => throughStartTimeProbe(() => nodeExec()(file, [...args], opts)),
+        exec: (file, args, opts) => {
+          assert.deepEqual({ file, args }, list)
+          assert.equal(opts?.env?.LC_ALL, 'C')
+          return throughStartTimeProbe(() => nodeExec()(file, startProbeArgs(pid), opts))
+        },
       })
       if (!listing.ok) assert.fail(`the real listing reads: ${listing.error}`)
+      assert.equal(listing.processes.length, 1)
       const row = listing.processes.find((p) => p.pid === pid)
       assert.ok(row, 'the listing names the child')
       assert.equal(typeof stamped, 'number', 'the daemon side reads a start')

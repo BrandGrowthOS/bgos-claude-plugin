@@ -45,6 +45,7 @@ import * as meetingCard from '../lib/meeting-card.ts'
 import * as streamApply from '../lib/stream-apply.ts'
 import { senderUserIdCandidate, parsePermissionChoice } from '../lib/permission-relay.ts'
 import * as privateTurnModule from '../lib/private-turn.mjs'
+import { agentHost, renderChannel, wakeFrame, OWNER as TURN_OWNER } from './helpers/private-turn-host.ts'
 import { privateActor, privateSenderUserId } from '../lib/private-turn.mjs'
 import { ownerLaneVerdict } from '../lib/lane-core.mjs'
 import { isOwnerAuthoredInbound } from '../lib/stop-pause.ts'
@@ -1103,6 +1104,25 @@ function deliveryRecorder() {
 const WAKE_META = {
   source: 'scheduler', title: 'Friday venue check',
   payload: { scheduledTaskId: 551, fireId: 'wake-551-1', actingUserId: OWNER, dueAt: TS },
+}
+
+for (const backlog of [false, true]) {
+  test(`poll wake publishes ${backlog ? 'no basis on boot backlog' : 'the task basis on its own turn'}`, async t => {
+    const host = agentHost(t)
+    const frame = wakeFrame(Number(CHAT), WAKE_META.payload.scheduledTaskId)
+    const message = { id: frame.messageId, text: frame.text, sender: 'system', messageType: 'event', sentDate: TS, eventMeta: frame.eventMeta }
+    const lane = pollLane([{ message, messageFiles: [] }], {
+      USER_ID: TURN_OWNER, privateTurns: host.tracker, privateFireKey: privateTurnModule.privateFireKey,
+      ...(backlog ? { chatLastSeen: new Map() } : {}),
+    })
+    await lane.fn(CHAT)
+    assert.equal(lane.run.notifications.length, 1)
+    const { content, meta } = lane.run.notifications[0]!
+    host.submit(renderChannel(content, meta))
+    assert.equal(host.browser(), 'owner')
+    const signed = privateTurnModule.readPrivateJson(privateTurnModule.privateContextPath(host.root, ASSISTANT_ID))
+    assert.deepEqual(signed.context.basis, backlog ? null : { kind: 'owner_task', id: String(frame.eventMeta.payload.scheduledTaskId) })
+  })
 }
 
 test('every lane hands the tracker an email as a turn that may never send', async () => {

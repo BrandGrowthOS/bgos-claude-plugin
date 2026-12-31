@@ -194,7 +194,7 @@ test('C4 plan: a dead session is started, then verified', () => {
 })
 
 test('C4: a named launch failure is reported, never retried in a loop', () => {
-  for (const outcome of ['exited-during-startup', 'plugin-root-missing', 'node-missing', 'gate-trust', 'hoai-exited-without-status']) {
+  for (const outcome of ['exited-during-startup', 'plugin-root-missing', 'node-missing', 'gate-trust', 'hoai-exited-without-status', 'folder-check-stuck']) {
     const over = { claudeAlive: false, daemonAlive: false, launchStatus: { outcome } }
     const findings = diagnoseAgent(obs(over))
     assert.deepEqual(causes(findings), ['C4'], outcome)
@@ -482,6 +482,32 @@ test('C9 with usage back but no way to press here: reported with the one tap fix
   }
 })
 
+test('C9 after every restart for the login change failed: the owner is told that the Helper could not restart the agent, not to wait for the reset', () => {
+  const free = { usageBack: false, how: null, keyPath: { ok: true, reason: 'none' }, lastEnterAtMs: null }
+  const pass = checkupPass(obs(back({ ...free, cannotRestart: true })))
+  assert.deepEqual([pass.findings[0].fixable, steps(pass.actions), pass.actions[0].ownerAction?.kind], [false, ['report:planned'], 'press_enter'])
+  assert.equal(pass.actions[0].ownerAction?.text, 'The Helper tried three times to restart the agent on another Claude login, and that did not work. Tap Restart now.')
+  const waits = checkupPass(obs(back(free)))
+  assert.equal(waits.actions[0].ownerAction?.kind, 'wait')
+})
+
+test('round 16: C9 where the reset has passed and the login signed in now is refused for longer: the owner is told that, and never a reset time that is over', () => {
+  const free = { usageBack: false, how: null, keyPath: { ok: true, reason: 'tmux' }, lastEnterAtMs: null }
+  for (const [refusedHere, words] of [
+    ['its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now is at a usage limit of its own. Sign in to another Claude login, or wait for that limit to reset.'],
+    ['maybe_its_own_limit', 'The usage limit that stopped this agent has reset, but the Claude login signed in right now may be at a usage limit of its own. Sign in to another Claude login, or tap Restart to try this one.'],
+    ['account_file_unreadable', 'The usage limit that stopped this agent has reset. The Helper could not read which Claude login is signed in just now. Try again in a few minutes.'],
+    ['history_unreadable', "The usage limit that stopped this agent has reset. The Helper could not read this agent's history just now. Try again in a few minutes."],
+    ['no_login_in_account_file', 'The usage limit that stopped this agent has reset, but the Helper sees nobody signed in to Claude here. Sign in. If you already did, or the agent stays stopped after that, tap Restart.'],
+  ]) {
+    const pass = checkupPass(obs(back({ ...free, refusedHere })))
+    assert.deepEqual([pass.findings[0].fixable, steps(pass.actions), pass.actions[0].ownerAction?.kind], [false, ['report:planned'], ['maybe_its_own_limit', 'no_login_in_account_file'].includes(refusedHere!) ? 'press_enter' : 'wait'], refusedHere)
+    assert.equal(pass.actions[0].ownerAction?.text, words)
+    assert.ok(words!.length <= 240)
+    assert.doesNotMatch(JSON.stringify(pass), /Nov 6, 8pm/, refusedHere)
+  }
+})
+
 test('C9 with usage back still blocks every restart and start but the C3 connector restart', () => {
   for (const over of [
     { claudeAlive: false, daemonAlive: false },
@@ -713,6 +739,48 @@ test('a restart gate that says no is a skipped step with its reason and state', 
   assert.equal(exhausted.actions[0].state, 'failed')
 })
 
+test('a dead connector is restarted by limits of its own when the observer gives them', () => {
+  const spent = { daemonAlive: false, attempts: MAX_ATTEMPTS_PER_TARGET, lastRestartAtMs: NOW - MIN }
+  const go = { allowed: true, state: 'waiting_idle', reason: null }
+  assert.deepEqual(steps(checkupPass(obs({ ...spent, deafBudget: go })).actions), ['restart:planned', 'verify:planned'])
+  const held = checkupPass(obs({ daemonAlive: false, deafBudget: { allowed: false, state: 'waiting_idle', reason: 'restart_rate_limited' } })).actions
+  assert.deepEqual(steps(held), ['restart:skipped'])
+  // Any other cause keeps the usual limits: those of a dead connector are not for it.
+  const wedged = checkupPass(
+    obs({
+      messagesDeliveredAtMs: NOW - 30 * MIN,
+      lastTranscriptActivityAtMs: NOW - 40 * MIN,
+      attempts: MAX_ATTEMPTS_PER_TARGET,
+      deafBudget: go,
+    }),
+  ).actions
+  assert.deepEqual(steps(wedged), ['restart:skipped'])
+})
+
+test('Fix on a deaf agent whose three restarts are used up waits for a quiet session: a person may be typing in it by hand', () => {
+  const go = { allowed: true, state: 'waiting_idle', reason: null }
+  const deaf = { daemonAlive: false, claudeStartedAtMs: NOW - 6 * MIN, deafBudget: go, lastRestartAtMs: NOW - 120 * MIN }
+  const busy = checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, activityMs: [NOW - 1 * MIN] })).actions
+  assert.deepEqual(steps(busy), ['restart:skipped'])
+  assert.equal(busy[0].reason, 'recent_activity')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, activityMs: [NOW - 60 * MIN] })).actions), true, 'once it is quiet')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: 2, activityMs: [NOW - 1 * MIN] })).actions), true, 'before the three: nobody hears it')
+})
+
+test('the chat a claude is in now counts for a dead connector only: past the three it holds the restart as the pinned one does, and an update never waits for it', () => {
+  const go = { allowed: true, state: 'waiting_idle', reason: null }
+  const deaf = { daemonAlive: false, claudeStartedAtMs: NOW - 6 * MIN, deafBudget: go, lastRestartAtMs: NOW - 120 * MIN, activityMs: [NOW - 60 * MIN] }
+  const typing = checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 60 * MIN, NOW - 1 * MIN] })).actions
+  assert.deepEqual(steps(typing), ['restart:skipped'])
+  assert.equal(typing[0].reason, 'recent_activity')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 60 * MIN] })).actions), true, 'once it is quiet')
+  assert.equal(plannedRestart(checkupPass(obs({ ...deaf, attempts: 2, chatActivityMs: [NOW - 1 * MIN] })).actions), true, 'before the three: nobody hears it')
+  const shared = checkupPass(obs({ ...deaf, attempts: 0, deafRestarts: MAX_ATTEMPTS_PER_TARGET, chatActivityMs: [NOW - 1 * MIN] })).actions
+  assert.deepEqual([steps(shared), shared[0].reason], [['restart:skipped'], 'recent_activity'], 'the sweep made the three')
+  const behind = { runningVersion: '0.73.0', installedVersion: '0.74.0', activityMs: [NOW - 60 * MIN] }
+  assert.equal(plannedRestart(checkupPass(obs({ ...behind, chatActivityMs: [NOW - 1 * MIN] })).actions), true, 'its connector is up: the daemon says what it is doing')
+})
+
 test('a restart exactly at the rate limit edge is allowed', () => {
   const pass = checkupPass(obs({ daemonAlive: false, lastRestartAtMs: NOW - RESTART_MIN_INTERVAL_MS }))
   assert.equal(plannedRestart(pass.actions), true)
@@ -830,10 +898,10 @@ test('planRepairs takes findings and gates alone (the planner is separable from 
   assert.deepEqual(steps(held), ['restart:skipped'])
 })
 
-test('purity: the module imports nothing but the pure keepalive plan, and uses no I/O', () => {
+test('purity: the module imports nothing but two pure modules, the keepalive plan and the limit screen, and uses no I/O', () => {
   const source = readFileSync(fileURLToPath(new URL('../lib/agent-checkup.mjs', import.meta.url)), 'utf8')
   const imports = [...source.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1])
-  assert.deepEqual(imports, ['./keepalive-plan.mjs'])
+  assert.deepEqual(imports, ['./keepalive-plan.mjs', './limit-screen.mjs'])
   assert.doesNotMatch(source, /child_process|node:fs|node:net|node:http|fetch\(|process\.env|Date\.now\(|setTimeout/)
 })
 

@@ -16,6 +16,8 @@
  * already preserves backslashes verbatim).
  */
 
+import { redactLoopGrants } from './loop-grant.mjs'
+
 // ── File-type helpers ────────────────────────────────────────────────────────
 
 // Outbound (agent to user) extension-to-MIME map. Mirrors the backend send
@@ -473,7 +475,7 @@ export function buildInboundContent(
   for (const f of normalizeInboundFiles(files)) {
     parts.push(`[Attached ${f.kind}: ${f.name} - ${f.ref || UNAVAILABLE_FILE_REF}]`)
   }
-  return parts.join('\n')
+  return redactLoopGrants(parts.join('\n'))
 }
 
 /**
@@ -553,21 +555,19 @@ export function buildEventMeta(
   const src = (eventMeta?.source ?? '').toString().trim()
   const out: EventMetaFragment = {
     event_type: 'event',
-    event_source: src || 'unknown',
+    event_source: redactLoopGrants(src) || 'unknown',
   }
   const title = (eventMeta?.title ?? '').toString().trim()
-  if (title) out.event_title = title
+  if (title) out.event_title = redactLoopGrants(title)
   const peek = (eventMeta?.peek ?? '').toString().trim()
-  if (peek) out.event_peek = peek
+  if (peek) out.event_peek = redactLoopGrants(peek)
   if (eventMeta?.payload !== undefined && eventMeta?.payload !== null) {
     // Serialize to a STRING: a raw object/boolean/number in meta makes the
     // harness drop the whole card (see EventMetaFragment doc). Strings pass
     // through verbatim; everything else becomes compact JSON the agent can
     // parse back.
-    out.event_payload =
-      typeof eventMeta.payload === 'string'
-        ? eventMeta.payload
-        : JSON.stringify(eventMeta.payload)
+    const payload = typeof eventMeta.payload === 'string' ? eventMeta.payload : JSON.stringify(eventMeta.payload)
+    if (typeof payload === 'string') out.event_payload = redactLoopGrants(payload)
   }
   return out
 }

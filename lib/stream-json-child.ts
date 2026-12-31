@@ -10,6 +10,7 @@
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { usageEventRecorder } from './subscription-usage-store.mjs'
+import { stripProviderBridge } from './claude-code-brain.mjs'
 
 export interface StreamJsonChild {
   /** The process id (it leads its own process group off Windows), when it started. */
@@ -93,6 +94,7 @@ export function laneChildEnv(env: Record<string, string | undefined>): Record<st
     const value = env[key]
     if (value !== undefined) out[key] = value
   }
+  stripProviderBridge(env, out)
   return out
 }
 

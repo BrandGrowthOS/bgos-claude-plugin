@@ -96,7 +96,8 @@ BGOS, then bring the copy across with this list.
    ```bash
    node --import tsx --test --test-concurrency=4 test/hoai-browser-mcp.cancellation.test.ts test/hoai-browser-mcp.relay.test.ts test/hoai-browser-mcp.test.ts \
      test/hoai-browser-mcp.ask-once.test.ts test/hoai-browser-mcp.ask-once.r2.test.ts \
-     test/hoai-browser-mcp.session-recovery.test.ts
+     test/hoai-browser-mcp.session-recovery.test.ts test/hoai-browser-mcp.close-tools.test.ts \
+     test/hoai-browser-mcp.open-after-restart.test.ts
    npm test && npm run build
    ```
 
@@ -161,6 +162,13 @@ them plus the busy browser handling. The pin is back at parity, so
 `aheadOfSource` and `bin/hoai-browser-mcp.ahead.patch` are gone; the steps above
 are kept for the next time this copy has to lead.
 
+Resolved again in 0.92.76 (2026-12-22): the patch for signed turns and tool
+availability that 0.92.70 still carried has been in BGOS since `3da534790a9`
+(the same SHA-256 `4096596f`). The pin names BGOS
+`f275ace39cbf81ac016db55f4ac7a7b881709f29` (SHA-256
+`62cf7eb413942922b80e2fc22b8db7de5b924d0d9a0d5ab86c9884567920bf6c`), which
+builds on those bytes, and the patch is gone again.
+
 ## Historical exception: when this copy led (0.72.0)
 
 Resolved on 2026-11-06: a fresh BGOS main clone at
@@ -211,5 +219,6 @@ that action and the current field revision, even with a saved write grant.
 Only fixed reads and more textbox fills remain available without that extra
 decision. Scripts and unclassified tools cannot receive an exception.
 `browser_fill_form` accepts textbox fields only, on both local and relay shim
-routes. The shim side of this contract is the recorded ahead patch above. See
+routes. The shim side of this contract is in the vendored bytes, which BGOS
+carries too. See
 [browser-fill-submit.md](browser-fill-submit.md) for the host contract.

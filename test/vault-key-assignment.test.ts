@@ -38,10 +38,7 @@ for (const [name, changes, binding] of [
   ['another agent', {}, { assistantId: policy.assistantId + 1 }],
   ['another pairing id', {}, { pairingId: policy.pairingId + 'x' }],
   ['another pairing key', {}, { pairingPublic: Buffer.from(vectors.keys.otherPairing.public, 'base64url') }],
-  ['a stop action', { action: 'stop' }, {}],
-  ['an unassign', { action: 'unassign' }, {}],
-  ['a stopped flag', { action: 'change', stopped: true, stopGeneration: 1 }, {}],
-  ['an expired policy', {}, { nowMs: policy.expiresAtMs }],
+  ['an issue time far in the future', { issuedAtMs: policy.issuedAtMs + 300_001 }, {}],
 ] as const) {
   test(name + ' is assignment_invalid', () => {
     const bytes = policyWith(changes);
@@ -49,13 +46,49 @@ for (const [name, changes, binding] of [
   });
 }
 
+// An assignment that ended or was withdrawn leaves the agent with no assigned key; a stopped one says the owner
+// stopped it. A stop still wins over an ended one, and a binding to another agent is still assignment_invalid.
+for (const [name, changes, binding, code] of [
+  ['a stop action', { action: 'stop' }, {}, 'policy_stopped'],
+  ['a stopped flag', { action: 'change', stopped: true, stopGeneration: 1 }, {}, 'policy_stopped'],
+  ['a stopped and expired policy', { action: 'stop' }, { nowMs: policy.expiresAtMs }, 'policy_stopped'],
+  ['an unassign', { action: 'unassign' }, {}, 'no_assigned_key'],
+  ['an expired policy', {}, { nowMs: policy.expiresAtMs }, 'no_assigned_key'],
+  ['an expired policy for another agent', {}, { nowMs: policy.expiresAtMs, assistantId: policy.assistantId + 1 }, 'assignment_invalid'],
+  ['a stop for another pairing', { action: 'stop' }, { pairingId: policy.pairingId + 'x' }, 'assignment_invalid'],
+] as const) {
+  test(name + ' is ' + code, () => {
+    const bytes = policyWith(changes);
+    assert.throws(() => checkAssignment(bytes, { ...expected, ...binding }), isCode(code));
+  });
+}
+
 const route = { apiBase: 'https://fixture.invalid/api/v1', assistantId: policy.assistantId, signingSecret, pairingToken: 'fixture-pairing' };
 const reply = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
 
-test('404 is assignment_unavailable', async () => {
-  for (const status of [401, 404, 503, 201]) {
+test('only 404 VAULT_KEY_NOT_ASSIGNED is no_assigned_key; any other 404 or failed status is assignment_unavailable', async () => {
+  await assert.rejects(readAssignment({ ...route, fetch: reply({ code: 'VAULT_KEY_NOT_ASSIGNED' }, 404) }), isCode('no_assigned_key'));
+  // A server without the route (Nest's own 404), an older server or a wrong API base says nothing about the owner.
+  for (const body of [{ message: 'Not Found' }, { message: 'Cannot GET /api/v1/vault/agent/900/key-assignment', error: 'Not Found', statusCode: 404 },
+    { code: 'VAULT_KEY_NOT_ASSIGNED_X' }, { message: 'VAULT_KEY_NOT_ASSIGNED' }, { code: 'VAULT_KEY_NOT_ASSIGNED', pad: 'x'.repeat(600) }])
+    await assert.rejects(readAssignment({ ...route, fetch: reply(body, 404) }), isCode('assignment_unavailable'), JSON.stringify(body).slice(0, 60));
+  await assert.rejects(readAssignment({ ...route, fetch: async () => new Response('VAULT_KEY_NOT_ASSIGNED', { status: 404 }) }),
+    isCode('assignment_unavailable'));
+  for (const status of [401, 403, 503, 201]) {
     await assert.rejects(readAssignment({ ...route, fetch: reply(fixture, status) }), isCode('assignment_unavailable'));
+    await assert.rejects(readAssignment({ ...route, fetch: reply({ code: 'VAULT_KEY_NOT_ASSIGNED' }, status) }), isCode('assignment_unavailable'));
   }
+});
+
+test("the server's switched off answer (403 VAULT_KEY_USE_OFF) is key_use_off, read from a small body only", async () => {
+  await assert.rejects(readAssignment({ ...route, fetch: reply({ code: 'VAULT_KEY_USE_OFF' }, 403) }), isCode('key_use_off'));
+  for (const body of [{ code: 'VAULT_KEY_USE_OFF_X' }, { code: 'request_refused' }, { message: 'VAULT_KEY_USE_OFF' },
+    { code: 'VAULT_KEY_USE_OFF', pad: 'x'.repeat(600) }])
+    await assert.rejects(readAssignment({ ...route, fetch: reply(body, 403) }), isCode('assignment_unavailable'), JSON.stringify(body).slice(0, 60));
+  await assert.rejects(readAssignment({ ...route, fetch: async () => new Response('VAULT_KEY_USE_OFF', { status: 403 }) }),
+    isCode('assignment_unavailable'));
+  // The same code on any other status is not the switch.
+  await assert.rejects(readAssignment({ ...route, fetch: reply({ code: 'VAULT_KEY_USE_OFF' }, 404) }), isCode('assignment_unavailable'));
 });
 test('an extra field or bad base64 is assignment_invalid', async () => {
   for (const body of [null, { ...fixture, extra: true }, { v: 2, policy: fixture.policy },

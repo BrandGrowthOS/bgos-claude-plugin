@@ -572,6 +572,8 @@ test('silent 3: a normal shutdown (SIGINT, SIGTERM, the session going away) repo
       isCleanEnd: () => true,
       agentStatePublisher: { shutdown: () => undefined },
       flushChatCursors: () => undefined,
+      // The pairing lock's own beat, stopped before the release: not made here.
+      lockHeartbeat: null,
       releasePairingLock: () => undefined,
       PAIRING_LOCK_PATH: 'x',
       loginController: { dispose: () => undefined },

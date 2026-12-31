@@ -20,7 +20,6 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -29,7 +28,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -52,6 +50,7 @@ import {
 } from '../lib/skills-inventory.ts'
 import { fakeIdentFs, type FolderNumbers } from './helpers/fake-ident-fs.ts'
 import { fileSymlinkRefused, linkFolder } from './helpers/links.ts'
+import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const LEAK = 'LEAKED-FILE-CONTENT-must-never-be-read'
 const AWS = 'AKIAIOSFODNN7EXAMPLQ'
@@ -63,7 +62,7 @@ function skill(dir: string, front: string, body = 'Body text.\n'): void {
 
 /** Builds the fixture and answers its folders. realpath'd: macOS tmp is a link. */
 function fixture() {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'skills-inv-')))
+  const home = realpathSync(scratchDir('skills-inv-'))
   const repo = join(home, 'repo')
   const agent = join(repo, 'agent')
   const config = join(home, '.claude-work')
@@ -805,10 +804,4 @@ test('with no folder numbers, remove notices the agent folder swapped for a link
   })
   assert.equal(answer.ok, false, JSON.stringify(answer))
   assert.equal((answer as any).code, 'scope_refused')
-})
-
-test.after(() => {
-  for (const name of readdirSync(tmpdir())) {
-    if (name.startsWith('skills-inv-')) rmSync(join(tmpdir(), name), { recursive: true, force: true })
-  }
 })

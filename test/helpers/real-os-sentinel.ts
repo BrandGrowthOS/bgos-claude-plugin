@@ -19,8 +19,8 @@
  *
  * One narrow door, for the start time case of test/watcher-real-os.guard.test.ts only: inside
  * throughStartTimeProbe, and only for the launch made synchronously inside it, three shapes may run
- * (a node child that only waits for its stdin to close, the watcher's own posix `ps` listing, and the
- * daemon's `ps -o lstart=` of one pid). None of them can signal or close anything, and none is added
+ * (a node child that only waits for its stdin to close, the watcher's start columns plus executable
+ * name for that child, and the daemon's `ps -o lstart=` for it). None can signal anything. None is added
  * to the children a signal may reach: a door launch can never be signalled from the test.
  *
  * The production defaults are unchanged (the watcher still uses process.kill and the real
@@ -37,7 +37,6 @@ import { basename } from 'node:path'
 import { after } from 'node:test'
 
 import { claudeStartCommand } from '../../lib/claude-stamp.mjs'
-import { psCommand } from '../../lib/process-tree.mjs'
 
 export type RealOsRefusal = { api: string; target: string }
 
@@ -77,6 +76,12 @@ export function allowedRealChild(file: unknown, args: readonly unknown[]): boole
 export const START_PROBE_CHILD_SOURCE = "process.stdin.resume(); process.stdin.on('end', () => process.exit(0))"
 
 let startTimeProbeOpen = false
+const startProbePids = new Set<number>()
+
+/** Same columns through lstart as the real listing. Never read arguments or unrelated rows. */
+export function startProbeArgs(pid: number): string[] {
+  return ['-p', String(pid), '-o', 'pid=,ppid=,uid=,lstart=,comm=']
+}
 
 /** Run one launch with the start time door open. The launch must happen synchronously inside it. */
 export function throughStartTimeProbe<T>(launch: () => T): T {
@@ -95,10 +100,9 @@ export function startTimeProbeChild(file: unknown, args: readonly unknown[]): bo
   if (!startTimeProbeOpen || process.platform === 'win32') return false
   const path = String(file ?? '')
   if (sameFile(path, process.execPath)) return sameArgs(args, ['-e', START_PROBE_CHILD_SOURCE])
-  const list = psCommand(process.platform)
-  if (path === list.file) return sameArgs(args, list.args)
-  const pid = Number(args.at(-1))
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  const pid = Number(path === 'ps' ? args[1] : args.at(-1))
+  if (!startProbePids.has(pid)) return false
+  if (path === 'ps') return sameArgs(args, startProbeArgs(pid))
   const one = claudeStartCommand(pid)
   return path === one.file && sameArgs(args, one.args)
 }
@@ -118,8 +122,13 @@ if (!realOsSentinelInstalled()) {
       const probe = api !== 'exec' && api !== 'execSync' && api !== 'fork' && allowedRealChild(file, args)
       // A door launch runs but is never added to ownChildren, so no signal may reach it.
       if (probe || (api !== 'exec' && api !== 'execSync' && api !== 'fork' && startTimeProbeChild(file, args))) {
-        const child = real.call(this, file, ...rest) as { pid?: number } | undefined
+        const child = real.call(this, file, ...rest) as childProcess.ChildProcess | undefined
         if (probe && typeof child?.pid === 'number') ownChildren.add(child.pid)
+        if (!probe && api === 'spawn' && file === process.execPath && typeof child?.pid === 'number') {
+          const pid = child.pid
+          startProbePids.add(pid)
+          child.once('exit', () => startProbePids.delete(pid))
+        }
         return child
       }
       return refuse(`child_process.${api}`, [file, ...args].map(String).join(' '))
