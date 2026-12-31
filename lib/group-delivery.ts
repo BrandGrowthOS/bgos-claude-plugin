@@ -171,11 +171,23 @@ export function groupTapKey(messageId: unknown, callbackData: string | null | un
  * A tap in a group, as the short turn line its lane reads. A card's answer
  * (lib/card-answer.ts) keeps what was entered: the line says a card was
  * answered, then the same quoted, bounded data the main session would read.
+ *
+ * The lane is a session of its own and the card was often posted by the main
+ * one, so the line also names the card: its message id and its question, on
+ * one line and cut as the main session's is. Two open cards in one group can
+ * then never be mixed up. A card's answer already says its message id.
  */
-export function groupTapLine(input: { tapper: string | null; buttonText: string; customText?: string | null; card?: CardAnswerClick | null }): string {
+export function groupTapLine(input: { tapper: string | null; buttonText: string; customText?: string | null; card?: CardAnswerClick | null; messageId?: number | null; question?: string | null }): string {
   const who = input.tapper && input.tapper.trim() ? input.tapper.trim() : 'Someone'
   const card = input.card ? cardAnswerText(input.card) : null
-  if (card) return `[Button tap in this group] ${who} answered your card on your message.\n${card}`
+  const asked = (input.question ?? '').replace(/\s+/g, ' ').trim()
+  const question = asked ? `Original question: ${asked.length > 200 ? `${asked.slice(0, 197)}...` : asked}` : null
+  const lines = (...parts: Array<string | null>) => parts.filter((part) => part !== null).join('\n')
+  if (card) return lines(`[Button tap in this group] ${who} answered your card on your message.`, question, card)
   const what = input.customText && input.customText.trim() ? `answered "${input.customText.trim()}"` : `pressed "${input.buttonText.trim() || 'a button'}"`
-  return `[Button tap in this group] ${who} ${what} on your message.`
+  return lines(
+    `[Button tap in this group] ${who} ${what} on your message.`,
+    input.messageId ? `(in reply to message_id=${input.messageId})` : null,
+    question,
+  )
 }

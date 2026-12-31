@@ -183,7 +183,8 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
     humanMessageEdits: { isChatDeleted: () => false },
     lanesOnForThisAgent: false, chatOwnership: { isOthers: () => false }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
-    routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
+    routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined, groupTakesRowTap: () => false,
+    sleepMs: async () => {}, TAP_ROW_READ_WAITS_MS: [0, 1, 1, 1],
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),
     mcp: { notification: async (note: (typeof notes)[number]) => { notes.push(note) } },
     privateTurns: createPrivateTurnTracker({ ownerUserId: TAP_OWNER }), privateTapCardNoting: privateTapCard, isHumanClick,
@@ -203,7 +204,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>) {
   const pageEnd = source.indexOf(pageEndLine, pageStart) + pageEndLine.length
   assert.ok(pageStart > 0 && pageEnd > pageStart)
   const js = ts.transpileModule([
-    'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
+    'holdButtonCard', 'announceTapFromRow', 'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
     'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere',
   ].map(declaration).join('\n') + `\nfunction pollPage(data) { const chatId = '${CHAT}'; const lastSeen = 102;\n${source.slice(pageStart, pageEnd)}\n}`,

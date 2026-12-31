@@ -176,6 +176,32 @@ export function streamCardRowId(update: StreamUpdate): number | null {
 }
 
 /**
+ * The socket's live `inbound_click` as the stream's buttons_answered, so one
+ * intake serves both. The frame is flat: the answer's fields sit beside the
+ * ids, and `userId` names the tapper, which the stored answer calls
+ * `answeredByUserId`. It is carried under that name only, as on the stream.
+ * The rest of the frame stays as it came: the group route reads its lane stamp
+ * and groupThread there, and a private turn its humanPrincipal and answeredAt.
+ */
+export function inboundClickUpdate(frame: unknown): StreamUpdate {
+  const f = (frame && typeof frame === 'object' && !Array.isArray(frame) ? frame : {}) as Record<string, unknown>
+  const { callbackData, buttonText, customText, emailSendApproval, values, actionId, actionValues, answeredByPerson } = f
+  return {
+    seq: 0,
+    kind: 'buttons_answered',
+    chatId: (f.chatId ?? null) as number | null,
+    messageId: (f.messageId ?? null) as number | null,
+    payload: {
+      ...f,
+      answerPayload: {
+        callbackData, buttonText, customText, emailSendApproval, values, actionId, actionValues, answeredByPerson,
+        answeredByUserId: f.userId,
+      },
+    },
+  }
+}
+
+/**
  * Normalize an update payload into one view, accepting BOTH wire shapes:
  * the live-push shape (flat: text, files, senderType, sessionHandle) and the
  * poll-row shape ({ message: {...}, messageFiles: [...] }), since hydration

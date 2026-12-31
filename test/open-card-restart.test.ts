@@ -11,7 +11,7 @@ import * as text from '../lib/message-text.ts'
 import * as permission from '../lib/permission-relay.ts'
 import * as inbound from '../lib/inbound-channel.ts'
 import * as card from '../lib/card-answer.ts'
-import { BUTTON_PROMPT_FAST_WINDOW_MS, selectClickTransitions } from '../lib/poll-core.ts'
+import { BUTTON_PROMPT_FAST_WINDOW_MS, isBrowserDownloadCard, selectClickTransitions } from '../lib/poll-core.ts'
 import { ownerAnnounceRefused, ownerLaneVerdict } from '../lib/lane-core.mjs'
 import { createPostedButtons, createPrivateTurnTracker, privateTapCard } from '../lib/private-turn.mjs'
 import { isHumanClick } from '../lib/skill-origins.ts'
@@ -88,7 +88,8 @@ function daemon(dir: string, read: (path: string) => Promise<unknown>, opts: Dae
     humanMessageEdits: { isChatDeleted: () => false },
     lanesOnForThisAgent: opts.lanesOn ?? false, chatOwnership: { isOthers: () => opts.others ?? false }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
-    routeGroupStreamTap: () => opts.groupTap ?? false, routeGroupPollTaps: () => undefined,
+    routeGroupStreamTap: () => opts.groupTap ?? false, routeGroupPollTaps: () => undefined, groupTakesRowTap: () => false,
+    isBrowserDownloadCard, sleepMs: async () => {}, TAP_ROW_READ_WAITS_MS: [0, 1, 1, 1],
     groupLanesOn: () => opts.groupLanes ?? false,
     monitoredChatIds: opts.monitored ?? [],
     cursorBoot: { fileExisted: !opts.firstRun },
@@ -106,7 +107,7 @@ function daemon(dir: string, read: (path: string) => Promise<unknown>, opts: Dae
     openCardStore,
   }
   const js = ts.transpileModule([
-    'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
+    'holdButtonCard', 'announceTapFromRow', 'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
     'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere', 'rehydrateOpenCards', 'watchOpenCards',
   ].map(declaration).join('\n'), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
@@ -247,7 +248,8 @@ test('the boot path reads the open cards once the first cursors are flushed, and
   assert.ok(source.lastIndexOf('    flushChatCursors()\n', boot) > boot - 200, 'right after the boot flush')
   assert.match(declaration('flushChatCursors'), /openCardStore\.flushIfDirty\(\)/)
   assert.match(declaration('settlePostedButtonCard'), /openCardStore\.remove\(messageId\)/)
-  assert.match(declaration('notePostedButtonCard'), /openCardStore\.add\(/)
+  assert.match(declaration('notePostedButtonCard'), /holdButtonCard\(chatId, messageId, /)
+  assert.match(declaration('holdButtonCard'), /openCardStore\.add\(/)
 })
 
 // Review of #417 (R1, R2, R4, R5, R6).

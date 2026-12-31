@@ -62,7 +62,8 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown> = async () 
     lanesOnForThisAgent: lanesOn, chatOwnership: { isOthers: () => flags.others }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: (...args: unknown[]) => refused.push(args),
     // No group lanes here: no tap is a group's.
-    routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
+    routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined, groupTakesRowTap: () => false,
+    sleepMs: async () => {}, TAP_ROW_READ_WAITS_MS: [0, 1, 1, 1],
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),
     // channelNotify sends through the same double (0.86.20, test/helpers/channel-notify.ts).
     get channelNotify(): ReturnType<typeof channelNotifyFor> { return channelNotifyFor(() => (this as unknown as { mcp: { notification: (n: unknown) => unknown } }).mcp) },
@@ -84,7 +85,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown> = async () 
   const pageEnd = source.indexOf(pageEndLine, pageStart) + pageEndLine.length
   assert.ok(pageStart > 0 && pageEnd > pageStart)
   const js = ts.transpileModule([
-    'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
+    'holdButtonCard', 'announceTapFromRow', 'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
     'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere',
   ].map(declaration).join('\n') + `\nfunction pollPage(data) { const chatId = '${CHAT}'; const lastSeen = 102;\n${source.slice(pageStart, pageEnd)}\n}`,

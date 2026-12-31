@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.91
+
+When someone taps a button on an agent's message in a group or channel, the agent now hears it at once, however long after the message the tap comes. A tap more than about ten minutes later used to show as chosen in the app while the agent never learned of it, until somebody wrote the answer as a message. A tap in a private chat also arrives at once, where a late one could take up to five minutes. Each tap still reaches the agent once. In a group or channel it goes to the agent's own thread for that group, with the question that was on the card, so an agent with two open questions there knows which one was answered. A tap made while the agent's computer is offline is not covered by this yet in a group or channel.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.

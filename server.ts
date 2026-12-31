@@ -602,6 +602,7 @@ import {
   HumanMessageEdits,
   humanEditTime,
   streamCardRowId,
+  inboundClickUpdate,
   viewStreamMessage,
   type StreamMessageView,
 } from './lib/stream-apply.js'
@@ -7912,8 +7913,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // (message_id: N)...") verbatim into THIS session's transcript, so
         // the minted id is positive proof of which transcript is ours.
         if (msgId != null) sessionBinder.recordReplyMessageId(msgId)
-        // Fast-poll scope for the tap (0.38.26). Without the Agent Update
-        // Stream a click reaches this daemon only on the chat sweep, and the
+        // Fast-poll scope for the tap (0.38.26). A click is pushed on the
+        // socket (`inbound_click`). When that push is missed, or never sent (an
+        // unpaired agent), and the Agent Update Stream is off, only the chat
+        // sweep hears it, and the
         // WS-healthy sweep is five minutes; a fresh prompt puts its chat on the
         // 2s tick instead. A later prompt replaces it; a reply ANCHORED to the
         // prompt (reply_to_id) clears it, the question was answered in words
@@ -13450,8 +13453,13 @@ async function readOwnPostedCard(chatId: string, messageId: number, card: LoginM
   }
 }
 
-/** Record a reply or plan card only after its POST has supplied its identity. */
-function notePostedButtonCard(chatId: string, messageId: number, recoveryWindowMs = BUTTON_PROMPT_FAST_WINDOW_MS): void {
+/**
+ * Hold a button card's receipt until its tap is announced, so any read of its
+ * row can announce it, also after a restart. A card this daemon posted, or one
+ * it did not (posted through the API, or by an earlier run) once a tap on it
+ * is known.
+ */
+function holdButtonCard(chatId: string, messageId: number, recoveryWindowMs = BUTTON_PROMPT_FAST_WINDOW_MS): void {
   if (postedButtonCards.has(messageId)) return
   postedButtonCards.set(messageId, { chatId, settled: announcedClickIds.has(messageId), fresh: false, recoverUntilMs: Date.now() + recoveryWindowMs })
   if (!postedButtonCards.get(messageId)!.settled) openCardStore.add({ id: messageId, chatId, postedAtMs: Date.now() })
@@ -13459,6 +13467,12 @@ function notePostedButtonCard(chatId: string, messageId: number, recoveryWindowM
     const oldest = postedButtonCards.keys().next().value
     if (oldest !== undefined) postedButtonCards.delete(oldest)
   }
+}
+
+/** Record a reply or plan card only after its POST has supplied its identity. */
+function notePostedButtonCard(chatId: string, messageId: number, recoveryWindowMs = BUTTON_PROMPT_FAST_WINDOW_MS): void {
+  if (postedButtonCards.has(messageId)) return
+  holdButtonCard(chatId, messageId, recoveryWindowMs)
   if (postedButtonCards.get(messageId)!.settled) return
   recentButtonPrompts.set(chatId, { messageId, sentAtMs: Date.now() })
   void readPostedButtonCard(chatId, messageId)
@@ -13486,8 +13500,13 @@ function hasPendingPostedButtonCard(chatId: string, freshOnly = false): boolean 
   return false
 }
 
-/** One unconditional, ID-bounded read, using the same request as sign-in. */
-async function readPostedButtonCard(chatId: string, messageId: number): Promise<{ ok: boolean; status: number | null }> {
+/**
+ * One unconditional, ID-bounded read, using the same request as sign-in.
+ * `pushed`: a pushed tap asked for it (announceTapFromRow), which still holds
+ * the answer, so a refusal is not the end of the card here. `unanswered`: the
+ * read came back without this row, or with no answer on it yet.
+ */
+async function readPostedButtonCard(chatId: string, messageId: number, pushed = false): Promise<{ ok: boolean; status: number | null; unanswered?: boolean }> {
   if (updateDrainMode || !lockHeld || humanMessageEdits.isChatDeleted(chatId)) return { ok: true, status: null }
   try {
     const raw = await bgosGet(
@@ -13499,8 +13518,8 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
     if (updateDrainMode || !lockHeld) return { ok: true, status: null }
     if (raw.messages?.length === 0) { settlePostedButtonCard(messageId); return { ok: true, status: null } }
     const row = raw.messages?.find((entry) => entry.message.id === messageId && String(entry.message.chatId) === chatId)
-    if (row) announcePostedButtonAnswer(chatId, row)
-    return { ok: true, status: null }
+    if (row) announcePostedButtonAnswer(chatId, row, pushed)
+    return { ok: true, status: null, unanswered: !row?.message.answeredAt }
   } catch (err) {
     // Keep the card pending so the next history read bypasses validators.
     const card = postedButtonCards.get(messageId)
@@ -13514,7 +13533,7 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
     // it is not read again for a week (#417), and the
     // agent is told once, never as an answer: a tap it can no longer
     // see is not silently lost.
-    if ((status === 403 || status === 404 || status === 410) && postedButtonCards.get(messageId)?.settled === false) {
+    if (!pushed && (status === 403 || status === 404 || status === 410) && postedButtonCards.get(messageId)?.settled === false) {
       settlePostedButtonCard(messageId)
       const notice = buildUnreadableCardNotice({ chatId, messageId, status })
       log(`WARN own button card ${messageId} in chat ${chatId} closed unread (${status})`)
@@ -13523,6 +13542,50 @@ async function readPostedButtonCard(chatId: string, messageId: number): Promise<
     }
     return { ok: false, status }
   }
+}
+
+/** The waits before each read of a pushed tap's card: a failed read is tried again, about 12 seconds in all. */
+const TAP_ROW_READ_WAITS_MS: readonly number[] = [0, 1_000, 3_000, 8_000]
+
+/**
+ * A pushed tap (the socket's inbound_click, the stream) carries no card text,
+ * so it is announced from the card's own row, which has the question. While
+ * no read has it the tap stays unclaimed, so a poll that reads the row first
+ * announces it instead. Only when every read failed, or the row still shows no
+ * answer, is it announced from the push itself: a tap is never lost for want
+ * of its question. A daemon that stands down or drains meanwhile leaves the
+ * card in the open card file, for the holder or the next start.
+ */
+async function announceTapFromRow(update: StreamUpdate, chatId: string, messageId: number): Promise<void> {
+  const open = () => !updateDrainMode && lockHeld && !announcedClickIds.has(messageId) && postedButtonCards.get(messageId)?.settled === false
+  for (const waitMs of TAP_ROW_READ_WAITS_MS) {
+    if (waitMs > 0) await sleepMs(waitMs)
+    if (!open()) return
+    const outcome = await readPostedButtonCard(chatId, messageId, true)
+    if (outcome.ok && !outcome.unanswered) return
+    // Refused for good: no later read will have it either.
+    if (outcome.status === 403 || outcome.status === 404 || outcome.status === 410) break
+  }
+  if (open()) applyStreamButtonsAnswered(update, true)
+}
+
+/** A card's own text, read by its id, or null when it cannot be read. Never announces or settles anything. */
+async function readCardText(chatId: string, messageId: number): Promise<string | null> {
+  for (const waitMs of TAP_ROW_READ_WAITS_MS.slice(0, 3)) {
+    if (waitMs > 0) await sleepMs(waitMs)
+    try {
+      const raw = await bgosGet(
+        `chats/${encodeURIComponent(chatId)}/messages?userId=${USER_ID}&afterId=${messageId - 1}&beforeId=${messageId + 1}&limit=1`,
+        { conditional: false },
+      ) as ChatHistoryResponse
+      return raw.messages?.find((entry) => entry.message.id === messageId && String(entry.message.chatId) === chatId)?.message.text ?? null
+    } catch (err) {
+      log(`Card ${messageId} question read failed: ${err}`)
+      const status = readFailureStatus(err)
+      if (status === 403 || status === 404 || status === 410) return null
+    }
+  }
+  return null
 }
 
 /**
@@ -13577,8 +13640,12 @@ function watchOpenCards(nowMs: number): void {
   }
 }
 
-/** Direct and history reads share the same claim and nested message lane check. */
-function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
+/**
+ * Direct and history reads share the same claim and nested message lane check.
+ * `pushed`: the tap also came as a push that names no lane (announceTapFromRow),
+ * so in a group too it is the main session's.
+ */
+function announcePostedButtonAnswer(chatId: string, m: ChatMessage, pushed = false): void {
   const mm = m.message
   const card = postedButtonCards.get(mm.id)
   if (!card || card.chatId !== chatId || String(mm.chatId) !== chatId || card.settled || mm.sender !== 'assistant') return
@@ -13600,6 +13667,14 @@ function announcePostedButtonAnswer(chatId: string, m: ChatMessage): void {
     settlePostedButtonCard(mm.id)
     return
   }
+  // The row says what a pushed tap could not: a question of ask_user_input or a
+  // browser download card is no button click, as on the poll (selectClickTransitions).
+  if (mm.messageType === 'ask_user_input' || isBrowserDownloadCard(mm.approvalMeta)) {
+    log(`button_clicked SKIPPED for message ${mm.id} in chat ${chatId}: its row is no button card`)
+    settlePostedButtonCard(mm.id)
+    return
+  }
+  if (!pushed && groupTakesRowTap(chatId, m)) return
   const payload = mm.answerPayload ?? {}
   const callbackData = payload.callbackData ?? payload.callback_data ?? ''
   const buttonText = payload.buttonText ?? payload.button_text ?? ''
@@ -17118,37 +17193,90 @@ function routeGroupStreamView(view: StreamMessageView, transport: string): boole
   // The update stream carries the server's framed text; a polled room row through this path does not.
   return routeGroupDelivery([view.raw], { key: String(view.messageId), messageId: view.messageId, text: view.text, sessionHandle: view.sessionHandle, serverFramed: transport === 'stream' }, transport)
 }
+/** A tap on a history row, as its group's lane is told of it: the row carries the question. */
+function groupRowTapInput(row: ChatMessage): { key: string; messageId: number; text: string; sessionHandle: unknown } {
+  const mm = row.message
+  const payload = (mm.answerPayload ?? {}) as Record<string, unknown>
+  const callbackData = String(payload.callbackData ?? payload.callback_data ?? '')
+  const buttonText = String(payload.buttonText ?? payload.button_text ?? '')
+  const custom = payload.customText ?? payload.custom_text
+  const customText = typeof custom === 'string' ? custom : null
+  return {
+    key: groupTapKey(mm.id, callbackData, customText),
+    messageId: mm.id,
+    // A card's answer keeps its entered values in the group lane too (lib/card-answer.ts).
+    text: groupTapLine({ tapper: null, buttonText, customText, card: cardAnswerClickOf(mm.id, payload), messageId: mm.id, question: mm.text }),
+    sessionHandle: (mm as { sessionHandle?: unknown }).sessionHandle,
+  }
+}
+
 /**
  * The taps a poll read found: one stamped for a group
  * goes to that group's lane, under the stream's key, and is no longer
  * announced into the main session; it is claimed so no transport announces it.
+ * One in a group whose row carries no stamp is held as a posted card's is
+ * (groupTakesRowTap). A permission card's tap stays the poll's own.
  */
 function routeGroupPollTaps(announced: Set<number>, rows: ChatMessage[]): void {
   for (const row of rows) {
     const mm = row.message
     if (!announced.has(mm.id)) continue
-    const payload = (mm.answerPayload ?? {}) as Record<string, unknown>
-    const callbackData = String(payload.callbackData ?? payload.callback_data ?? '')
-    const buttonText = String(payload.buttonText ?? payload.button_text ?? '')
-    const custom = payload.customText ?? payload.custom_text
-    const customText = typeof custom === 'string' ? custom : null
-    const routed = routeGroupDelivery([mm, row], {
-      key: groupTapKey(mm.id, callbackData, customText),
-      messageId: mm.id,
-      // A card's answer keeps its entered values in the group lane too (lib/card-answer.ts).
-      text: groupTapLine({ tapper: null, buttonText, customText, card: cardAnswerClickOf(mm.id, payload) }),
-      sessionHandle: (mm as { sessionHandle?: unknown }).sessionHandle,
-    }, 'poll tap')
-    if (!routed) continue
-    announced.delete(mm.id)
-    rememberAnnouncedClick(mm.id)
+    const chatId = String(mm.chatId)
+    const input = groupRowTapInput(row)
+    if (routeGroupDelivery([mm, row], input, 'poll tap')) {
+      announced.delete(mm.id)
+      rememberAnnouncedClick(mm.id)
+    } else if (groupLanesOn() && groupChatIds.has(chatId) && !PERMISSION_CLICK_RE.test(String(mm.answerPayload?.callbackData ?? mm.answerPayload?.callback_data ?? ''))) {
+      announced.delete(mm.id)
+      holdButtonCard(chatId, mm.id)
+      announcePostedButtonAnswer(chatId, row)
+    }
   }
 }
 
-/** A tap stamped for a group becomes a short turn line in that group's lane. */
+/** How long a group's tap first read off a history row waits for the push that names its lane. */
+const GROUP_TAP_PUSH_WAIT_MS = 3_000
+const groupRowTaps = new Map<number, 'waiting' | 'over'>()
+
+/**
+ * A group's tap is its lane's only, but a history row carries no lane stamp:
+ * the pushed frame of the same tap does, a moment later at most. So a row's
+ * tap in a group waits GROUP_TAP_PUSH_WAIT_MS for it, unclaimed, and the push
+ * takes it. When none came, the tap goes to the lane this daemon already runs
+ * for that group. With no such lane it is the main session's, as that group's
+ * messages are, so it is never lost. True when the caller must not announce it.
+ */
+function groupTakesRowTap(chatId: string, m: ChatMessage): boolean {
+  if (!groupLanesOn() || !groupChatIds.has(chatId)) return false
+  const id = m.message.id
+  const step = groupRowTaps.get(id)
+  if (step === 'waiting') return true
+  if (step === undefined) {
+    groupRowTaps.set(id, 'waiting')
+    void sleepMs(GROUP_TAP_PUSH_WAIT_MS).then(() => {
+      groupRowTaps.set(id, 'over')
+      announcePostedButtonAnswer(chatId, m)
+    }).finally(() => groupRowTaps.delete(id))
+    return true
+  }
+  if (groupLanes.sessionOf(chatId) === null) return false
+  // `live`: the lane keeps its session (`new` would tell it the server closed it).
+  routeGroupDelivery([{ lane: `group:${chatId}`, groupThread: { chatId, state: 'live' } }], groupRowTapInput(m), 'poll tap')
+  rememberAnnouncedClick(id)
+  return true
+}
+
+/**
+ * A tap stamped for a group becomes a short turn line in that group's lane,
+ * with the card's question: what this daemon posted, else the card's own row,
+ * read by its id. One another transport took first is taken here and told to
+ * nobody again.
+ */
 function routeGroupStreamTap(view: StreamMessageView): boolean {
+  if (groupRouteOf([view.raw], groupLanesOn()) === null) return false
+  if (announcedClickIds.has(view.messageId)) return true
   const answer = view.answerPayload
-  return routeGroupDelivery([view.raw], {
+  const deliver = (question: string | null) => routeGroupDelivery([view.raw], {
     key: groupTapKey(view.messageId, answer?.callbackData, answer?.customText),
     messageId: view.messageId,
     text: groupTapLine({
@@ -17157,9 +17285,18 @@ function routeGroupStreamTap(view: StreamMessageView): boolean {
       customText: answer?.customText ?? null,
       // A card's answer keeps its entered values in the group lane too (lib/card-answer.ts).
       card: answer?.card ? { ...answer.card, messageId: view.messageId } : null,
+      messageId: view.messageId,
+      question,
     }),
     sessionHandle: view.sessionHandle,
   }, 'stream tap')
+  const question = postedButtons.textOf(view.messageId) ?? (view.text.trim() ? view.text : null)
+  if (question !== null) return deliver(question)
+  // Claimed before the read, so no other transport announces it meanwhile.
+  rememberAnnouncedClick(view.messageId)
+  void trackMessageOperation(async () => deliver(await readCardText(view.chatId, view.messageId)))
+    .catch((err) => log(`groups: tap on message ${view.messageId} not handed over: ${err}`))
+  return true
 }
 
 /**
@@ -19159,10 +19296,10 @@ const roomAgentSettler = createRoomAgentSettler<StreamMessageView & { inboundTra
  * Poll-first: the set blocks this replay. Stream-first: the consumed
  * baseline keeps selectClickTransitions silent forever after.
  *
- * A tap on a card this daemon posted and noted is judged on the card's own
- * row, never on this payload: see the hand off
- * below. `rowUnread` is true only when that row read failed and the tap comes
- * back here to be announced from the stream, never as a private turn.
+ * A tap whose payload carries no card text is judged on the card's own row,
+ * whoever posted the card, never on this payload: see the hand off
+ * below. `rowUnread` is true only when that row could not be read and the tap
+ * comes back here to be announced from the push, never as a private turn.
  */
 function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): void {
   // Stamp receipt before routing so a delayed tap can be traced. Log each reason for dropping it.
@@ -19263,24 +19400,22 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
   // { answeredAt, humanPrincipal, answerPayload }, with no card text and no
   // envelope, so it cannot show the card is still as this daemon posted it,
   // and every real tap the stream claimed first opened no private turn. A tap
-  // on a card this daemon posted and noted (notePostedButtonCard) is therefore
+  // on a card this daemon posted and noted (notePostedButtonCard), or on any
+  // other card when the payload has no text to quote, is therefore
   // not announced from this payload: its id goes to the open card path's own
   // read (readPostedButtonCard, one GET by id), which judges the row's own
   // text, person flag and stamp (announcePostedButtonAnswer), with the 90 s
   // window counted from the row's answeredAt, and claims the id in the shared
-  // set, so a tap is announced once whichever lane reads it first. Only a read
-  // that failed, on a card still open and unclaimed, comes back here.
+  // set, so a tap is announced once whichever lane reads it first. Only when
+  // its reads failed, on a card still open and unclaimed, does it come back here.
+  if (decision === 'forward' && !rowUnread && view.text.trim() === '') holdButtonCard(chatId, view.messageId)
   const heldCard = postedButtonCards.get(view.messageId)
   if (decision === 'forward' && !rowUnread && heldCard?.chatId === chatId && !heldCard.settled) {
     log(
       `button_clicked RECEIVED on the stream for message ${view.messageId} in chat ${chatId}, ` +
         `handed to its card's own read (streamAuthority=${authorityAtReceipt})`,
     )
-    void readPostedButtonCard(chatId, view.messageId).then((outcome) => {
-      if (!outcome.ok && !announcedClickIds.has(view.messageId) && postedButtonCards.get(view.messageId)?.settled === false) {
-        applyStreamButtonsAnswered(update, true)
-      }
-    })
+    void announceTapFromRow(update, chatId, view.messageId)
     return
   }
   log(
@@ -19405,9 +19540,12 @@ function applyStreamButtonsAnswered(update: StreamUpdate, rowUnread = false): vo
     `(in reply to message_id=${view.messageId})`,
   ]
   if (planAnswer.directive) contentLines.push(planAnswer.directive)
-  if (view.text.trim().length > 0) {
+  // The payload has no card text as a rule: when the row could not be read
+  // either, the question is what this daemon posted, if it still holds it.
+  const question = view.text.trim() ? view.text : postedButtons.textOf(view.messageId) ?? ''
+  if (question.trim().length > 0) {
     const quoted =
-      view.text.length > 200 ? view.text.slice(0, 197) + '...' : view.text
+      question.length > 200 ? question.slice(0, 197) + '...' : question
     contentLines.push(`Original question: ${quoted}`)
   }
   // A card's answer is one turn of quoted, bounded data (lib/card-answer.ts).
@@ -20481,6 +20619,21 @@ function connectWebsocket(): void {
     if (routeStampedInbound(payload, deliver)) return
     void trackMessageOperation(() => applyHumanEdit(payload))
       .catch((err) => log(`message_edited delivery failed: ${err}`))
+  }))
+
+  // A button tap, pushed as it is made. In a group or channel this is the only
+  // route while the update stream is off: such a chat is not on the inbox, so
+  // no sweep reads it, and a card leaves the fast poll after ten minutes. The
+  // stream's own intake takes it, so the shared announcedClickIds claim holds
+  // and the poll and the stream never announce the same tap again.
+  realtimeSocket.on('inbound_click', whenArmed('inbound_click', (frame: any) => {
+    if (updateDrainMode) return
+    if (frame?.assistantId != null && String(frame.assistantId) !== String(ASSISTANT_ID)) return
+    // The intake's own lines say "stream" for both; this one says the tap came on the socket.
+    log(`inbound_click on the socket: message ${String(frame?.messageId)} in chat ${String(frame?.chatId)}`)
+    const deliver = (click: unknown) => applyStreamButtonsAnswered(inboundClickUpdate(click))
+    if (routeStampedInbound(frame, deliver)) return
+    deliver(frame)
   }))
 
   realtimeSocket.on('inbound_reaction', whenArmed('inbound_reaction', (frame: any) => {
