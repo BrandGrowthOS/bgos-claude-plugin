@@ -12127,7 +12127,8 @@ mcp.notification = ((notification: Parameters<typeof mcp.notification>[0]) => {
       log('restart line: told the session who restarted it, on its first card')
     }
     if (params) params.content = privateTurns.tagRawCard(params.content ?? '', params.meta)
-    privateTurns.rawCard(String(params?.content ?? ''), params?.meta)
+    // Told which words are this daemon's own restart line: a reply reminder or a peer close is known by its exact text.
+    privateTurns.rawCard(String(params?.content ?? ''), params?.meta, restart?.front)
   }
   const sent = sendMcpNotification(notification)
   if (group?.restore) sent.catch(group.restore)
@@ -18051,12 +18052,14 @@ const updateRpc = new UpdateRpcHandler({
     }
   },
   // The restart line (lib/restart-notice.mjs) for the session this restart brings up. A hook registration's restart is
-  // nobody's order: it only hands on the notice this session took and no card has told yet.
+  // nobody's order: it only hands on the notice this session took and no card has told yet, with the time that notice
+  // has. Dated now, it would name the owner for a restart the owner did not ask for.
   leaveRestartNotice: (why) => {
     const stateDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (!stateDir) return () => {}
-    const notice = why ? { by: 'hoai', why } : restartLineSlot.pending() ? takenRestartNotice : null
-    return leaveRestartNotice({ stateDir, notice, atMs: Date.now(), markerPath: pathJoin(stateDir, RESTART_MARKER_FILE_NAME) })
+    const untold = why ? null : restartLineSlot.pending() ? takenRestartNotice : null
+    const notice = why ? { by: 'hoai', why } : untold
+    return leaveRestartNotice({ stateDir, notice, atMs: untold?.atMs ?? Date.now(), markerPath: pathJoin(stateDir, RESTART_MARKER_FILE_NAME) })
   },
   setDrainMode: setUpdateDrainMode,
   requestHeartbeat: () => versionHeartbeat?.sendNow(),

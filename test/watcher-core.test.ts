@@ -41,7 +41,8 @@ import {
   scrubLine,
 } from '../lib/watcher-core.mjs'
 import { WATCHER_BUNDLE_FILES, bundleFingerprint, installWatcherBundle, readBundleManifest } from '../lib/watcher-bundle.mjs'
-import { buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { RESTART_MARKER_FILE_NAME, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { RESTART_NOTICE_FILE_NAME, parseRestartNotice, restartLine } from '../lib/restart-notice.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { asideLine } from '../bin/bgos-pair.mjs'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
@@ -536,6 +537,45 @@ test('runWatcher reconcile: ack, job, planning, per-step progress, marker + reci
   assert.equal(logs.some((l) => l.includes(HOME)), false, 'home path in a log line')
   assert.equal(logs.some((l) => l.includes('/home/kc')), false)
   assert.equal(backend.calls.some((c) => JSON.stringify(c.body ?? {}).includes(HOME)), false, 'home path in a request body')
+})
+
+test('runWatcher reconcile: an update job leaves every agent it restarts a notice: the watcher, to load an update, at that agent\'s own restart', async () => {
+  const fs = machineFs()
+  manifestFor(fs)
+  const backend = fakeBackend({
+    frames: [{ rpcId: 'job-1', op: 'reconcile' }],
+    jobs: { 'job-1': { op: 'reconcile', intent: 'update', targets: [{ pairingId: 1, assistantId: '912' }, { pairingId: 2, assistantId: '7' }] } },
+  })
+  const clock = fakeClock()
+  const restartedAt: Record<string, number> = {}
+  clock.onSleep((_ms, nowMs) => {
+    for (const id of ['912', '7']) {
+      const probe = `${HOME}/.bgos-agent/${id}/probe-requested.json`
+      if (fs.files.has(probe)) fs.writeFile(`${HOME}/.bgos-plugin-state/${id}/channel-live.json`, JSON.stringify({ firstLiveAt: 'x', lastLiveAt: new Date(nowMs).toISOString(), bootedAt: new Date(nowMs).toISOString() }))
+    }
+  })
+  const recorder = spawnRecorder()
+  const { deps } = baseDeps(fs, backend, clock, {
+    modules: stubModules({ plan: updatePlan }),
+    // Agent 7 is started by its recipe, agent 912 by the marker its launcher reads.
+    spawnDetached: (...args: Parameters<typeof recorder.spawnDetached>) => {
+      restartedAt['7'] = clock.now()
+      return recorder.spawnDetached(...args)
+    },
+  })
+  const write = fs.writeFile.bind(fs)
+  fs.writeFile = ((p: string, text: string, opts?: { mode?: number }) => {
+    if (p === `${HOME}/.bgos-agent/912/${RESTART_MARKER_FILE_NAME}`) restartedAt['912'] = clock.now()
+    return write(p, text, opts)
+  }) as typeof fs.writeFile
+  assert.equal(await runWatcher(deps as any), 0)
+  assert.equal(backend.progress('job-1').at(-1)!.state, 'done')
+  assert.ok(restartedAt['912']! > restartedAt['7']!, 'two restarts, one after the other')
+  for (const id of ['912', '7']) {
+    const notice = parseRestartNotice(fs.readFile(`${HOME}/.bgos-agent/${id}/${RESTART_NOTICE_FILE_NAME}`))
+    assert.deepEqual(notice, { by: 'watcher', atMs: restartedAt[id], why: 'update' }, `agent ${id}`)
+    assert.match(restartLine(notice), /^\[hoai\] You were restarted by the watcher at \d\d:\d\d UTC to load an update; your conversation continued\.$/)
+  }
 })
 
 test('runWatcher reconcile: targets filter the fleet (only the named agent restarts); unknown targets are logged', async () => {

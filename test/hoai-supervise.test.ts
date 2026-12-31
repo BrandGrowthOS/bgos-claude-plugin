@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 /**
  * Launcher-loop supervisor tests (one-click updates): pure decision pieces
  * plus the full superviseClaude loop with fake spawn and fake fs. The loop
@@ -355,8 +357,10 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } = {}) {
+function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number; listProcesses?: () => never[] } = {}) {
   const files = new Map<string, string>()
+  /** When a file was written, for the few a test dates; any other one has no time that can be read. */
+  const mtimes = new Map<string, number>()
   const spawns: FakeChild[] = []
   const prints: string[] = []
   let idIdx = 0
@@ -383,6 +387,7 @@ function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } =
         return true
       },
       removeFile: (p: string) => files.delete(p),
+      mtimeMs: (p: string) => (files.has(p) ? mtimes.get(p) ?? null : null),
       pollMs: 5,
       print: (line: string) => prints.push(line),
       // Deterministic pins; hasExpect:false keeps the direct claude spawn so the
@@ -399,9 +404,10 @@ function loopHarness(opts: { markerBudgetUsed?: number[]; now?: () => number } =
       generateId: () => UUIDS[idIdx++] ?? UUIDS[UUIDS.length - 1]!,
       hasExpect: false,
       ...(opts.now ? { now: opts.now } : {}),
+      ...(opts.listProcesses ? { listProcesses: opts.listProcesses } : {}),
     })
   void opts
-  return { files, spawns, prints, run }
+  return { files, mtimes, spawns, prints, run }
 }
 
 async function waitUntil(check: () => boolean, what: string): Promise<void> {
@@ -565,17 +571,76 @@ test('superviseClaude: a spent relaunch budget comes back when the hour frees', 
 const NOTICE_PATH = `${STATE_DIR}/restart-notice.json`
 const noticeAt = (atMs: number) => JSON.stringify({ by: 'owner', at: new Date(atMs).toISOString() })
 
-test('superviseClaude: a marker that waited names the restart by the moment it is made, so the new session does not read a stale notice', async () => {
-  const t0 = Date.parse('2026-12-08T10:00:00Z')
-  const h = loopHarness({ now: () => t0 })
+/** One marker relaunch at `t0`: the notice the new session finds, or null. `markerAtMs` null: its time cannot be read. */
+async function noticeAfterMarker(t0: number, notice: string, markerAtMs: number | null): Promise<unknown> {
+  // No other session here: the real look asks about every claude on this computer, seconds per launcher.
+  const h = loopHarness({ now: () => t0, listProcesses: () => [] })
   const done = h.run(BASE_ARGS)
   await waitUntil(() => h.spawns.length === 1, 'first spawn')
-  h.files.set(NOTICE_PATH, noticeAt(t0 - 40 * 60_000))
+  h.files.set(NOTICE_PATH, notice)
+  if (markerAtMs !== null) h.mtimes.set(MARKER_PATH, markerAtMs)
   h.files.set(MARKER_PATH, '{}')
   await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
-  assert.deepEqual(JSON.parse(h.files.get(NOTICE_PATH)!), { by: 'owner', at: new Date(t0).toISOString() })
+  const left = h.files.get(NOTICE_PATH)
   h.spawns[1]!.exit(0)
   assert.equal(await done, 0)
+  return left === undefined ? null : JSON.parse(left)
+}
+
+test('superviseClaude: a marker that waited names the restart by the moment it is made, so the new session does not read a stale notice', async () => {
+  const t0 = Date.parse('2026-12-08T10:00:00Z')
+  // The notice and its marker were written together, 40 minutes before the launcher could act on them.
+  const asked = t0 - 40 * 60_000
+  assert.deepEqual(await noticeAfterMarker(t0, noticeAt(asked), asked + 1_000), { by: 'owner', at: new Date(t0).toISOString() })
+})
+
+test('superviseClaude: a marker nobody signed never speaks for whoever asked for an earlier restart', async () => {
+  const t0 = Date.parse('2026-12-08T12:00:00Z')
+  const helper = JSON.stringify({ by: 'helper', at: new Date(t0 - 3 * 24 * 60 * 60_000).toISOString() })
+  assert.equal(await noticeAfterMarker(t0, helper, t0 - 1_000), null, 'the Helper asked three days ago; nobody knows who asked now')
+  assert.equal(await noticeAfterMarker(t0, noticeAt(t0 - 40 * 60_000), t0 - 1_000), null)
+  assert.equal(await noticeAfterMarker(t0, noticeAt(t0 - 2_000), t0 - 60 * 60_000), null, 'a notice left after the marker is not that marker\'s')
+  assert.equal(await noticeAfterMarker(t0, noticeAt(t0 - 2_000), null), null, 'a marker whose time cannot be read')
+  assert.equal(await noticeAfterMarker(t0, noticeAt(t0 - 2_000), t0 + 10_000), null, 'a marker dated in the future')
+})
+
+test('superviseClaude: on the real disk a notice and the marker written right after it stay together', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'supervise-notice-'))
+  try {
+    const cwd = join(home, 'agent')
+    const stateDir = join(home, '.bgos-agent', '871')
+    mkdirSync(cwd, { recursive: true })
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(cwd, '.bgos-agent-id'), '871\n')
+    const spawns: FakeChild[] = []
+    const done = superviseClaude(BASE_ARGS, {
+      platform: 'linux', env: {}, home, cwd, scriptDir: CLONE_SCRIPT_DIR, writeErr: () => {}, print: () => {}, pollMs: 5, hasExpect: false,
+      listProcesses: () => [],
+      spawnImpl: ((_file: string, args: readonly string[]) => {
+        const child = new FakeChild(args)
+        spawns.push(child)
+        return child
+      }) as never,
+    })
+    const notice = join(stateDir, 'restart-notice.json')
+    const marker = join(stateDir, RESTART_MARKER_FILE_NAME)
+    await waitUntil(() => spawns.length === 1, 'first spawn')
+    const askedAtMs = Date.now()
+    writeFileSync(notice, noticeAt(askedAtMs))
+    writeFileSync(marker, '{}')
+    await waitUntil(() => spawns.length === 2, 'relaunch after marker')
+    const told = JSON.parse(readFileSync(notice, 'utf8'))
+    assert.equal(told.by, 'owner')
+    assert.ok(Date.parse(told.at) >= askedAtMs)
+    writeFileSync(notice, noticeAt(askedAtMs - 60 * 60_000))
+    writeFileSync(marker, '{}')
+    await waitUntil(() => spawns.length === 3, 'relaunch after a marker nobody signed')
+    assert.equal(existsSync(notice), false)
+    spawns[2]!.exit(0)
+    assert.equal(await done, 0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test('superviseClaude: a restart the launcher does not make leaves no notice behind for a crash to speak', async () => {
@@ -598,7 +663,10 @@ test('superviseClaude: a saved brain starts a fresh chat, so no notice says the 
   const h = loopHarness()
   const done = h.run(BASE_ARGS)
   await waitUntil(() => h.spawns.length === 1, 'first spawn')
-  h.files.set(NOTICE_PATH, noticeAt(Date.now()))
+  // Written together, so only the saved brain is why the notice goes.
+  const askedAtMs = Date.now()
+  h.files.set(NOTICE_PATH, noticeAt(askedAtMs))
+  h.mtimes.set(MARKER_PATH, askedAtMs)
   h.files.set(MARKER_PATH, JSON.stringify({ reason: 'brain_changed' }))
   await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
   assert.equal(h.files.has(NOTICE_PATH), false)

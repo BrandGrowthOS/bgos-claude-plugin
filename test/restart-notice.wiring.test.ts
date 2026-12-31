@@ -58,6 +58,28 @@ test('the first arm asks when its claude started (a reconnect is no restart), an
   assert.match(dep, /markerPath: pathJoin\(stateDir, RESTART_MARKER_FILE_NAME\)/)
 })
 
+test('a hook registration\'s restart hands the untold notice on with its own time: that restart is not the owner\'s', () => {
+  const from = server.indexOf('  leaveRestartNotice: (why) => {')
+  const body = server.slice(from + '  leaveRestartNotice: '.length, server.indexOf('  setDrainMode: setUpdateDrainMode,', from)).trimEnd().replace(/,$/, '')
+  const left: Array<{ notice: unknown; atMs: number }> = []
+  const leaveWith = (pending: boolean, why: string | null, taken: { by: string; atMs: number } | null) => {
+    const dep = new Function('agentStateDir', 'homedir', 'ASSISTANT_ID', 'restartLineSlot', 'takenRestartNotice', 'leaveRestartNotice', 'pathJoin', 'RESTART_MARKER_FILE_NAME', `return ${body}`)(
+      () => '/state', () => '/home', '912', { pending: () => pending }, taken,
+      (input: { notice: unknown; atMs: number }) => { left.push(input); return () => {} }, (...parts: string[]) => parts.join('/'), 'restart-requested.json',
+    )
+    dep(why)
+    return left.pop()!
+  }
+  const owners = { by: 'owner', atMs: Date.now() - 12 * 60_000 }
+  const handedOn = leaveWith(true, null, owners)
+  assert.deepEqual([handedOn.notice, handedOn.atMs], [owners, owners.atMs], 'the owner restarted it 12 minutes ago, not now')
+  assert.equal(leaveWith(false, null, owners).notice, null, 'already told')
+  const before = Date.now()
+  const update = leaveWith(true, 'update', owners)
+  assert.deepEqual(update.notice, { by: 'hoai', why: 'update' })
+  assert.ok(update.atMs >= before, 'an update restart is made now')
+})
+
 test('the line rides the next channel card at the one wrapper every card passes, text only, rekeyed, and put back when the card fails', () => {
   assert.equal(count('applyRestartLine('), 1, 'one place adds the line')
   const wrapperAt = server.indexOf('mcp.notification = ((notification: Parameters<typeof mcp.notification>[0]) => {')

@@ -87,8 +87,9 @@ test('all admitted message lanes use opaque private delivery identity and author
   assert.match(source, /const privateFires = createFireLedger\(\{ path: privateFiresPath\(FLOOR_STATE_ROOT, ASSISTANT_ID\) \}\)/)
   assert.match(source, /const privateTurns = createPrivateTurnTracker\(\{ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: \(info\) => \{ log\(privateRevokeLine\(info\)\); publishBrowserPrivateTurn\(\); quietTurns\.recheck\(\) \}, onRepeat: \(repeat\) => log\(privateRepeatLine\(repeat\)\), onReplay: \(replay\) => log\(privateReplayLine\(replay\)\), onUnrecorded: \(info\) => log\(privateUnrecordedLine\(info\)\), onEnded: \(info\) => log\(privateEndedLine\(info\)\), voiceCardsUntrusted: \(\) => serverQuiet\.on\(\), inheritsTurn: \(\) => privateLifeInherits\(privatePriorLifeSeen, privateClaudeStartMs\(\)\), isOwnerWake: ownerWakes\.has \}\)/)
   // A prompt that ends an open private turn is logged (c09e214e); a card's meta reaches rawCard, which carries the
-  // owner's tap, a peer conversation close and a reply reminder through a prompt of the owner's turn.
-  assert.match(source, /privateTurns\.rawCard\(String\(params\?\.content \?\? ''\), params\?\.meta\)/)
+  // owner's tap, a peer conversation close and a reply reminder through a prompt of the owner's turn, with the one thing
+  // this daemon put in front of the card itself (the restart line).
+  assert.match(source, /privateTurns\.rawCard\(String\(params\?\.content \?\? ''\), params\?\.meta, restart\?\.front\)/)
   assert.match(source, /boardsTransports\(privateCall!\.headers\)/)
 })
 

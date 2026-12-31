@@ -263,7 +263,23 @@ test('no notice (a first start, a crash or a plain reconnect): no line', OPTS, a
   })
 })
 
-test('a notice written after this daemon booted is the next session\'s: no line here, and it stays', OPTS, async () => {
+test('a claude whose start cannot be read may be the old one: no line, and the notice waits for the next session', OPTS, async () => {
+  await withWorld(async (backend, rig) => {
+    writeFileSync(rig.notice, noticeAt(Date.now() - 5_000))
+    rig.claudeUpFor('')
+    const daemon = await startDaemon(rig)
+    try {
+      await waitFor(() => backend.connected() > 0, 'the socket')
+      const first = await cardFor(backend, daemon, 101, 'hello')
+      assert.equal(first.content.includes(TOLD), false, first.content)
+      assert.equal(existsSync(rig.notice), true)
+    } finally {
+      await daemon.stop()
+    }
+  })
+})
+
+test('a notice dated in the future is nobody\'s: no line, and it is gone', OPTS, async () => {
   await withWorld(async (backend, rig) => {
     writeFileSync(rig.notice, noticeAt(Date.now() + 10 * 60_000, 'helper'))
     const daemon = await startDaemon(rig)
@@ -271,7 +287,7 @@ test('a notice written after this daemon booted is the next session\'s: no line 
       await waitFor(() => backend.connected() > 0, 'the socket')
       const first = await cardFor(backend, daemon, 101, 'hello')
       assert.equal(first.content.includes(TOLD), false, first.content)
-      assert.equal(existsSync(rig.notice), true)
+      assert.equal(existsSync(rig.notice), false)
     } finally {
       await daemon.stop()
     }

@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  NOTICE_TO_MARKER_MS,
   RESTART_NOTICE_FILE_NAME,
   RESTART_NOTICE_MAX_AGE_MS,
   applyRestartLine,
@@ -49,12 +50,14 @@ function assertAllStrings(meta: Record<string, unknown>): void {
   }
 }
 
-/** A take over the in-memory HOME, through the same two calls the daemon makes on disk. */
-function memoryTake(fs: ReturnType<typeof memoryFs>, bootedAtMs = BOOT, claudeStartedAtMs?: () => number | null) {
+/** A take over the in-memory HOME, through the same two calls the daemon makes on disk, a second after it booted. Its
+ *  claude started just before it, unless a test says otherwise. */
+function memoryTake(fs: ReturnType<typeof memoryFs>, bootedAtMs = BOOT, claudeStartedAtMs: () => number | null = () => bootedAtMs - 2_000) {
   return takeRestartNotice({
     stateDir: STATE_DIR,
     bootedAtMs,
-    ...(claudeStartedAtMs ? { claudeStartedAtMs } : {}),
+    claudeStartedAtMs,
+    now: () => bootedAtMs + 1_000,
     fs: {
       readFile: (p: string) => fs.readFile(p),
       unlink: (p: string) => {
@@ -222,6 +225,14 @@ test('a stale notice (a restart that never happened) is removed and says nothing
   assert.equal(fs.files.has(NOTICE), false)
 })
 
+test('a notice dated in the future is nobody\'s: removed, so no later start speaks it', () => {
+  const fs = memoryFs({})
+  writeRestartNotice({ fs, stateDir: STATE_DIR, by: 'helper', atMs: BOOT + 10 * 60_000 })
+  assert.equal(memoryTake(fs), null)
+  assert.equal(fs.files.has(NOTICE), false)
+  assert.equal(memoryTake(fs, BOOT + 11 * 60_000), null, 'a crash relaunch after that moment')
+})
+
 test('two daemons racing: only the one whose remove succeeds tells its session', () => {
   const fs = memoryFs({})
   writeRestartNotice({ fs, stateDir: STATE_DIR, by: 'owner', atMs: AT })
@@ -229,6 +240,7 @@ test('two daemons racing: only the one whose remove succeeds tells its session',
   const loser = takeRestartNotice({
     stateDir: STATE_DIR,
     bootedAtMs: BOOT,
+    claudeStartedAtMs: () => BOOT,
     fs: { readFile: () => text, unlink: () => { throw new Error('ENOENT') } },
   })
   assert.equal(loser, null)
@@ -245,7 +257,9 @@ test('a plain reconnect: a claude that was running before the restart was asked 
   // The start is worked out from an age in whole seconds that a busy machine reads late: the restart's own claude
   // can read as started seconds before its notice.
   assert.deepEqual(at(AT - 6_000), ['owner', false])
-  assert.deepEqual(at(null), ['owner', false], 'a start nobody can read holds nothing back')
+  // A start that cannot be read may be the old claude's: nothing is said, and the notice waits for the next session.
+  assert.deepEqual(at(null), [null, true], 'nobody can say that this claude is the one the restart started')
+  assert.deepEqual(at(Number.NaN), [null, true])
   // Asked only when there is a notice: it lists a process.
   let asked = 0
   memoryTake(memoryFs({}), BOOT, () => { asked += 1; return null })
@@ -260,8 +274,34 @@ test('the line says onto what: another Claude login, an update of HOAI itself, t
 
 test('a restart that waited is told by the time it was made; what is no notice stays none', () => {
   const later = AT + 40 * 60_000
-  assert.deepEqual(parseRestartNotice(restampedRestartNotice(restartNoticeBody({ by: 'owner', atMs: AT, why: 'stopped' }), later)), { by: 'owner', atMs: later, why: 'stopped' })
-  for (const none of [null, '', '{}', 'x']) assert.equal(restampedRestartNotice(none, later), null)
+  assert.deepEqual(
+    parseRestartNotice(restampedRestartNotice(restartNoticeBody({ by: 'owner', atMs: AT, why: 'stopped' }), { markerAtMs: AT + 20, atMs: later })),
+    { by: 'owner', atMs: later, why: 'stopped' },
+  )
+  for (const none of [null, '', '{}', 'x']) assert.equal(restampedRestartNotice(none, { markerAtMs: AT + 20, atMs: later }), null)
+})
+
+test('a three day old Helper notice never becomes "restarted by the Helper" now, whoever wrote the marker', () => {
+  const now = Date.parse('2026-12-08T12:00:00.000Z')
+  const old = restartNoticeBody({ by: 'helper', atMs: now - 3 * 24 * 60 * 60_000 })
+  assert.equal(restartLine(parseRestartNotice(restampedRestartNotice(old, { markerAtMs: now - 1_000, atMs: now }))), '')
+})
+
+test('only a notice written just before its marker is that marker\'s', () => {
+  const now = AT + 60 * 60_000
+  const kept = (markerAtMs: number | null | undefined, atMs = now) =>
+    restampedRestartNotice(restartNoticeBody({ by: 'owner', atMs: AT }), { markerAtMs, atMs }) !== null
+  assert.equal(kept(AT), true, 'written in the same moment')
+  assert.equal(kept(AT + NOTICE_TO_MARKER_MS), true, 'a slow process listing came between them')
+  assert.equal(kept(AT + NOTICE_TO_MARKER_MS + 1), false, 'an earlier restart\'s')
+  // A file is stamped by a clock that ticks: a marker written right after the notice can read as a few ms older.
+  assert.equal(kept(AT - 16), true)
+  assert.equal(kept(AT - 1_000), false, 'left after the marker: another restart\'s')
+  // No time, or one in the future, says nothing. The part of a millisecond a file time carries is no future.
+  for (const unknown of [null, undefined, Number.NaN]) assert.equal(kept(unknown), false, String(unknown))
+  assert.equal(kept(AT + 5_000, AT + 4_000), false)
+  assert.equal(kept(AT + 0.7, AT), true)
+  assert.equal(kept(AT, AT - 60_000), false, 'both dated in the future')
 })
 
 test('the daemon\'s own restart: its notice is taken back when the restart did not come, but not while its marker still waits for the launcher', () => {
@@ -294,9 +334,10 @@ test('the default fs is the real disk: write, take once, gone', () => {
   const dir = mkdtempSync(join(tmpdir(), 'restart-notice-'))
   try {
     writeFileSync(join(dir, RESTART_NOTICE_FILE_NAME), restartNoticeBody({ by: 'watcher', atMs: AT, why: 'update' })!)
-    assert.deepEqual(takeRestartNotice({ stateDir: dir, bootedAtMs: BOOT }), { by: 'watcher', atMs: AT, why: 'update' })
+    const take = () => takeRestartNotice({ stateDir: dir, bootedAtMs: BOOT, claudeStartedAtMs: () => BOOT })
+    assert.deepEqual(take(), { by: 'watcher', atMs: AT, why: 'update' })
     assert.equal(existsSync(join(dir, RESTART_NOTICE_FILE_NAME)), false)
-    assert.equal(takeRestartNotice({ stateDir: dir, bootedAtMs: BOOT }), null)
+    assert.equal(take(), null)
     // The watcher's own node fs writes the same file the daemon reads.
     assert.equal(writeRestartNotice({ stateDir: dir, by: 'helper', atMs: AT }), true)
     assert.deepEqual(parseRestartNotice(readFileSync(join(dir, RESTART_NOTICE_FILE_NAME), 'utf8')), { by: 'helper', atMs: AT })

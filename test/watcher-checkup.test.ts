@@ -2478,6 +2478,8 @@ const daemonTakes = (fs: MemoryFs, bootedAtMs: number) =>
   takeRestartNotice({
     stateDir: STATE_DIR,
     bootedAtMs,
+    claudeStartedAtMs: () => bootedAtMs,
+    now: () => bootedAtMs,
     fs: { readFile: (p: string) => fs.readFile(p), unlink: (p: string) => { if (!fs.files.has(p)) throw new Error('ENOENT'); fs.rm(p) } },
   })
 

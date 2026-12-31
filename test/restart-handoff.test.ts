@@ -473,11 +473,18 @@ test('the loop guard is checked again under the lock: 3 takeovers this hour refu
 
 test('restart line: the restart it makes keeps the notice of whoever asked, by the moment claude is ended; one it refuses for good leaves none', async () => {
   const NOTICE = `${STATE}\\restart-notice.json`
-  const notice = JSON.stringify({ by: 'owner', at: new Date(T0 - 40 * 60_000).toISOString() })
+  // Whoever asked wrote it right before their marker (written at T0 - 20 s).
+  const notice = JSON.stringify({ by: 'owner', at: new Date(T0 - 21_000).toISOString() })
   const made = world()
   made.put(NOTICE, notice)
   assert.equal((await run(made)).outcome, 'restarted')
   assert.deepEqual(JSON.parse(made.files.get(NOTICE)!.text), { by: 'owner', at: new Date(T0).toISOString() })
+  // The marker the launcher deleted unread: its time is the one the daemon saw.
+  const swallowed = world()
+  swallowed.files.delete(MARKER)
+  swallowed.put(NOTICE, notice)
+  assert.equal((await run(swallowed, { kind: 'swallowed' })).outcome, 'restarted')
+  assert.deepEqual(JSON.parse(swallowed.files.get(NOTICE)!.text), { by: 'owner', at: new Date(T0).toISOString() })
   const refused = world()
   refused.put(NOTICE, notice)
   refused.put(LEDGER, JSON.stringify({ schemaVersion: 1, takeovers: [1, 2, 3].map((i) => ({ at: new Date(T0 - i * 60_000).toISOString(), kind: 'stranded', markerMtimeMs: i })) }))
@@ -486,6 +493,24 @@ test('restart line: the restart it makes keeps the notice of whoever asked, by t
   const none = world()
   assert.equal((await run(none)).outcome, 'restarted')
   assert.equal(none.files.has(NOTICE), false, 'a marker nobody signed: no line')
+})
+
+test('restart line: a marker nobody signed never speaks for whoever asked for an earlier restart', async () => {
+  const NOTICE = `${STATE}\\restart-notice.json`
+  const helper = (atMs: number) => JSON.stringify({ by: 'helper', at: new Date(atMs).toISOString() })
+  for (const kind of ['stranded', 'swallowed']) {
+    const w = world()
+    if (kind === 'swallowed') w.files.delete(MARKER)
+    w.put(NOTICE, helper(T0 - 3 * 24 * 60 * 60_000))
+    assert.equal((await run(w, { kind })).outcome, 'restarted')
+    assert.equal(w.files.has(NOTICE), false, `${kind}: the Helper asked three days ago; nobody knows who asked now`)
+  }
+  // Another marker took the place of the one the daemon saw: the notice is judged by the marker that is claimed.
+  const newer = world()
+  newer.put(MARKER, MARKER_TEXT, T0 - 1_000)
+  newer.put(NOTICE, helper(T0 - 80_000))
+  assert.equal((await run(newer, { markerMtimeMs: T0 - 79_000 })).outcome, 'restarted')
+  assert.equal(newer.files.has(NOTICE), false)
 })
 
 test('the same marker twice (already in the ledger) is refused; a stale marker (written before the daemon) is never claimed', async () => {

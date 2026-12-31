@@ -164,6 +164,8 @@ interface HarnessOpts {
  */
 function harness(o: HarnessOpts = {}) {
   const files = new Map<string, string>(Object.entries(o.files ?? {}))
+  /** When a file was written, for the few a test dates. */
+  const mtimes = new Map<string, number>()
   /** Every cmd.exe that ran the shim, in launch order. */
   const claudes: FakeProc[] = []
   const helpers: FakeHelper[] = []
@@ -239,6 +241,7 @@ function harness(o: HarnessOpts = {}) {
       return true
     },
     removeFile: (p: string) => files.delete(p),
+    mtimeMs: (p: string) => mtimes.get(p) ?? null,
     print: (line: string) => prints.push(line),
     now: () => clock.now,
     setTimer: ((fn: () => void, ms: number) => {
@@ -274,7 +277,7 @@ function harness(o: HarnessOpts = {}) {
     stop.abort()
     return done
   }
-  return { files, claudes, helpers, prints, timers, treeEnds, events, screen, clock, done, armed, fire, drawGate, abort: () => stop.abort(), end }
+  return { files, mtimes, claudes, helpers, prints, timers, treeEnds, events, screen, clock, done, armed, fire, drawGate, abort: () => stop.abort(), end }
 }
 
 async function waitUntil(check: () => boolean, what: string): Promise<void> {
@@ -339,6 +342,25 @@ test('an unproven gate (exit 6) on Windows ends the whole tree before the relaun
   assert.deepEqual(h.treeEnds, [h.claudes[0]!.pid])
   assert.equal(h.claudes[0]!.killed, false)
   await h.end()
+})
+
+test('a marker taken by a health relaunch keeps the notice written with it, and never an older one', async () => {
+  const notice = `${STATE_DIR}\\restart-notice.json`
+  const relaunchedWith = async (noticeAtMs: number) => {
+    const h = harness()
+    await launched(h, 1)
+    // In one step, before the launcher's next look at the marker: hoai is already ending this claude for its gate.
+    h.files.set(notice, JSON.stringify({ by: 'owner', at: new Date(noticeAtMs).toISOString() }))
+    h.files.set(MARKER_PATH, '{}')
+    h.mtimes.set(MARKER_PATH, T0)
+    h.helpers[0]!.emit('exit', UNPROVEN, null)
+    await launched(h, 2)
+    assert.equal(h.files.has(MARKER_PATH), false, 'the same relaunch answers the marker')
+    await h.end()
+    return h.files.has(notice)
+  }
+  assert.equal(await relaunchedWith(T0 - 1_000), true)
+  assert.equal(await relaunchedWith(T0 - 60 * 60_000), false)
 })
 
 test('no channel heartbeat at 4 minutes on Windows ends the whole tree before the relaunch', async () => {
