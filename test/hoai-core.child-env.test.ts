@@ -170,3 +170,58 @@ test('the finding\'s scenario: `hoai` typed inside agent A\'s session, in agent 
     for (const dir of [home, folderA, folderB, bin]) rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// -- the time Claude Code gives the plugin to connect ----------------------------------------------
+
+/** What main() hands claude on one launch route. main() writes for real, so the home and the folder are temp dirs. */
+async function claudeEnvOf({ platform, argv, env }: { platform: 'win32' | 'linux'; argv: string[]; env: Record<string, string | undefined> }) {
+  const home = mkdtempSync(join(tmpdir(), 'hoai-connect-home-'))
+  const cwd = mkdtempSync(join(tmpdir(), 'hoai-connect-agent-'))
+  const spawns: Spawned[] = []
+  const stop = new AbortController()
+  try {
+    writeFileSync(join(cwd, FOLDER_PIN_FILE), '871\n')
+    await main(argv, {
+      platform,
+      env,
+      home,
+      cwd,
+      scriptDir: CLONE_SCRIPT_DIR,
+      registerHooks: () => {},
+      preseedTrust: () => {},
+      print: () => {},
+      hasExpect: true,
+      stdinIsTTY: false,
+      signal: stop.signal,
+      sleep: async () => {},
+      listProcesses: () => [],
+      pidProcess: () => null,
+      // Every process goes through here, the Windows gate helper too: none is started.
+      spawnImpl: ((file: string, args: readonly string[], opts: Spawned['opts']) => {
+        spawns.push({ file, args: [...args], opts })
+        // One launch is enough: a kept alive agent would be started again.
+        stop.abort()
+        return exitingChild(0)
+      }) as never,
+    } as never)
+  } finally {
+    for (const dir of [home, cwd]) rmSync(dir, { recursive: true, force: true })
+  }
+  const claude = spawns.find((s) => s.file === 'claude' || s.file === 'expect')
+  assert.ok(claude, `claude was started: ${JSON.stringify(spawns.map((s) => s.file))}`)
+  // Started with no environment of its own, a child inherits the one main() was handed.
+  return claude!.opts.env ?? env
+}
+
+for (const [name, route] of [
+  ['the Windows task', { platform: 'win32', argv: ['--keep-alive'], env: SUPERVISED }],
+  ['launchd and systemd (run.sh)', { platform: 'linux', argv: [], env: SUPERVISED }],
+  ['a terminal on Windows', { platform: 'win32', argv: [], env: {} }],
+  ['a terminal elsewhere', { platform: 'linux', argv: [], env: {} }],
+] as const) {
+  test(`claude gets 2 minutes to connect the plugin, or the owner's own value: ${name}`, async () => {
+    const start = (env: Record<string, string>) => claudeEnvOf({ platform: route.platform, argv: [...route.argv], env: { ...route.env, ...env } })
+    assert.equal((await start({})).MCP_TIMEOUT, '120000')
+    assert.equal((await start({ MCP_TIMEOUT: '45000' })).MCP_TIMEOUT, '45000')
+  })
+}

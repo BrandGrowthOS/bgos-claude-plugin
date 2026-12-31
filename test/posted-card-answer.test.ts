@@ -59,7 +59,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown> = async () 
     chatUnansweredButtons: new Map(), postedButtons, openPlansByChat,
     bgosGet: read, updateDrainMode: false, lockHeld: true,
     humanMessageEdits: { isChatDeleted: () => flags.deleted },
-    lanesOnForThisAgent: lanesOn, chatOwnership: { isOthers: () => flags.others },
+    lanesOnForThisAgent: lanesOn, chatOwnership: { isOthers: () => flags.others }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: (...args: unknown[]) => refused.push(args),
     // No group lanes here: no tap is a group's.
     routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
@@ -86,7 +86,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown> = async () 
   const js = ts.transpileModule([
     'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
-    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered',
+    'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere',
   ].map(declaration).join('\n') + `\nfunction pollPage(data) { const chatId = '${CHAT}'; const lastSeen = 102;\n${source.slice(pageStart, pageEnd)}\n}`,
   { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
   const api = new Function(...Object.keys(scope), `${js}\nreturn {
@@ -305,7 +305,14 @@ test('special recovery expires after a failed direct read without consuming a la
   assert.equal(h.api.hasPendingPostedButtonCard(CHAT), false)
   assert.equal(h.api.hasPendingPostedButtonCard(CHAT, true), false)
   h.stream()
+  // A stream tap on a card noted here is judged on the card's own row first (H1, rvtapstream3). That read fails here
+  // too, so the tap comes back to the stream and is delivered from it, once, and never as a private turn.
+  for (let i = 0; i < 8; i++) await flush()
   assert.equal(h.notes.length, 1)
+  assert.doesNotMatch(h.notes[0].params.content, /<hoai-private-turn/, 'a tap no row was read for opens no private turn')
+  h.stream()
+  for (let i = 0; i < 8; i++) await flush()
+  assert.equal(h.notes.length, 1, 'a replay of it is skipped')
 })
 
 test('a deleted chat no longer requests special history recovery', async () => {

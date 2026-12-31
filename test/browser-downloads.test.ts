@@ -236,42 +236,6 @@ test('DENY deletes every byte of it and the agent reads "your owner said no"; a 
   }
 })
 
-test('an incompatible file answer gets at most three fresh asks before the owner is told the file was kept', async (t) => {
-  const s = setup()
-  try {
-    t.mock.method(s.slot, 'ownerHeldSinceAgent', () => true)
-    const raise = s.gates.raise.bind(s.gates)
-    let busy = 4
-    let asks = 0
-    t.mock.method(s.gates, 'raise', (card: Parameters<typeof raise>[0]) => {
-      if (card.download?.stage !== 'ask') return raise(card)
-      if (busy > 0) {
-        busy--
-        return Promise.resolve({ parked: true })
-      }
-      assert.deepEqual(card.choices, ['allow_once', 'deny'])
-      asks++
-      return Promise.resolve({ allowed: true, choice: 'allow_session' })
-    })
-    const download = fakeDownload(s.paths.held, { name: 'sample.csv' })
-    const row = s.slot.onDownload(download)
-    await until(() => s.downloadCards().some(card => card.download?.stage === 'kept'), () => 'kept notice')
-    assert.equal(asks, 4, 'one original ask and three fresh asks')
-    assert.equal(s.downloadCards().length, 1, 'one kept notice')
-    const notice = s.downloadCards()[0]!
-    // Kept reasons accepted by backend/src/agent-browser/browser-gate-card.ts.
-    const keptReasons = ['no_answer', 'session_closed', 'owner_download', 'unnamed', 'save_failed']
-    assert.ok(keptReasons.includes(notice.download.reason), `unexpected kept reason: ${notice.download.reason}`)
-    assert.equal(notice.download.reason, 'no_answer')
-    assert.match(notice.summary, /nobody answered/)
-    assert.deepEqual(s.remembered, [])
-    assert.equal(existsSync(join(s.outputDir, 'sample.csv')), false)
-    assert.equal(readFileSync(join(s.paths.kept, row.id)).byteLength, 257)
-  } finally {
-    s.done()
-  }
-})
-
 test('ALLOW lands in the output folder the ask named, under its own name, never over another file, and the agent gets the path', async () => {
   const s = setup()
   try {
@@ -580,6 +544,48 @@ test('a notice that could not be posted is posted later, exactly once; one poste
     s.done()
   }
 })
+
+for (const [record, choices, choice, given] of [
+  ['its buttons', ['allow_once', 'deny'], 'allow_once', true],
+  ['its buttons', ['allow_once', 'deny'], 'trust_site', false],
+  ['only Deny', ['deny'], 'allow_once', false],
+  ['buttons nobody can read', 'allow_once', 'allow_once', false],
+  // Every host before 0.92.96 posted this card with Allow once and Deny, and did not write that down.
+  ['no buttons, as an older host left it', undefined, 'allow_once', true],
+] as const) {
+  test(`a kept file's card from before a restart, recorded with ${record}, ${given ? 'accepts' : 'does not accept'} ${choice}`, async () => {
+    const s = setup()
+    try {
+      s.slot.onDownload(fakeDownload(s.paths.held))
+      await until(() => s.downloadCards().length === 1, () => 'asked')
+      s.srv.answer(String(s.downloadCards()[0]!.gateId), null, 'expired')
+      await until(() => s.downloadCards().length === 2, () => 'told')
+      await s.store.flushTells()
+      s.store.stop()
+      const index = JSON.parse(readFileSync(s.paths.index, 'utf8'))
+      assert.deepEqual(index.records[0].notice.choices, s.downloadCards()[1]!.choices, 'the record holds the buttons of the card as it was posted')
+      index.records[0].notice.choices = choices
+      writeFileSync(s.paths.index, JSON.stringify(index))
+      const gates = keeper(s.srv)
+      const fresh = new DownloadStore({ agentRoot: s.agentRoot, assistantId: 900, gates, deviceLabel: 'box-1', home: s.home, guard: readyGuard, now: s.now, noticePollMs: 5 })
+      try {
+        await fresh.sweep({ atStart: true })
+        await fresh.tellOwners()
+        const gateId = String(s.downloadCards()[1]!.gateId)
+        s.srv.answer(gateId, choice)
+        const out = await gates.attach(gateId)
+        assert.equal(out.allowed, given)
+        await until(() => filesUnder(s.paths.kept).length === (given ? 0 : 1), () => 'answer applied')
+        assert.equal(filesUnder(s.outputDir).length, given ? 1 : 0)
+        assert.deepEqual(s.remembered, [])
+      } finally {
+        fresh.stop()
+      }
+    } finally {
+      s.done()
+    }
+  })
+}
 
 // ── Owner control, guard ──────────────────────────────────────────────────────
 

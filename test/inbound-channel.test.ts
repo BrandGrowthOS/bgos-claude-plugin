@@ -6,6 +6,8 @@ import {
   buildInboundChannel,
   isAgentInbound,
   isSelfAuthoredAgentOrigin,
+  isOtherProviderPeer,
+  readOwnerPeerIds,
 } from '../lib/inbound-channel.ts'
 
 const SERVER_SOURCE = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
@@ -35,6 +37,28 @@ const COMMON = {
   timestamp: '2026-08-10T10:00:00.000Z',
   files: [],
 }
+
+test('provider peer ownership comes from the source id, independent of introductions', () => {
+  const peers = readOwnerPeerIds([
+    { assistantId: '900', introduced: false, external: false },
+    { assistantId: 902, introduced: true, external: true },
+  ])
+  assert.equal(isOtherProviderPeer(900, peers), false)
+  assert.equal(isOtherProviderPeer('902', peers), true)
+  assert.equal(isOtherProviderPeer(903, peers), true)
+})
+
+test('an unavailable or empty provider peer list refuses peers but not messages without a source', () => {
+  for (const response of [null, {}, { peers: null }, { peers: [{ name: 'unreadable' }] }]) {
+    const peers = readOwnerPeerIds(response)
+    assert.equal(peers, null)
+    assert.equal(isOtherProviderPeer(900, peers), true)
+    assert.equal(isOtherProviderPeer(undefined, peers), false)
+  }
+  const empty = readOwnerPeerIds({ peers: [] })
+  assert.equal(isOtherProviderPeer(900, empty), true)
+  assert.equal(isOtherProviderPeer(undefined, empty), false)
+})
 
 function renderOriginParts(delivery: {
   content: string

@@ -40,6 +40,7 @@ function liftedAsk() {
   let nextId = 300
   const known: Record<string, unknown> = {
     lockHeld: true,
+    questionTurn: null,
     log: () => undefined,
     resolveAuthorizedChat: (id: string) => ({ ok: true, chatId: id }),
     askWaitSeconds,

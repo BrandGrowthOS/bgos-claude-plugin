@@ -1,0 +1,164 @@
+{
+  "_source": "RECORDED on real Claude Code 2.1.357 on macOS (23 Dec 2026) with --dangerously-skip-permissions, in tmux at the size bin/bgos-agent gives an agent (200 by 50; week-picker-narrow 44 by 30). A made up login in the environment only and a stand in for Claude's API on loopback, which answers a turn as a used up weekly (seven_day) or five hour (five_hour) limit. Paths are written /home/you, the model name \"a model\", the time zone UTC. Read with test/helpers/limit-screens.ts: a string is one row; {\"blank\": n} is n empty rows; {\"rule\": c, \"n\": n, \"after\": s} is c drawn n times, then s; {\"spaces\": n, \"text\": s} is s after n spaces; {\"answer\": [a, b]} is \"Line a\" to \"Line b\" of an ordinary answer, each with an empty row under it.",
+  "screens": {
+    "week-picker-far": {
+      "_note": "The WEEKLY limit in a short chat, Claude Code's settings as they come (automatic continue on): the picker still opens, at the foot of the pane, 36 rows under the limit line.",
+      "rows": [
+        "",
+        " ▐▛███▛█   Claude Code v2.1.357",
+        "▝▜██████▀  a model · Claude subscription",
+        " ▝▝   ▝▝   /home/you/project",
+        "",
+        "",
+        "❯ Reply with the word ok.",
+        "  ⎿ \u00a0You've hit your weekly limit · resets Dec 27 at 10:10am (UTC)",
+        { "blank": 34 },
+        { "rule": "▔", "n": 200 },
+        "  What do you want to do?",
+        "",
+        "  ❯ 1. Stop and wait for limit to reset",
+        "    2. Wait here, then continue automatically at Dec 27 at 10:10am",
+        "    3. Upgrade your plan",
+        "",
+        "  enter to confirm · esc to cancel",
+        ""
+      ]
+    },
+    "week-picker-near": {
+      "_note": "The WEEKLY limit in a chat that fills the pane, settings as they come: the picker right under the limit line.",
+      "rows": [
+        { "answer": [12, 30] },
+        "✻ Cogitated for 0s · done 10:09 AM",
+        "",
+        "❯ Reply with the word ok.",
+        "  ⎿ \u00a0You've hit your weekly limit · resets Dec 27 at 10:09am (UTC)",
+        { "rule": "▔", "n": 200 },
+        "  What do you want to do?",
+        "",
+        "  ❯ 1. Stop and wait for limit to reset",
+        "    2. Wait here, then continue automatically at Dec 27 at 10:09am",
+        "    3. Upgrade your plan",
+        "",
+        "  enter to confirm · esc to cancel",
+        ""
+      ]
+    },
+    "week-picker-narrow": {
+      "_note": "The WEEKLY limit in a 44 column pane: the limit line and the second choice are wrapped onto a row of their own.",
+      "rows": [
+        "",
+        "           Claude Code v2.1.357",
+        " ▐▛███▛█   a model",
+        "▝▜██████▀  Claude subscription",
+        " ▝▝   ▝▝   /…/project",
+        "",
+        "",
+        "❯ List thirty lines.",
+        "  ⎿ \u00a0You've hit your weekly limit · resets",
+        "     Dec 27 at 10:06am (UTC)",
+        "",
+        "❯ Reply with the word ok.",
+        "  ⎿ \u00a0You've hit your weekly limit · resets",
+        "     Dec 27 at 10:06am (UTC)",
+        { "blank": 7 },
+        { "rule": "▔", "n": 44 },
+        "  What do you want to do?",
+        "",
+        "  ❯ 1. Stop and wait for limit to reset",
+        "    2. Wait here, then continue",
+        "       automatically at Dec 27 at 10:06am",
+        "    3. Upgrade your plan",
+        "",
+        "  enter to confirm · esc to cancel",
+        ""
+      ]
+    },
+    "week-resumed": {
+      "_note": "The same WEEKLY stop after claude was ended and the session resumed (--resume), what a Restart does: the picker is gone, the session waits at its prompt. With the stand in answering again, its next turn ran.",
+      "rows": [
+        "",
+        " ▐▛███▛█   Claude Code v2.1.357",
+        "▝▜██████▀  a model · Claude subscription",
+        " ▝▝   ▝▝   /home/you/project",
+        "",
+        "",
+        "❯ Reply with the word ok.",
+        "  ⎿ \u00a0You've hit your weekly limit · resets Dec 27 at 10:10am (UTC)",
+        "     /upgrade to increase your usage limit.",
+        { "blank": 36 },
+        { "spaces": 180, "text": "◐ medium · /effort" },
+        { "rule": "─", "n": 200 },
+        "❯",
+        { "rule": "─", "n": 200 },
+        "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+        ""
+      ]
+    },
+    "five-auto": {
+      "_note": "The FIVE HOUR limit, settings as they come: no picker, it continues by itself at the reset.",
+      "rows": [
+        "",
+        " ▐▛███▛█   Claude Code v2.1.357",
+        "▝▜██████▀  a model · Claude subscription",
+        " ▝▝   ▝▝   /home/you/project",
+        "",
+        "",
+        "❯ Reply with the word ok.",
+        "  ⎿ \u00a0You've hit your 5-hour limit · resets 11:10am (UTC)",
+        "",
+        "∷ Usage limit reached · set to continue automatically at 11:10am",
+        { "blank": 33 },
+        { "spaces": 180, "text": "◐ medium · /effort" },
+        { "rule": "─", "n": 200 },
+        "❯",
+        { "rule": "─", "n": 200 },
+        "  ⚠ Usage limit reached · limit resets 11:10am",
+        "    Continuing automatically at 11:10am · esc to cancel",
+        "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+        ""
+      ]
+    },
+    "five-picker-far": {
+      "_note": "The FIVE HOUR limit in a short chat, with autoContinueAtUsageLimit false in the settings: the picker at the foot of the pane.",
+      "rows": [
+        "",
+        " ▐▛███▛█   Claude Code v2.1.357",
+        "▝▜██████▀  a model · Claude subscription",
+        " ▝▝   ▝▝   /home/you/project",
+        "",
+        "",
+        "❯ Reply with the word ok.",
+        "  ⎿ \u00a0You've hit your 5-hour limit · resets 11:10am (UTC)",
+        { "blank": 34 },
+        { "rule": "▔", "n": 200 },
+        "  What do you want to do?",
+        "",
+        "  ❯ 1. Stop and wait for limit to reset",
+        "    2. Wait here, then continue automatically at 11:10am",
+        "    3. Upgrade your plan",
+        "",
+        "  enter to confirm · esc to cancel",
+        ""
+      ]
+    },
+    "five-picker-near": {
+      "_note": "The FIVE HOUR limit in a chat that fills the pane, with autoContinueAtUsageLimit false in the settings.",
+      "rows": [
+        { "answer": [12, 30] },
+        "✻ Sautéed for 0s · done 10:09 AM",
+        "",
+        "❯ Reply with the word ok.",
+        "  ⎿ \u00a0You've hit your 5-hour limit · resets 11:09am (UTC)",
+        { "rule": "▔", "n": 200 },
+        "  What do you want to do?",
+        "",
+        "  ❯ 1. Stop and wait for limit to reset",
+        "    2. Wait here, then continue automatically at 11:09am",
+        "    3. Upgrade your plan",
+        "",
+        "  enter to confirm · esc to cancel",
+        ""
+      ]
+    }
+  }
+}

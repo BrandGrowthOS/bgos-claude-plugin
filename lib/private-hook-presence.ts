@@ -19,6 +19,8 @@
  * Pure: every file read is injected, like lib/floor-hook-presence.ts.
  */
 
+import { installedHookFiles } from './claude-preseed.mjs'
+
 /** The private turn hook's script name, the one thing every registration shares. */
 export const PRIVATE_HOOK_SCRIPT = 'hoai-private-turn-hook.mjs'
 
@@ -49,6 +51,7 @@ export function privateHookPresence(input: PrivateHookPresenceInput): PrivateHoo
   }
   const namedRoot = (input.env.CLAUDE_PLUGIN_ROOT ?? '').trim()
   if (namedRoot) hooksFiles.push(input.join(namedRoot, 'hooks', 'hooks.json'))
+  if (input.installMethod === 'clone') hooksFiles.push(...installedHookFiles(input, PRIVATE_HOOK_SCRIPT))
   for (const file of hooksFiles) {
     if (fileRegisters(file, input, true)) return { registered: true, where: file }
   }

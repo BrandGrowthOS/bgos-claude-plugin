@@ -1,0 +1,122 @@
+/**
+ * bin/win32-account-screen.ps1, read as text: what it can do at all. These rules run everywhere; the
+ * helper itself runs only in test/win32-account-screen.console.test.ts, on a Windows CI runner.
+ *
+ * Run: npx tsx --test test/win32-account-screen.test.ts
+ */
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { ACCOUNT_HEAD, COPY_HEAD } from '../lib/account-screen.mjs'
+
+const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
+const source = () => bytes().toString('utf8')
+/** The script without its comment lines. */
+const code = () => source().split('\n').filter((row) => !/^\s*(?:#|\/\/)/.test(row)).join('\n')
+
+test('three keys exist: up, down and Enter, by virtual key, and no other key, text or modifier can be asked for', () => {
+  const script = code()
+  assert.match(script, /\[ValidateSet\('up', 'down', 'enter'\)\]\[string\]\$Key/)
+  assert.match(script, /\[ValidateSet\('watch', 'press'\)\]\[string\]\$Mode/)
+  const table = [...script.matchAll(/'(\w+)' \{ \[HoaiAccountConsole\]::Press\((0x[0-9A-F]+), (0x[0-9A-F]+), (\d+), (0x[0-9A-F]+), \$claude, \$start\) \}/g)].map((m) => m.slice(1))
+  assert.deepEqual(table, [
+    ['up', '0x26', '0x48', '0', '0x100'],
+    ['down', '0x28', '0x50', '0', '0x100'],
+    ['enter', '0x0D', '0x1C', '13', '0x0'],
+  ])
+  assert.equal([...script.matchAll(/::Press\(/g)].length, 3)
+  assert.equal([...script.matchAll(/WriteConsoleInputW\(input/g)].length, 1, 'one place writes a key')
+  assert.doesNotMatch(script, /SendKeys|keybd_event|SendInput|Invoke-Expression|\biex\b/i)
+})
+
+test('a press reads the screen again and compares the whole hash before the key', () => {
+  const script = code()
+  const changed = script.indexOf('if ($hash -cne $ExpectHash) { exit 7 }')
+  assert.ok(changed > 0)
+  assert.ok(script.indexOf('::Press(') > changed, 'every key is after the check')
+  assert.ok(script.indexOf("if (-not $ClaudePid -or ($Mode -eq 'press' -and (-not $ExpectHash -or -not $Key -or -not $ClaudeStart))) { exit 64 }") > 0)
+})
+
+test('a key goes only to the claude the walk began with: its pid and start are asked for right before the write, and nothing is written otherwise', () => {
+  const script = code()
+  const press = /public static int Press\([\s\S]*?\n  \}\n/.exec(script)?.[0] ?? ''
+  const check = press.indexOf('if (now <= 0 || now != claudeStart) return 2;')
+  const write = press.indexOf('return WriteConsoleInputW(input, recs, 2, out written) && written == 2 ? 0 : 1;')
+  assert.ok(check > 0, 'the claude is asked for inside Press')
+  assert.ok(write > check, 'and before the one write')
+  // Immediately before: nothing between the check and the write but the count the write fills in.
+  assert.deepEqual(press.slice(check, write).split('\n').slice(1).map((row) => row.trim()), ['uint written;', ''])
+  assert.ok(press.indexOf('long now = StartOf(claudePid);') > 0 && press.indexOf('long now = StartOf(claudePid);') < check)
+  // A process that still runs (its handle not signalled), by the time it was created; 0 otherwise.
+  const startOf = /public static long StartOf\(uint pid\) \{[\s\S]*?\n  \}\n/.exec(script)?.[0] ?? ''
+  assert.match(startOf, /OpenProcess\(0x1000 \| 0x100000, false, pid\)/)
+  assert.match(startOf, /if \(p == IntPtr\.Zero\) return 0;/)
+  assert.match(startOf, /if \(WaitForSingleObject\(p, 0\) != 0x102\) return 0;/)
+  assert.match(startOf, /if \(!GetProcessTimes\(p, out created, out exited, out kernel, out user\)\) return 0;/)
+  assert.match(startOf, /return created > 0 \? created : 0;/)
+  // The press passes them in, and says 8 for a claude that is not the one: before 3 and 0.
+  const exits = script.slice(script.indexOf('$written = switch ($Key) {'))
+  assert.ok(exits.indexOf('if ($written -eq 2) { exit 8 }') > 0)
+  assert.ok(exits.indexOf('if ($written -eq 2) { exit 8 }') < exits.indexOf('if ($written -ne 0) { exit 3 }'))
+  assert.ok(script.includes('$claude = [uint32]$ClaudePid') && script.includes('$start = [long]$ClaudeStart'))
+})
+
+test('the watch says once, before its first look, when the claude it is for started, or that it could not read it', () => {
+  const script = code()
+  const watch = script.slice(script.indexOf("if ($Mode -eq 'watch') {"))
+  const said = watch.indexOf("$started = [HoaiAccountConsole]::StartOf([uint32]$ClaudePid)")
+  assert.ok(said > 0 && said < watch.indexOf('while ($clock.Elapsed.TotalSeconds -lt $Seconds)'))
+  assert.ok(watch.includes("$first = 'HOAI-CLAUDE UNREADABLE'"))
+  assert.ok(watch.includes("if ($started -gt 0) { $first = 'HOAI-CLAUDE ' + $started.ToString([System.Globalization.CultureInfo]::InvariantCulture) }"))
+  assert.equal([...script.matchAll(/HOAI-CLAUDE /g)].length, 2)
+})
+
+test('the watch prints a screen only while an account heading is on it, in the words the rules use; a chat leaves as one plain word', () => {
+  const script = code()
+  assert.ok(script.includes(`$text.Contains('${ACCOUNT_HEAD}')`))
+  assert.ok(script.includes(`$text.Contains('${COPY_HEAD}')`))
+  assert.match(script, /HOAI-SCREEN-CLEAR/)
+  assert.doesNotMatch(script, /Out-File|Set-Content|Add-Content|WriteAllText|StreamWriter/, 'it writes no file')
+})
+
+test('with no heading up, the watch says only whether a session is up, by the two signs the rules use: the footer row and the message box', () => {
+  const script = code()
+  assert.match(script, /\} elseif \(\[HoaiAccountConsole\]::SessionUp\(\$text\)\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
+  assert.ok(script.includes('StartsWith("bypass permissions on", StringComparison.Ordinal)'))
+  assert.ok(script.includes("new string('\\u2500', 10)"), 'a drawn line is ten of the stroke')
+  assert.ok(script.includes("(rows[i][0] == '>' || rows[i][0] == '\\u276f') && drawn[i - 1] && drawn[i + 1]"), 'the marker row between two drawn lines')
+  assert.equal([...script.matchAll(/'HOAI-SCREEN-CLEAR LIVE'/g)].length, 1)
+})
+
+test('the watch ends by itself: when its time is up, when the agent is gone, and when nobody reads it any more', () => {
+  const script = code()
+  assert.match(script, /\$clock\.Elapsed\.TotalSeconds -lt \$Seconds/)
+  assert.match(script, /GetProcessById/)
+  assert.match(script, /catch \{ exit 0 \}/)
+})
+
+test('no login can reach it: no parameter for one, and no address in it', () => {
+  const params = /param\(([\s\S]*?)\n\)/.exec(source())?.[1] ?? ''
+  assert.deepEqual([...params.matchAll(/\]\$(\w+)/g)].map((m) => m[1]), ['ConsolePid', 'ClaudePid', 'Mode', 'Seconds', 'Key', 'ExpectHash', 'ClaudeStart'])
+  assert.doesNotMatch(source(), /\S@\S+\.\S/)
+})
+
+test('plain ASCII with LF line ends, so PowerShell 5.1 reads it the same under any code page', () => {
+  const raw = bytes()
+  assert.ok(raw.every((b) => b === 10 || (b >= 32 && b < 127)))
+})
+
+test('the exits it documents are the ones the module reads', () => {
+  const header = source().split('\nparam(')[0]!
+  const keys = readFileSync(new URL('../lib/account-keys.mjs', import.meta.url), 'utf8')
+  for (const exit of [0, 2, 3, 4, 5, 7, 8, 64]) {
+    assert.match(header, new RegExp(`\\b${exit} `), `${exit} is in the header`)
+    assert.match(code(), new RegExp(`exit ${exit}\\b`), `${exit} is used`)
+  }
+  // Before the key is written: no key went out, for certain. 3 comes from the write itself, so it is not one of them.
+  for (const exit of [2, 4, 5, 64]) assert.match(keys, new RegExp(`\\[${exit}, 'not_sent'\\]`))
+  assert.doesNotMatch(keys, /\[3, 'not_sent'\]/)
+  // 8: the claude was not the one at the check right before the key, and nothing was written.
+  assert.match(keys, /\[8, 'gone'\]/)
+})

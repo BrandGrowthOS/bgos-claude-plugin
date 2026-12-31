@@ -145,8 +145,15 @@ export function heartbeatClaudeAccountError(input: {
   login: ClaudeLoginState
   resting: RestingEpisode | null
   now: number
+  /**
+   * The stop this session is held on (lib/stuck-limit.ts nextHeldLimit, lane
+   * stuckfix2 R1): reported until a real answer, past its reset too, with the
+   * record's own time so the server's last_error_at is the stop's start and
+   * does not move with each beat.
+   */
+  held?: { resetAt: string; atMs: number } | null
 }): { code: string; message: string; at: string } | null {
-  const { login, resting, now } = input
+  const { login, resting, now, held } = input
   if (login.failing) {
     const said = login.text ? ` The CLI says: "${login.text}".` : ''
     return {
@@ -154,6 +161,13 @@ export function heartbeatClaudeAccountError(input: {
       // Under the DTO's 300 character cap: 160 for the quote plus this.
       message: `This agent's Claude login failed, so its session cannot answer.${said} Fix: run /login.`.slice(0, 300),
       at: new Date(Math.min(login.since ?? now, now)).toISOString(),
+    }
+  }
+  if (held && Number.isFinite(Date.parse(held.resetAt)) && Number.isFinite(held.atMs)) {
+    return {
+      code: CLAUDE_USAGE_LIMIT_CODE,
+      message: `This agent's Claude account hit its usage limit, resetting at ${new Date(Date.parse(held.resetAt)).toISOString()}.`,
+      at: new Date(Math.min(held.atMs, now)).toISOString(),
     }
   }
   if (resting && Date.parse(resting.resetAt) > now) {

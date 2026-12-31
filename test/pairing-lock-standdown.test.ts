@@ -65,6 +65,8 @@ const PAIRING_FRAMES = [
   'meeting_policy_changed',
   'stream_authority',
   'update_state',
+  // A brain change (BGOS mission 562): only the lock holder restarts this agent's claude onto its new brain.
+  'claude_code_brain_changed',
   // Missions (0.41.0): the owner's own Set aside, Mark done, Pause, Resume and
   // Start reach the agent in band. A stood-down daemon must not relay them:
   // several daemons can resolve one pairing on a shared host, and the passive
@@ -77,6 +79,7 @@ const PAIRING_FRAMES = [
   'mission_abandoned',
   'mission_failed',
   'mission_updated',
+  'mission_state_resync',
   // Memory (P7 stage 2): the owner's Memory screen lists and changes this
   // agent's auto memory. Only the lock holder may answer: a passive daemon on a
   // shared host answering too would race the real one for the first result.

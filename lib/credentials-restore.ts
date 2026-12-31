@@ -8,8 +8,9 @@
  * the Helper reads a missing file as "agent not on this machine" and refuses its check up. Recovery
  * took a token rotation per agent, by hand.
  *
- * THE FIX. On the auth recheck cadence (lib/auth-recheck.ts, every 10 minutes, plus the file watch
- * on the boot credentials path) the daemon checks that file still exists. When it is gone, it asks
+ * THE FIX. The daemon checks its boot credentials on each auth recheck and watch event. Between
+ * rechecks it also checks the eligible path's existence in case deleting the directory silenced
+ * both watches. When the file is gone, it asks
  * the backend whether the token it holds still serves this agent: GET integrations/me must answer
  * 200 AND list this assistant. Only then does it write the file back, with bgos-pair's own
  * writeCredentialsFile (folder 0700, file 0600, the Windows ACL lock), in the shape bgos-pair
@@ -158,8 +159,12 @@ export class CredentialsFileRestorer {
     this.eligibility = restoreEligibility({ path: deps.path, via: deps.via, auth: deps.auth })
   }
 
+  get eligible(): boolean {
+    return this.eligibility.kind === 'eligible'
+  }
+
   async check(): Promise<RestoreOutcome> {
-    if (this.eligibility.kind !== 'eligible') return 'ineligible'
+    if (!this.eligible) return 'ineligible'
     if (this.running) return 'busy'
     this.running = true
     try {

@@ -109,7 +109,7 @@ test('the admission gate is turn aware for every mission tool: a verified turn f
     assert.deepEqual([frozen.actingUserId, frozen.chatId, frozen.headers], ['user_recipient', '20', { 'X-BGOS-Acting-User': 'user_recipient' }], name)
     const refused = await run(null, { prompt: 'user_recipient', people: [] })
     assert.equal(refused?.isError, true, `${name}: an unverified recipient prompt writes no mission`)
-    assert.equal(refused.content[0].text, TURN_AWARE_REFUSAL, name)
+    assert.ok(String(refused.content[0].text).startsWith(`${TURN_AWARE_REFUSAL} This turn counts as user_`), name)
     // The owner's own work on a turn no delivery opened (the goal lane, a mission card, a tap) runs as before.
     const owner = await run(null, { prompt: null, people: [] })
     assert.deepEqual([owner.actingUserId, owner.headers], ['user_owner', {}], name)

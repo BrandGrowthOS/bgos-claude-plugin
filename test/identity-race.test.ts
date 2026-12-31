@@ -288,8 +288,8 @@ test('the Ares case: a home a stray claimed under 0.64.3 is repaired by the agen
     // unconfirmed"): a match against an unconfirmed home passes the home
     // check, so until the agent's next pinned start this stray could still
     // repoint the resume pin and serve Memory and Changes. Unpinned real
-    // agents whose home 0.64.3 recorded correctly (a Keep agents running
-    // recipe folder, a one-click whose pin bake failed, a legacy file agent)
+    // agents whose home 0.64.3 recorded correctly (a startup recipe folder,
+    // a one-click whose pin bake failed, a legacy file agent)
     // rely on exactly this. The window closes at the agent's next pinned
     // start, which also takes the channel back (below).
     assert.equal(stray.homeConfirmed, true)

@@ -974,6 +974,57 @@ test("the owner's ask nobody answers is kept for them, and after the host restar
   }
 })
 
+for (const choice of ['allow_session', 'trust_site'] as const) {
+  test(`${choice} on the owner's file card, which never offered it, moves no file, remembers nothing and asks again`, async () => {
+    const s = setup()
+    try {
+      await s.call('browser_navigate', { url: 'https://files.example.com/' })
+      const grants = structuredClone(s.pool.peek(s.ctx).grants)
+      const { row, gate } = await ownerAskAfterHandBack(s)
+      const card = s.srv.cards.find(c => c.gateId === gate.gateId)!
+      assert.deepEqual(card.choices, ['allow_once', 'deny'])
+      s.srv.answer(gate.gateId, choice)
+      await until(() => row.askGateId !== gate.gateId || row.state !== 'asking', () => 'answer processed')
+      assert.equal(row.state, 'asking')
+      assert.equal(readFileSync(row.heldPath, 'utf8'), OWNER_BODY)
+      assert.deepEqual(s.pool.peek(s.ctx).grants, grants)
+      // The first card is over. It was about the owner's file, so the agent is told only that nothing of its own waited.
+      const waited = await s.call('hoai_browser_wait_gate', { gate_id: gate.gateId })
+      assert.deepEqual(waited, { isError: false, text: 'No action of yours was waiting to run.' })
+      // The control: the button the card does offer works.
+      s.srv.answer(row.askGateId, 'allow_once')
+      await until(() => row.state === 'saved', () => 'file given with Allow once')
+      assert.deepEqual(s.pool.peek(s.ctx).grants, grants)
+    } finally {
+      s.done()
+    }
+  })
+
+  test(`${choice} on the file card of a turn that is not the owner's keeps the file, remembers nothing and says why`, async () => {
+    const s = setup()
+    try {
+      s.core.isOwnerPrincipal = () => false
+      await s.call('browser_navigate', { url: 'https://files.example.com/' })
+      const grants = structuredClone(s.pool.peek(s.ctx).grants)
+      const row = s.engines[0].onDownload(fakeDownload(s.engines[0].heldDir, 'sample-agent.csv'))
+      await until(() => s.srv.cards.some(c => c.gateId === row.askGateId), () => 'download card posted')
+      const card = s.srv.cards.find(c => c.gateId === row.askGateId)!
+      assert.deepEqual(card.choices, ['allow_once', 'deny'])
+      s.srv.answer(card.gateId, choice)
+      await until(() => row.state === 'saved' || row.notice?.told, () => 'answer processed')
+      assert.equal(row.state, 'kept')
+      assert.deepEqual(s.pool.peek(s.ctx).grants, grants)
+      assert.equal(existsSync(join(s.store.outputDir(row.key), 'sample-agent.csv')), false)
+      const waited = await s.call('hoai_browser_wait_gate', { gate_id: card.gateId })
+      assert.match(waited.text, /kept for your owner \(the answer was not one of the buttons on the card\)/)
+      const notice = s.srv.cards.find(c => c.gateId === row.notice.gateId)!
+      assert.ok(['no_answer', 'session_closed', 'owner_download', 'unnamed', 'save_failed'].includes(notice.download.reason), 'the card route takes only these reasons')
+    } finally {
+      s.done()
+    }
+  })
+}
+
 test("waiting on an old owner file card says no agent action was waiting", async (t) => {
   const s = setup()
   try {
@@ -1138,32 +1189,6 @@ for (const [timing, ownerFile, adopted] of [
     }
   })
 }
-
-test("a late report for the agent's already kept file uses the original card", async () => {
-  const s = setup()
-  try {
-    await s.call('browser_navigate', { url: 'https://files.example.com/' })
-    const engine = s.engines[0]
-    const downloads = s.pool.peek(s.ctx).downloads
-    const download = fakeDownload(engine.heldDir, 'sample.csv', 'file contents')
-    downloads.unclaimedAfterMs = 0
-    downloads._tick()
-    await until(() => downloads.records[0]?.notice?.told, () => 'original kept notice')
-    const kept = downloads.records[0]
-    assert.equal(kept.owner, false)
-    const card = kept.notice.gateId
-    const reported = engine.onDownload(download)
-    assert.equal(reported.handle, kept.handle)
-    assert.equal(downloads.records.length, 1)
-    s.srv.answer(card, 'allow_once')
-    await until(() => kept.state === 'saved', () => 'file saved through the original notice')
-    assert.equal(readFileSync(kept.savedPath, 'utf8'), 'file contents')
-    assert.equal(s.srv.cards.filter(c => c.kind === 'download').length, 1)
-    assert.match((await s.call('hoai_browser_status')).text, /saved in your browser folder/)
-  } finally {
-    s.done()
-  }
-})
 
 test("the owner's downloads never push the agent's own out of status", async () => {
   const s = setup()

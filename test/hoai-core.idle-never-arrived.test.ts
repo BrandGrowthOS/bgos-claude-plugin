@@ -29,7 +29,7 @@ const BEACON_PATH = `${HOME}\\.bgos-plugin-state\\888\\channel-beacon.json`
 const SUPERVISED = { HOAI_SUPERVISED: '1', HOAI_SUPERVISED_ASSISTANT_ID: '888' }
 const BASE_ARGS = ['--dangerously-skip-permissions', '--dangerously-load-development-channels', 'plugin:hoai@hoai']
 const PIN = '88888888-8888-4888-8888-888888888888'
-const THREE_MIN = 3 * 60_000
+const FOUR_MIN = 4 * 60_000
 const T0 = Date.UTC(2026, 10, 13, 9, 0, 0)
 
 class FakeClaude extends EventEmitter {
@@ -122,12 +122,12 @@ function harness({ env = SUPERVISED as Record<string, string>, keepAlive = true,
     pidAlive: () => false,
     generateId: () => PIN,
   } as never)
-  /** The armed, not yet fired 3 minute check (the latest launch's), or undefined. */
-  const heartbeatTimer = () => timers.filter((t) => t.ms === THREE_MIN && !t.cleared && !t.fired).at(-1)
+  /** The armed, not yet fired 4 minute check (the latest launch's), or undefined. */
+  const heartbeatTimer = () => timers.filter((t) => t.ms === FOUR_MIN && !t.cleared && !t.fired).at(-1)
   /** Moves the clock to that check's moment and runs it, as a real timer would. */
   const fireHeartbeatCheck = () => {
     const timer = heartbeatTimer()
-    assert.ok(timer, 'a 3 minute channel heartbeat check is armed for this launch')
+    assert.ok(timer, 'a 4 minute channel heartbeat check is armed for this launch')
     clock.now = timer.at + timer.ms
     timer.fired = true
     timer.fn()
@@ -175,14 +175,14 @@ function wayBack(answer: () => Promise<any> = async () => ROLLED_BACK) {
   return { fn, asks, release }
 }
 
-test('no channel heartbeat 3 minutes after a launch: the way back is asked first, and only then the one relaunch', async () => {
+test('no channel heartbeat 4 minutes after a launch: the way back is asked first, and only then the one relaunch', async () => {
   const w = wayBack()
   const h = harness({ idleRollback: w.fn })
   await launched(h, 1)
   h.helpers[0]!.emit('exit', 0, null)
   h.fireHeartbeatCheck()
   await waitUntil(() => w.asks.length === 1, 'the way back is asked')
-  assert.deepEqual(w.asks[0], { assistantId: '888', stateDir: STATE_DIR, home: HOME, env: SUPERVISED, cwd: CWD, launchedAtMs: T0, now: T0 + THREE_MIN })
+  assert.deepEqual(w.asks[0], { assistantId: '888', stateDir: STATE_DIR, home: HOME, env: SUPERVISED, cwd: CWD, launchedAtMs: T0, now: T0 + FOUR_MIN })
   await settle()
   assert.equal(h.claudes[0]!.killed, false, 'claude is not ended while the install is being moved')
   assert.equal(h.claudes.length, 1)
@@ -225,7 +225,7 @@ test('a channel heartbeat in time: the way back is never asked', async () => {
   await h.end()
 })
 
-test('the second launch without a heartbeat asks again, then reports and is left running, never a loop', async () => {
+test('the second launch without a heartbeat asks again, then reports and is left running for now, never a loop', async () => {
   const w = wayBack(async () => ({ outcome: 'none', reason: 'not_requested', record: null }))
   w.release()
   const h = harness({ idleRollback: w.fn })
@@ -238,7 +238,7 @@ test('the second launch without a heartbeat asks again, then reports and is left
   await waitUntil(() => w.asks.length === 2, 'asked on the second launch too')
   await settle()
   assert.equal(w.asks[1].launchedAtMs > w.asks[0].launchedAtMs, true, "the second launch's own start")
-  assert.equal(h.claudes.length, 2, 'no further relaunch')
+  assert.equal(h.claudes.length, 2, 'no further relaunch yet')
   assert.match(h.files.get(STATUS_PATH) ?? '', /outcome=no-channel-heartbeat /)
   await h.end()
 })
@@ -357,12 +357,15 @@ async function underMain(o: { idleRollback?: any; record?: (cache: string) => un
     }) as never,
     ...(o.idleRollback !== undefined ? { idleRollback: o.idleRollback } : {}),
   } as never)
+  /** On the real files a launch looks first at 3 minutes (nothing noted yet), then a minute later: both run, as real timers would. */
   const fire = () => {
-    const timer = timers.filter((t) => t.ms === THREE_MIN && !t.fired).at(-1)
-    assert.ok(timer, 'the channel heartbeat check is armed')
-    clock.now += THREE_MIN
-    timer.fired = true
-    timer.fn()
+    for (const ms of [FOUR_MIN - 60_000, 60_000]) {
+      const timer = timers.filter((t) => t.ms === ms && !t.fired).at(-1)
+      assert.ok(timer, `the channel heartbeat check is armed (${ms / 1000} s)`)
+      clock.now += ms
+      timer.fired = true
+      timer.fn()
+    }
   }
   const end = async () => {
     stop.abort()

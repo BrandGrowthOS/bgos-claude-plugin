@@ -27,7 +27,8 @@ import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { scratchDir } from './helpers/scratch-dirs'
 
-const SHIM = join(process.cwd(), 'bin', 'hoai-browser-mcp.mjs')
+// HOAI_SHIM_TEST_PATH runs the same suite against another copy of the shim, as the other shim suites do.
+const SHIM = process.env.HOAI_SHIM_TEST_PATH || join(process.cwd(), 'bin', 'hoai-browser-mcp.mjs')
 const PAIRING = 'pair-token-abcdefghijklmnopqrstuvwxyz'
 
 function listen(server: Server): Promise<number> {
@@ -781,7 +782,10 @@ test("relay: a desktop connection that DROPS mid call says the call may or may n
   const c = client({ HOAI_HOME: tempHome(), HOAI_RELAY_BACKEND_URL: relay.url, HOAI_RELAY_PAIRING_TOKEN: PAIRING })
   try {
     await c.init()
-    const before = c.notifications.filter((n) => n.method === "notifications/tools/list_changed").length
+    const held = await c.request("tools/list")
+    assert.ok(held.result.tools.some((t: { name: string }) => t.name === "browser_navigate"), "the client holds the browser's tools")
+    const announced = () => c.notifications.filter((n) => n.method === "notifications/tools/list_changed").length
+    const before = announced()
     const lost = await c.request("tools/call", { name: "browser_click", arguments: { target: "e12" } })
     const text = lost.result.content[0].text
     assert.equal(lost.result.isError, true)
@@ -795,14 +799,15 @@ test("relay: a desktop connection that DROPS mid call says the call may or may n
     assert.match(text, /cannot tell a reload or a restart from a shutdown/)
     assert.match(text, /The Home of Agents desktop app disconnected while running this call\./, "the relay's own sentence, which names desktop or agent host")
     assertHostNeutral(text)
-    await c.waitFor("notifications/tools/list_changed", 2000)
-    assert.ok(c.notifications.filter((n) => n.method === "notifications/tools/list_changed").length > before)
     // The window is back: the next call builds a fresh session on the new socket.
     const inits = () => relay.state.seen.filter((s) => s.route === "mcp" && s.method === "initialize").length
     const initsBefore = inits()
     const back = await c.request("tools/call", { name: "browser_snapshot", arguments: {} })
     assert.equal(back.result.isError, false)
     assert.equal(inits(), initsBefore + 1, "a fresh initialize re-elected the host")
+    // The app came back with the tools the client holds, so nothing was announced. An app that is really gone is: the
+    // host_offline test above, and "the desktop app quitting and coming back" in hoai-browser-mcp.open-after-restart.test.ts.
+    assert.equal(announced(), before, "a dropped connection alone changes no list")
   } finally {
     c.close()
     await relay.close()

@@ -27,6 +27,7 @@ import { join, resolve } from 'node:path'
 import {
   PRIVATE_TURN_CALL_REFUSAL,
   PRIVATE_TURN_REFUSAL,
+  PRIVATE_UNTRACKED_TAG,
   VOICE_DISPATCH_TURN_MAX_MS,
   createFireLedger,
   createPrivateTurnTracker,
@@ -209,7 +210,7 @@ function machine(t: any) {
     // server.ts's chain: the raw card record, the scheduled run hold, the quiet hold. A released card goes round again.
     const chain: { notify?: (n: unknown) => unknown } = {}
     const record = async (n: { params: { content: string; meta?: unknown } }) => {
-      n.params.content = tracker.tagRawCard(n.params.content)
+      n.params.content = tracker.tagRawCard(n.params.content, n.params.meta)
       tracker.rawCard(n.params.content, n.params.meta)
       inbox.push(n.params.content)
     }
@@ -1015,4 +1016,23 @@ test('QUIETTURN4: a boot that found the hook holds from the first card, as befor
   assert.equal(d.inbox.length, 1)
   assert.equal(d.gate().actingUserId, OWNER)
   assert.equal(m.lines.filter((line) => /private turn hook is live/.test(line)).length, 0, 'nothing new to say')
+})
+
+test('with the server\'s switch on, the owner\'s stamped task goes out unmarked, and a task it did not stamp carries the untracked tag', async (t) => {
+  const m = machine(t)
+  const d = m.daemon()
+  await ownerAsks(d)
+  assert.doesNotMatch(d.inbox[0]!, new RegExp(PRIVATE_UNTRACKED_TAG), 'the owner\'s own ask')
+  d.cli.stop()
+  const { eventMeta: _none, ...unstamped } = stampedTask('49')
+  await d.send.task(unstamped)
+  assert.match(d.inbox.at(-1)!, new RegExp(PRIVATE_UNTRACKED_TAG), 'one the server refused to call the owner\'s')
+})
+
+test('with the server\'s switch off, a task with no stamp goes out unmarked, as before', async (t) => {
+  const m = machine(t)
+  const d = m.daemon({ server: false })
+  const { eventMeta: _none, ...unstamped } = stampedTask('50')
+  await d.send.task(unstamped)
+  assert.doesNotMatch(d.inbox.at(-1)!, new RegExp(PRIVATE_UNTRACKED_TAG))
 })

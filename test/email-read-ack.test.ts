@@ -28,11 +28,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import ts from 'typescript'
 
 import { buildInboundChannel } from '../lib/inbound-channel.ts'
 import { cardMessage } from '../lib/delivery-proof.ts'
+import { scratchDir } from './helpers/scratch-dirs.ts'
+import { noteHandedEmail, openHandedEmailStore, type HandedEmailStore } from '../lib/handed-email-store.ts'
 import { holdChannelCardsDuringGrantedRun } from '../lib/schedule-grant-run.mjs'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -272,7 +275,11 @@ test('server.ts acks from the one place a card counts as handed, after the write
 })
 
 /** server.ts's own transport.send wrapper, run over a fake transport (the code between the bind and mcp.connect). */
-function realWrapper(write: (message: unknown) => Promise<void>, emailReadAck: { handed: (n: unknown) => Promise<void> }) {
+function realWrapper(
+  write: (message: unknown) => Promise<void>,
+  emailReadAck: { handed: (n: unknown) => Promise<void> },
+  handedEmails: HandedEmailStore = openHandedEmailStore(join(scratchDir('handed-email-'), 'handed-email.json')),
+) {
   const src = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
   const from = src.indexOf('  const writeToClaudeCode = transport.send.bind(transport)')
   const to = src.indexOf('  await mcp.connect(transport)', from)
@@ -284,7 +291,9 @@ function realWrapper(write: (message: unknown) => Promise<void>, emailReadAck: {
   const handedProof: Array<[string, number]> = []
   const deliveryProof = { noteHanded: (chatId: string, messageId: number) => handedProof.push([chatId, messageId]) }
   // eslint-disable-next-line no-new-func
-  new Function('transport', 'cardMessage', 'deliveryProof', 'emailReadAck', js)(transport, cardMessage, deliveryProof, emailReadAck)
+  new Function('transport', 'cardMessage', 'deliveryProof', 'emailReadAck', 'noteHandedEmail', 'handedEmails', js)(
+    transport, cardMessage, deliveryProof, emailReadAck, noteHandedEmail, handedEmails,
+  )
   return transport as { send: (message: unknown) => Promise<void> }
 }
 
@@ -310,7 +319,9 @@ test('run through server.ts\'s wrapper and the real hold: poll, backlog and stre
   const pending: Array<Promise<void>> = []
   const tracked = { handed: (n: unknown) => { const p = reader.handed(n); pending.push(p); return p } }
   const written: unknown[] = []
-  const ok = realWrapper(async (message) => { written.push(message) }, tracked)
+  // The saved list restart recovery reads (lib/handed-email-store.ts), filled by the same wrapper.
+  const handedEmails = openHandedEmailStore(join(scratchDir('handed-email-'), 'handed-email.json'))
+  const ok = realWrapper(async (message) => { written.push(message) }, tracked, handedEmails)
   const sendOk = holdChannelCardsDuringGrantedRun(NOT_HELD as never, (n: unknown) => ok.send(n))
 
   await sendOk({ method: 'notifications/claude/channel', params: laneCard(9101, 'poll') })
@@ -333,11 +344,15 @@ test('run through server.ts\'s wrapper and the real hold: poll, backlog and stre
   // Dropped: its builder returns null, so nothing is written.
   await sendOk({ method: 'notifications/claude/channel', params: () => null })
   // The write to the session fails: never acked, and the failure still reaches the caller.
-  const failing = realWrapper(async () => { throw new Error('pipe closed') }, tracked)
+  const failing = realWrapper(async () => { throw new Error('pipe closed') }, tracked, handedEmails)
   const sendFail = holdChannelCardsDuringGrantedRun(NOT_HELD as never, (n: unknown) => failing.send(n))
   await assert.rejects(sendFail({ method: 'notifications/claude/channel', params: laneCard(9105, 'poll') }), /pipe closed/)
   await new Promise((resolve) => setTimeout(resolve, 20))
   await Promise.all(pending)
   assert.equal(written.length, 3, 'nothing more reached the session')
   assert.equal(r.posts.length, 3, 'no ack for a held, dropped or failed card')
+  // Only the three written cards are saved as handed, so a restart skips them
+  // and offers the held (9104) and failed (9105) ones again (Data's review of #479).
+  for (const id of [9101, 9102, 9103]) assert.equal(handedEmails.has('7001', id), true, `${id} was handed`)
+  for (const id of [9104, 9105]) assert.equal(handedEmails.has('7001', id), false, `${id} was never handed`)
 })

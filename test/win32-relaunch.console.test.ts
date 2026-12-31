@@ -21,7 +21,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -111,7 +111,21 @@ function shimEnv(dir: string): Record<string, string> {
   return env
 }
 
+/** The pid a fake wrote, or 0 while the file is missing, still empty or no pid. A fake creates its file before it
+ *  fills it, so a file that exists can still read as ''. */
+const pidIn = (file: string): number => {
+  let text = ''
+  try {
+    text = readFileSync(file, 'utf8').trim()
+  } catch {
+    return 0
+  }
+  return /^[1-9][0-9]*$/.test(text) && Number(text) > 1 ? Number(text) : 0
+}
+
+/** Never true for 0 or 1: signalling pid 0 reaches this test run itself. */
 const alive = (pid: number) => {
+  if (!(pid > 1)) return false
   try {
     process.kill(pid, 0)
     return true
@@ -154,8 +168,8 @@ async function launchThroughShim(): Promise<Launch> {
     },
   } as never) as Promise<number>
   const files = [env.FAKE_CLAUDE_PID_FILE!, env.FAKE_MCP_PID_FILE!, env.FAKE_DETACHED_PID_FILE!]
-  assert.equal(await until(() => files.every((f) => existsSync(f)), 30_000), true, 'the fake claude, its MCP server and the detached process started')
-  const [claudePid, mcpPid, detachedPid] = files.map((f) => Number(readFileSync(f, 'utf8')))
+  assert.equal(await until(() => files.every((f) => pidIn(f) > 0), 30_000), true, 'the fake claude, its MCP server and the detached process started')
+  const [claudePid, mcpPid, detachedPid] = files.map(pidIn)
   assert.ok(cmd, 'spawnClaude handed back the child it started')
   return { cmd: cmd!, claudePid: claudePid!, mcpPid: mcpPid!, detachedPid: detachedPid!, exited }
 }
@@ -164,6 +178,19 @@ async function launchThroughShim(): Promise<Launch> {
 function cleanUp(launch: Launch) {
   for (const pid of [launch.claudePid, launch.mcpPid, launch.detachedPid]) if (alive(pid)) process.kill(pid)
 }
+
+test('a pid file that is missing, empty or half written is no pid yet, and no pid is never alive', () => {
+  const file = join(scratchDir('hoai-pid-'), 'fake.pid')
+  assert.equal(pidIn(file), 0)
+  for (const text of ['', ' ', '0', '1', '-5', '12a']) {
+    writeFileSync(file, text)
+    assert.equal(pidIn(file), 0, JSON.stringify(text))
+  }
+  writeFileSync(file, `${process.pid}\n`)
+  assert.equal(pidIn(file), process.pid)
+  for (const pid of [0, 1, -1, NaN]) assert.equal(alive(pid), false, String(pid))
+  assert.equal(alive(process.pid), true)
+})
 
 test('the npm shim shape for real: hoai s child is cmd.exe, and the fake claude is a different process under it', { skip, timeout: 120_000 }, async () => {
   const launch = await launchThroughShim()
@@ -223,6 +250,10 @@ test('endWin32ShimTree ends the fake claude under the shim (its MCP server with 
 
 // -- the console a killed claude leaves behind -------------------------------------------------------
 
+/** The gate's rows as a program that writes them, the cursor left on the marked one as Claude Code leaves it. */
+const GATE_ROWS = ['WARNING: Loading development channels', '', '\u276f 1. I am using this for local development', '  2. Exit', '', 'enter to confirm \u00b7 esc to cancel']
+const DRAW_GATE = `process.stdout.write(${JSON.stringify(`${GATE_ROWS.join('\r\n')}\r\n\u001b[4A\u001b[2C`).replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)});`
+
 /** A console host: it starts a fake claude that draws the gate (in the alternate screen when asked,
  *  as Claude Code's TUI does), kills it, then clears the console the way hoai does before a relaunch
  *  (or not), and waits there for the gate helper. */
@@ -230,7 +261,7 @@ const HOST = `import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 const [coreUrl, ready, mode, screen] = process.argv.slice(2)
 const draw = (screen === 'alt' ? 'process.stdout.write("\\\\x1b[?1049h");' : '') +
-  'process.stdout.write("WARNING: Loading development channels\\\\n\\\\n  1. I am using this for local development\\\\n  2. Exit\\\\n"); setInterval(() => {}, 1000)'
+  ${JSON.stringify(DRAW_GATE)} + ' setInterval(() => {}, 1000)'
 const claude = spawn(process.execPath, ['-e', draw], { stdio: 'inherit' })
 await new Promise((resolve) => setTimeout(resolve, 2000))
 claude.kill()
@@ -260,13 +291,13 @@ async function startHost(mode: 'clear' | 'none', screen: 'alt' | 'main'): Promis
   )
   const started = Number(String(ps.stdout).trim())
   assert.ok(Number.isInteger(started) && started > 0, `the host started (${ps.stderr})`)
-  assert.equal(await until(() => existsSync(ready), 30_000), true, 'the host drew, killed and (maybe) cleared')
-  return { pid: Number(readFileSync(ready, 'utf8')), dir }
+  assert.equal(await until(() => pidIn(ready) > 0, 30_000), true, 'the host drew, killed and (maybe) cleared')
+  return { pid: pidIn(ready), dir }
 }
 
-function runHelper(consolePid: number, logFile: string, timeoutSeconds: number): Promise<number | null> {
+function runHelper(consolePid: number, logFile: string, timeoutSeconds: number, oldChatSeconds: number): Promise<number | null> {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds, logFile }), {
+    const child = spawn('powershell.exe', [...win32GateHelperArgs({ scriptDir: BIN_DIR, consolePid, timeoutSeconds, logFile }), '-OldChatSeconds', String(oldChatSeconds)], {
       stdio: 'ignore',
       windowsHide: true,
     })
@@ -274,19 +305,23 @@ function runHelper(consolePid: number, logFile: string, timeoutSeconds: number):
   })
 }
 
-const words = (logFile: string) =>
+/** The helper's log, each line without its time, its pid and, for the first one, its numbers. */
+const logged = (logFile: string) =>
   readFileSync(logFile, 'utf8')
     .split(/\r?\n/)
     .filter(Boolean)
-    .map((line) => line.replace(/^\S+ pid=\d+ /, '').split(' ')[0])
+    .map((line) => line.replace(/^\S+ pid=\d+ /, '').replace(/^(start) console=\d+ timeout=\d+$/, '$1'))
 
 for (const screen of ['alt', 'main'] as const) {
+  // The helper goes on watching after the gate's Enter, for the question about an old chat (AnswerOldChat). Here the
+  // gate never goes, so that watch reads it on every look until its time is up and presses nothing more. One look that
+  // missed it would end the watch early, with "the gate is on screen again".
   test(`control (${screen} screen): with nothing cleared, the next helper presses Enter on the killed claudes gate`, { skip, timeout: 120_000 }, async () => {
     const host = await startHost('none', screen)
     const log = join(host.dir, 'helper.log')
     try {
-      assert.equal(await runHelper(host.pid, log, 8), 0, words(log).join(','))
-      assert.deepEqual(words(log), ['start', 'attached', 'accepted'], 'an Enter for a prompt no live claude is showing')
+      assert.equal(await runHelper(host.pid, log, 8, 10), 0, logged(log).join('\n'))
+      assert.deepEqual(logged(log), ['start', 'attached', 'accepted', 'old chat: none answered in 10 s'], 'an Enter for a prompt no live claude is showing')
     } finally {
       if (alive(host.pid)) process.kill(host.pid)
     }
@@ -296,8 +331,8 @@ for (const screen of ['alt', 'main'] as const) {
     const host = await startHost('clear', screen)
     const log = join(host.dir, 'helper.log')
     try {
-      assert.equal(await runHelper(host.pid, log, 8), 4, words(log).join(','))
-      assert.deepEqual(words(log), ['start', 'attached', 'timeout'])
+      assert.equal(await runHelper(host.pid, log, 8, 10), 4, logged(log).join('\n'))
+      assert.deepEqual(logged(log), ['start', 'attached', 'timeout without the gate on screen'])
     } finally {
       if (alive(host.pid)) process.kill(host.pid)
     }

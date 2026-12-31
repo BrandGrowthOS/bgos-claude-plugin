@@ -20,7 +20,8 @@
 param(
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+$')][string]$ConsolePid,
   [Parameter(Mandatory = $true)][ValidatePattern('^\d+$')][string]$AssistantId,
-  [ValidateSet('view', 'hide')][string]$Mode = 'view'
+  [ValidateSet('view', 'hide')][string]$Mode = 'view',
+  [ValidatePattern('^\d{39}$')][string]$ViewerLaunch
 )
 $ErrorActionPreference = 'Stop'
 
@@ -97,7 +98,8 @@ public static class HoaiAgentConsole {
         at.Y = (short)y;
         uint read;
         if (!ReadConsoleOutputCharacterW(output, row, (uint)width, at, out read)) return null;
-        all.Append(new string(row, 0, (int)Math.Min(read, (uint)width)).TrimEnd());
+        // A row the console counts nothing of is one it did not hand over (an empty one counts its blanks): it shows.
+        all.Append(read == 0 ? "\ufffd" : new string(row, 0, (int)Math.Min(read, (uint)width)).TrimEnd());
         if (y < info.Window.Bottom) all.Append("\r\n");
       }
       return all.ToString();

@@ -46,6 +46,7 @@ import { test } from 'node:test'
 import ts from 'typescript'
 
 import * as goalWrites from '../lib/goal-writes.ts'
+import { missionPlaceFields } from '../lib/mission-order.mjs'
 import * as goalStatus from '../lib/goal-status.ts'
 import * as goalCap from '../lib/goal-cap.ts'
 import * as missions from '../lib/missions.ts'
@@ -123,6 +124,10 @@ function makeWorld() {
     notices: [] as string[],
     sleepers: [] as Array<() => void>,
     serverFrames: [] as Array<[string, number, boolean]>,
+    /** What the private turn tracker was told of the goals read. */
+    goalsRead: [] as string[],
+    /** Set to a promise, the server answers a progress write only once it resolves. */
+    held: undefined as Promise<void> | undefined,
     /** The runtime drops the next typed line: it is typed, but never read and never answered. */
     dropNext: false,
   }
@@ -138,7 +143,7 @@ function makeWorld() {
       return response(409, {
         statusCode: 409,
         code: 'MISSION_TARGET_AMBIGUOUS',
-        missions: open.map((m) => ({ id: m.id, title: m.title })),
+        missions: open.map(({ id, title, ownerOrder, slot }) => ({ id, title, ownerOrder, slot })),
       })
     }
     return response(200, { mission: open[0] ?? null, missions: open })
@@ -169,6 +174,7 @@ function makeWorld() {
     goalCommandForMissionFrame: goalWrites.goalCommandForMissionFrame,
     goalConditionOfCreate: goalWrites.goalConditionOfCreate,
     goalMissionResolutionFor: goalWrites.goalMissionResolutionFor,
+    missionPlaceFields,
     goalOpenMissionOf: goalWrites.goalOpenMissionOf,
     goalPendingStopFor: goalWrites.goalPendingStopFor,
     goalSentinelActionFor: goalWrites.goalSentinelActionFor,
@@ -185,7 +191,10 @@ function makeWorld() {
     buildMissionCompletePath: missions.buildMissionCompletePath,
     buildMissionFailPath: missions.buildMissionFailPath,
     sessionBinder: { provenTranscriptPath: () => '/nonexistent/transcript.jsonl' },
-    privateTurns: { noteOwnGoal: () => false, noteOwnGoalClear: () => {} },
+    privateTurns: {
+      noteOwnGoal: () => false, noteOwnGoalClear: () => {},
+      noteGoalRead: ({ kind, condition }: { kind: string; condition: string }) => { world.goalsRead.push(`${kind} ${condition}`) },
+    },
     teachWindows: { closeAll: () => {} },
     modelEffortControl: { busy: false, whenIdle: async () => {} },
     steerGate: { pressDone: async () => {} },
@@ -244,6 +253,7 @@ function makeWorld() {
     },
     bgosPatch: async (path: string, body: any) => {
       world.writes.push({ path: path.replace(/^integrations\/assistants\/7\//, ''), body })
+      await world.held
       return {}
     },
     rememberMissionSelfWrite: () => {},
@@ -343,6 +353,18 @@ function makeWorld() {
 const writesOn = (w: ReturnType<typeof makeWorld>, id: number) =>
   w.world.writes.filter((write) => write.path.includes(`missions/${id}/`))
 
+test('409 resolves matching titles in owner order and still refuses an unrelated goal', async () => {
+  const w = makeWorld()
+  w.add(snapshot({ id: 11, title: 'Publish', slot: 1, ownerOrder: 3 }))
+  w.add(snapshot({ id: 13, title: 'Prepare', slot: 3, ownerOrder: 1 }))
+  w.add(snapshot({ id: 12, title: 'Publish', slot: 2, ownerOrder: 2 }))
+  await w.foreignSet('Publish')
+  assert.equal(w.state().goalMissionId, 12)
+  await w.foreignSet('Review')
+  assert.equal(w.state().goalMissionId, null)
+  assert.deepEqual(w.world.creates, [])
+})
+
 for (const alongside of [false, true]) {
   test(`a second create_mission ${alongside ? 'with alongside keeps' : 'without alongside sets aside'} the first card`, async () => {
     const w = makeWorld()
@@ -385,6 +407,39 @@ test('real block: one open mission arms, and its checks are written onto it', as
   const progress = writesOn(w, 21)
   assert.equal(progress.length, 1)
   assert.equal(progress[0]!.body.runReport.turnsUsed, 1)
+})
+
+test('real block: the private turn tracker is told when a goal is read as set and as ended, with its words', async () => {
+  const w = makeWorld()
+  w.add(A())
+  await w.frame('mission_created', 11)
+  await w.drain()
+  assert.deepEqual(w.world.goalsRead, ['goal_set Pricing page live on prod'])
+  await w.frame('mission_paused', 11) // the owner's pause types /goal clear
+  await w.drain()
+  assert.deepEqual(w.world.goalsRead.slice(1), ['goal_cleared Pricing page live on prod'])
+})
+
+test('real block: while a write still waits for the server, the next poll reads the transcript and tells the tracker at once; the writes keep their order', async () => {
+  const w = makeWorld()
+  w.add(A())
+  await w.frame('mission_created', 11)
+  await w.drain()
+  let answer!: () => void
+  w.world.held = new Promise<void>((resolve) => { answer = resolve })
+  const first = w.check('n1')
+  await settle()
+  assert.deepEqual(w.world.goalsRead.slice(1), ['goal_check Pricing page live on prod'])
+  const second = w.check('n2')
+  assert.deepEqual(w.world.goalsRead.slice(1), ['goal_check Pricing page live on prod', 'goal_check Pricing page live on prod'], 'read in the same step as the call')
+  await second
+  assert.equal(writesOn(w, 11).length, 1, 'its write waits behind the first')
+  answer()
+  await first
+  await settle()
+  const checks = writesOn(w, 11).filter((write) => write.body?.runReport)
+  assert.deepEqual(checks.map((write) => write.body.runReport.turnsUsed), [1, 2])
+  assert.equal(w.state().goalTurnsUsed, 2)
 })
 
 // ── F1: a line typed for a mission that has since closed ─────────────────────

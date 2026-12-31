@@ -385,7 +385,9 @@ test('server: the hold reads the tracker\'s own bound turn, and is off without t
   const connect = server.slice(server.indexOf("realtimeSocket.on('connect', () => {"), server.indexOf("realtimeSocket.on('connect', () => {") + 600)
   assert.match(connect, /refreshServerQuietTurn\(\)/)
   // Review F2: with the switch on, a voice card the server did not stamp is one it refused to call the owner's.
-  assert.match(server, /voiceCardsUntrusted: \(\) => serverQuiet\.on\(\) \}\)/)
+  // It is one of the tracker's own options, wherever it sits among them.
+  const tracker = server.match(/^const privateTurns = createPrivateTurnTracker\(\{ .* \}\)$/m)?.[0] ?? ''
+  assert.match(tracker, /[{,] voiceCardsUntrusted: \(\) => serverQuiet\.on\(\)(,| \}\)$)/)
   assert.match(server, /const QUIET_TURN_ENABLED = quietTurnEnabled\(process\.env\.BGOS_QUIET_TURN\)/)
 })
 
@@ -436,7 +438,7 @@ test('server (review F1, F3): both lanes put the stamp\'s owner words on the car
   // The consult's quoted words card only when the stamp carried the words; else the plain card of 0.87.2.
   assert.match(rpc, /privateTurn: stamp !== null,\n\s*\.\.\.\(stamp\?\.ownerWords\n/)
   // Five meeting cards (three message lanes, the turn change and the resync), each 150 s at most.
-  assert.equal((server.match(/\{ quiet: \{ within: 150_000 \} \}/g) ?? []).length, 5)
+  assert.equal((server.match(/quiet: \{ within: 150_000 \}/g) ?? []).length, 5)
 })
 
 test('review F3: the hold waits the shorter of five minutes and the card\'s own limit', async () => {

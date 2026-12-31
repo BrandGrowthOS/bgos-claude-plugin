@@ -51,6 +51,7 @@ function overdueSweep() {
     channelLiveness: { lastToolCallAt: 0, recentlyLive: () => true },
     deafProbeSentAt: null,
     deafEscalationDone: false,
+    currentAccountError: () => null,
     USER_ID: OWNER,
     log: () => undefined,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),

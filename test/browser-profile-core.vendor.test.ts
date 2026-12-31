@@ -14,6 +14,7 @@ const manifest = JSON.parse(readFileSync(join(core, 'vendor.json'), 'utf8'))
 test('public vendor sanitization changes attribution comments and preserves every executable token', () => {
   const samples = {
     'crypto.js': '// Format 2 (S3, Author D2): one content box.\nconst value = "unchanged";\n',
+    'file-numbers.js': '/**\n * One file or folder, by the rule the plugin uses:\n */\nconst numberPairs = () => [];\n/** Compare known numbers. */\nconst numbersDiffer = () => false;\nfunction sameFile() {}\n',
     'sign-in-copy.js': '// browser design, section 6; Author: "sign-ins"\n// ... in a vault"). Same primitives as checkpoints.\n//   - No site in a blocked category (finance, adult, piracy: policy.js), which is\n//     Author\'s call 3. A seal refuses one.\n/**\n * May this machine hold a person\'s sign-ins? Author\'s limit: no secret in model input.\n */\nconst value = "unchanged";\n',
   }
   const tokens = (source: string) => {
@@ -26,6 +27,7 @@ test('public vendor sanitization changes attribution comments and preserves ever
     const bytes = publicProfileSource(name, Buffer.from(source))
     assert.doesNotMatch(bytes.toString(), /Author/)
     assert.deepEqual(tokens(bytes.toString()), tokens(source))
+    if (name === 'file-numbers.js') assert.match(bytes.toString(), / \*\/\nfunction sameFile\(/)
     assert.ok(publicProfileSource(name, bytes).equals(bytes), 'the public copy is stable on another pass')
     assert.ok(publicProfileSource('unrelated.js', Buffer.from(source)).equals(Buffer.from(source)), 'other copies stay byte-identical')
   }
@@ -33,9 +35,9 @@ test('public vendor sanitization changes attribution comments and preserves ever
   assert.equal(publicProfileSource('unrelated.js', opaque), opaque, 'unrelated bytes are never decoded or rewritten')
 })
 
-test('only the two sanitized vendor copies carry separate upstream and public hashes', () => {
+test('copies with edited comments pin both upstream and shipped bytes', () => {
   const sanitized = Object.entries(manifest.files).filter(([, pin]: [string, any]) => pin.upstreamSha256)
-  assert.deepEqual(sanitized.map(([name]) => name).sort(), ['crypto.js', 'sign-in-copy.js'])
+  assert.deepEqual(sanitized.map(([name]) => name).sort(), ['crypto.js', 'file-numbers.js', 'sign-in-copy.js'])
   for (const [name, pin] of sanitized as Array<[string, any]>) {
     assert.match(pin.upstreamSha256, /^[a-f0-9]{64}$/)
     assert.notEqual(pin.sha256, pin.upstreamSha256)
@@ -76,8 +78,22 @@ test('the vendor CLI copies and verifies sanitized committed source, and rejects
   assert.equal(JSON.parse(copied.stdout).mode, 'copied-committed-source')
   const destination = join(plugin, 'lib', 'browser-profile-core', 'crypto.js')
   assert.equal(readFileSync(destination, 'utf8'), readFileSync(join(core, 'crypto.js'), 'utf8'))
-  const pin = JSON.parse(readFileSync(join(plugin, 'lib', 'browser-profile-core', 'vendor.json'), 'utf8')).files['crypto.js']
+  const manifestPath = join(plugin, 'lib', 'browser-profile-core', 'vendor.json')
+  const pins = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const pin = pins.files['crypto.js']
   assert.notEqual(pin.upstreamSha256, pin.sha256)
+  // Refresh one file from a second commit while every other file stays at the first.
+  const staging = 'profile-file-staging.js'
+  const refreshed = readFileSync(join(core, staging), 'utf8') + '// fixture refresh\n'
+  writeFileSync(join(source, sourcePath, staging), refreshed)
+  git(['add', '.'])
+  git(['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'refresh staging'])
+  pins.files[staging].sourceCommit = git(['rev-parse', '--short=10', 'HEAD'])
+  writeFileSync(manifestPath, JSON.stringify(pins))
+  assert.notEqual(run().status, 0)
+  const updated = run(true)
+  assert.equal(updated.status, 0, updated.stderr)
+  assert.equal(readFileSync(join(plugin, 'lib', 'browser-profile-core', staging), 'utf8'), refreshed)
   // Verification reads the declared commit, even when its source working copy changes.
   writeFileSync(join(source, sourcePath, 'crypto.js'), 'not the committed source')
   const verified = run()
@@ -91,7 +107,7 @@ test('the vendor CLI copies and verifies sanitized committed source, and rejects
 
 test('profile codecs ship exactly the pinned committed bytes and CommonJS boundary', () => {
   assert.deepEqual(readdirSync(core).filter(name => name.endsWith('.js')).sort(), Object.keys(manifest.files).sort())
-  assert.deepEqual(Object.keys(manifest.files).sort(), ['sign-in-copy.js', 'sign-in-copy-client.js', 'active-backup-client.js', 'active-backup-scheduler.js', 'active-backup-wire.js', 'active-backup-crypto.js', 'live-backup-input.js', 'live-backup-capture.js', 'live-storage-reader.js', 'backup-seal-client.js', 'backup-seal-worker.js', 'backup-journal.js', 'backup-journal-worker.js', 'checkpoint-store.js', 'coordinator-client.js', 'crypto.js', 'native-runtime.js', 'portable-state.js', 'profile-file-client.js', 'profile-file-crypto.js', 'profile-file-staging.js', 'profile-file-wire.js', 'resume-tabs.js', 'return-intent.js', 'runtime-endpoint.js', 'runtime-readiness.js', 'runtime-status-client.js', 'stopped-head-stage.js', 'storage.js'].sort())
+  assert.deepEqual(Object.keys(manifest.files).sort(), ['sign-in-copy.js', 'sign-in-copy-client.js', 'active-backup-client.js', 'active-backup-scheduler.js', 'active-backup-wire.js', 'active-backup-crypto.js', 'live-backup-input.js', 'live-backup-capture.js', 'live-storage-reader.js', 'backup-seal-client.js', 'backup-seal-worker.js', 'backup-journal.js', 'backup-journal-worker.js', 'checkpoint-store.js', 'file-numbers.js', 'coordinator-client.js', 'crypto.js', 'native-runtime.js', 'portable-state.js', 'profile-file-client.js', 'profile-file-crypto.js', 'profile-file-staging.js', 'profile-file-wire.js', 'resume-tabs.js', 'return-intent.js', 'runtime-endpoint.js', 'runtime-readiness.js', 'runtime-status-client.js', 'stopped-head-stage.js', 'storage.js'].sort())
   assert.match(manifest.sourceCommit, /^[a-f0-9]{40}$/)
   for (const [name, pin] of Object.entries(manifest.files) as Array<[string, any]>) {
     const bytes = readFileSync(join(core, name)); assert.equal(bytes.includes(13), false)

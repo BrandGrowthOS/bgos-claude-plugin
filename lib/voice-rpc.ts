@@ -463,7 +463,8 @@ export interface VoiceRpcDeps {
 export interface VoiceConsultDelivery {
   consultId: string
   chatId: string
-  actor: { actingUserId: string; deadline: number } | null
+  /** `scope: 'read'` on a call the agent placed: the turn runs lookups only (assertTurnScope). */
+  actor: { actingUserId: string; deadline: number; scope?: 'read' } | null
 }
 
 /** What a dispatch card carries to the daemon's private turn tracker. */
@@ -714,6 +715,8 @@ export function buildConsultNotification(args: {
   privateSeconds?: number
   /** The owner's own stored words, when the stamp carried them (review F1). */
   ownerWords?: string
+  /** A call the agent placed: the turn runs lookups only (2026-12-14). */
+  readOnly?: boolean
 }): string {
   const head =
     `[voice_consult] Your user is asking you LIVE on a voice call ` +
@@ -738,10 +741,19 @@ export function buildConsultNotification(args: {
       `\n\n${CONTINUATION_BRIEF}` +
       `\n\nYou have ~${args.budgetSeconds} seconds to answer. The server ` +
       `verified only that your user spoke right before this question was ` +
-      `sent. Private tools ` +
-      `(schedule, boards, the browser) act for your user only inside this ` +
-      `consult, until its final answer and for about ${window} seconds at ` +
-      `most, and only for what your user's own words ask. ` +
+      `sent. ` +
+      (args.readOnly
+        ? `You placed this call, so you may only LOOK THINGS UP for your ` +
+          `user (read boards, schedules and artifacts) inside this consult, ` +
+          `until its final answer and for about ${window} seconds at most, ` +
+          `and only for what your user's own words ask. Nothing that ` +
+          `changes, sends or approves runs on this call, and neither does ` +
+          `the browser: if they ask for one, say it was not done and that ` +
+          `they can do it in the app or ask in their chat. `
+        : `Private tools ` +
+          `(schedule, boards, the browser) act for your user only inside this ` +
+          `consult, until its final answer and for about ${window} seconds at ` +
+          `most, and only for what your user's own words ask. `) +
       `If the ask needs one, run it BEFORE your final ` +
       `voice_consult_reply, then call voice_consult_reply with ` +
       `consult_id="${args.consultId}" and a short, SPEAKABLE answer (1-3 ` +
@@ -1535,7 +1547,11 @@ export class VoiceRpcHandler {
       consultId: String(consultId),
       chatId,
       actor: stamp
-        ? { actingUserId: stamp.actingUserId, deadline: stamp.deadline }
+        ? {
+            actingUserId: stamp.actingUserId,
+            deadline: stamp.deadline,
+            ...(stamp.scope === 'read' ? { scope: 'read' as const } : {}),
+          }
         : null,
     }
 
@@ -1559,6 +1575,8 @@ export class VoiceRpcHandler {
             ownerWords: stamp.ownerWords,
           }
         : {}),
+      // A call the agent placed: the card says the turn runs lookups only.
+      readOnly: stamp?.scope === 'read',
     })
 
     const settled = await new Promise<{ text: string; pending?: boolean }>((resolve, reject) => {

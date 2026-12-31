@@ -79,7 +79,8 @@ test('it acts only as the pairing lock holder, never once shutdown has begun, on
   assert.match(b, /installMethod: INSTALL_METHOD,/)
   assert.match(b, /fromRoot: RUNNING_ROOT,/)
   assert.match(b, /fromCommit: selfUpdater\?\.runningCommitId \?\? null,/)
-  assert.match(b, /autoUpdateEnabled: \(\) => isAutoUpdateEnabled\(process\.env\.BGOS_AUTO_UPDATE\),/)
+  // The kill switch and the owner's switch from the app, read as one (lib/auto-update-owner.ts).
+  assert.match(b, /autoUpdateEnabled: \(\) => autoUpdateEnabledNow\(\),/)
   assert.match(b, /durations: IDLE_UPDATE_DURATIONS,/)
   assert.match(server, /const IDLE_UPDATE_DURATIONS = scaledDurations\(scaleFromEnv\(process\.env\.BGOS_IDLE_UPDATE_SCALE, \{ backendUrl: BACKEND_URL \}\)\)/)
   assert.ok(server.indexOf('const BACKEND_URL = ') < server.indexOf('const IDLE_UPDATE_DURATIONS = '), 'the backend is known before the scale is read')
@@ -268,7 +269,10 @@ test('the boot enrolment holds Claude Code\'s own update while the latest is lat
   assert.match(step, /latestKnownVersion: marketplaceLatest\.current\(\),/)
   assert.match(step, /badVersions: listHeldBadVersions\(\{ machineDir: IDLE_UPDATE_MACHINE_DIR, fs: nodeIdleUpdateFs\(\) \}\),/)
   assert.match(step, /marketplaceName && updatesAllowed && enrolment !== 'hold'/)
-  assert.match(step, /reclaim: enrolment === 'reclaim',/)
+  // Its own idle hold, or the hold the owner's switch in the app recorded (lib/auto-update-owner.ts):
+  // taken back only inside the same gate, so only with updates allowed again.
+  assert.match(step, /reclaim: enrolment === 'reclaim' \|\| ownerHoldTakenBack,/)
+  assert.match(step, /const ownerHoldTakenBack = owner\.marketplaceHeld && owner\.enabled !== false/)
   assert.match(step.slice(decide, ensure), /^\s+configDir: CLAUDE_CONFIG_DIR,$/m)
 })
 

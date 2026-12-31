@@ -192,10 +192,19 @@ export interface AskAnswer {
   optionValues?: string[]
   optionLabels?: string[]
   freeText?: string
-  /** Who answered, as the server stamped it (askAnswerFromRow); absent when it named nobody. */
+  /**
+   * Who answered, as the server stamped it (askAnswerFromRow); absent when it named nobody. In memory only: the
+   * tracker never writes it to pending-asks.json and drops it from what it reads there (rvtapstream2 G1).
+   */
   answeredBy?: string
-  /** A signed in person gave the answer, as the server stamped it (humanPrincipal); absent otherwise. */
+  /** A signed in person gave the answer, as the server stamped it (humanPrincipal); absent otherwise. In memory only, like answeredBy. */
   person?: true
+}
+
+/** An answer without the server's stamps: what pending-asks.json holds, and all that is ever taken from it. */
+function withoutStamps(answer: AskAnswer): AskAnswer {
+  const { answeredBy: _by, person: _person, ...rest } = answer ?? {}
+  return rest
 }
 
 /** The daemon process that posted a group: its pid and when it started, ms since the epoch. */
@@ -322,6 +331,10 @@ export function askAnswerFromRow(row: AskRow): AskAnswer | null {
  * pick exactly an option this daemon posted on that question, value and label. Typed words in person are the owner's
  * own. Anything else (no stamp, another answerer, a machine credential, an option reworded after it was posted) is not,
  * and its ask_answered event stays what it was: noted like any card that names nobody. Never throws.
+ *
+ * The rule on a view, never on a group as pending-asks.json holds it: the agent's own shell can write that file
+ * (rvtapstream2 G1). The daemon asks AskTracker.answeredByOwner, which builds the view from this process's memory alone:
+ * the questions and options as this process posted them, and the answers this process read off backend rows.
  */
 export function askAnsweredByOwner(ask: PendingAsk, ownerUserId: unknown): boolean {
   try {
@@ -718,6 +731,25 @@ export function askIsOurs(
   return self.startedAt > ask.postedAt
 }
 
+/**
+ * The delivered ids of the file and of memory as one list, oldest first, capped
+ * only once both are in. Each list runs oldest to newest, so an id is as new as
+ * its nearest place to the newest end of either one, and at the same place
+ * memory is newer. The id this process just delivered therefore comes last and
+ * is never evicted, and one another daemon just wrote is kept too.
+ */
+function mergeDelivered(onFile: readonly string[], inMemory: readonly string[]): string[] {
+  /** By id, how far from the newest end (lower is newer): memory takes the even places, the file the odd. */
+  const age = new Map<string, number>()
+  ;[inMemory, onFile].forEach((list, odd) => {
+    list.forEach((id, i) => {
+      const place = 2 * (list.length - 1 - i) + odd
+      if (place < (age.get(id) ?? Number.POSITIVE_INFINITY)) age.set(id, place)
+    })
+  })
+  return [...age.keys()].sort((a, b) => age.get(b)! - age.get(a)!).slice(-MAX_DELIVERED_REMEMBERED)
+}
+
 function isComplete(ask: PendingAsk): boolean {
   return ask.questions.every((q) => ask.answers[String(q.messageId)] !== undefined)
 }
@@ -811,6 +843,14 @@ export class AskTracker {
   private delivered_: string[] = []
   /** The last reason a read was skipped, so a problem that lasts is said once, not every pass. */
   private skipReason: string | null = null
+  /**
+   * The owner answer rule's own record, in this process's memory only (rvtapstream2 G1): the questions and options of
+   * each group THIS process posted (register), and each answer THIS process read off a backend row and kept (record),
+   * with the server's stamps. Never written to the file and never taken from it, so a group adopted from disk, or one
+   * whose answers another daemon recorded first, is announced as before but never judged the owner's own answer.
+   */
+  private readonly postedHere = new Map<string, AskQuestion[]>()
+  private readonly readHere = new Map<string, Map<string, AskAnswer>>()
 
   constructor(opts: {
     filePath: string | null
@@ -846,6 +886,11 @@ export class AskTracker {
     this.forget(ask.askId)
     this.asks.set(ask.askId, ask)
     for (const q of ask.questions) this.byMessage.set(q.messageId, ask.askId)
+    // This process's own copy of what it posted, apart from the group the file merges into (answeredByOwner).
+    this.postedHere.set(
+      ask.askId,
+      ask.questions.map((q) => ({ ...q, options: q.options.map((o) => ({ ...o })) })),
+    )
     this.enforceCap()
     this.save()
     return ask
@@ -879,9 +924,13 @@ export class AskTracker {
   }
 
   /**
-   * One question's answer. The FIRST answer read for a question is the one
-   * kept (the backend refuses a second answer to a row anyway); a repeat is a
-   * duplicate and changes nothing.
+   * One question's answer, as THIS process read it off a backend row
+   * (askAnswerFromRow: readAskGroup or the poll page). The FIRST answer read
+   * for a question is the one kept (the backend refuses a second answer to a
+   * row anyway); a repeat is a duplicate and changes nothing. The group keeps
+   * the answer without the server's stamps (that is what the file holds); the
+   * stamps stay in this process's memory, for answeredByOwner, and only when
+   * this read is the answer kept.
    */
   record(messageId: number, answer: AskAnswer): AskRecordOutcome {
     const askId = this.byMessage.get(messageId)
@@ -890,11 +939,52 @@ export class AskTracker {
     if (!ask) return { kind: 'untracked' }
     const key = String(messageId)
     if (ask.answers[key] !== undefined) return { kind: 'duplicate', askId }
-    ask.answers[key] = { ...answer }
+    ask.answers[key] = withoutStamps(answer)
+    let reads = this.readHere.get(askId)
+    if (!reads) this.readHere.set(askId, (reads = new Map()))
+    reads.set(key, { ...answer })
     ask.lastAnsweredAt = this.now()
     this.save()
     if (isComplete(ask)) return { kind: 'complete', ask }
     return { kind: 'partial', askId, answered: answeredCount(ask), total: ask.questions.length }
+  }
+
+  /** A missing stamp or a group adopted from disk is not evidence of a guest answer. */
+  otherAnswerer(askId: string, ownerUserId: string): string | null {
+    const reads = this.readHere.get(askId)
+    if (!reads) return null
+    for (const { answeredBy } of reads.values()) {
+      if (answeredBy && answeredBy !== ownerUserId) return answeredBy
+    }
+    return null
+  }
+
+  /**
+   * Whether this group is the owner's own answer (askAnsweredByOwner), judged on this process's memory alone
+   * (rvtapstream2 G1): the group must be one THIS process posted (register), judged on the options as it posted them,
+   * and every answer one THIS process read off a backend row and kept (record), with the server's stamps from that row.
+   * The group as the file holds it is never read here, so a group adopted from disk, a group whose answers another
+   * daemon recorded first, and stamps or options written into pending-asks.json all give false. Never throws.
+   */
+  answeredByOwner(askId: string, ownerUserId: unknown): boolean {
+    try {
+      const questions = this.postedHere.get(askId)
+      const reads = this.readHere.get(askId)
+      if (!questions || !reads) return false
+      const answers: Record<string, AskAnswer> = {}
+      for (const q of questions) {
+        const key = String(q.messageId)
+        const read = reads.get(key)
+        if (!read) return false
+        // The answer the group delivers must be the one judged: the same picks and words as this process read them.
+        const kept = this.asks.get(askId)?.answers[key]
+        if (!kept || JSON.stringify(withoutStamps(kept)) !== JSON.stringify(withoutStamps(read))) return false
+        answers[key] = read
+      }
+      return askAnsweredByOwner({ askId, chatId: '', postedAt: 0, questions, answers }, ownerUserId)
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -1221,7 +1311,8 @@ export class AskTracker {
     let rewrite = false
     for (const r of disk.retired) if (!this.retired_.some((m) => m.ask.askId === r.ask.askId)) this.retired_.push(r)
     this.retired_ = this.retired_.filter((r) => this.now() - r.at <= ASK_ORPHAN_GRACE_MS).slice(-MAX_PENDING_ASKS)
-    for (const id of disk.done) this.tombstone(id)
+    // Never one tombstone() at a time: each would evict the next, down to the id just delivered.
+    this.delivered_ = mergeDelivered(disk.done, this.delivered_)
     for (const id of this.delivered_) if (this.asks.has(id)) this.forget(id)
     const cutoff = this.now() - MAX_PENDING_AGE_MS
     for (const raw of disk.pending) {
@@ -1235,12 +1326,14 @@ export class AskTracker {
           }
           continue
         }
+        // Adopted without any stamp the file names: the server's stamps are only ever this process's own reads.
+        for (const key of Object.keys(raw.answers)) raw.answers[key] = withoutStamps(raw.answers[key])
         this.asks.set(raw.askId, raw)
         for (const q of raw.questions) this.byMessage.set(q.messageId, raw.askId)
         continue
       }
       for (const [key, answer] of Object.entries(raw.answers)) {
-        if (mine.answers[key] === undefined) mine.answers[key] = answer
+        if (mine.answers[key] === undefined) mine.answers[key] = withoutStamps(answer)
       }
       if ((raw.lastAnsweredAt ?? 0) > (mine.lastAnsweredAt ?? 0)) mine.lastAnsweredAt = raw.lastAnsweredAt
       // The asker's latest lease, never an older one read back over it; but
@@ -1302,6 +1395,8 @@ export class AskTracker {
     this.withdrawing.delete(askId)
     this.askerAsideSince.delete(askId)
     this.leaseHigh.delete(askId)
+    this.postedHere.delete(askId)
+    this.readHere.delete(askId)
     for (const q of ask.questions) {
       if (this.byMessage.get(q.messageId) === askId) this.byMessage.delete(q.messageId)
     }

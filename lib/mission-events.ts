@@ -42,6 +42,7 @@
  * condition is taken from. Nothing about the notice text changed.
  */
 
+import { missionPlaceFields } from './mission-order.mjs'
 import {
   MISSION_TITLE_MAX,
   buildMissionGoalWaitingBody,
@@ -209,6 +210,7 @@ export function parseMissionEvent(
 
     const mission: MissionSnapshot = {
       id,
+      ...missionPlaceFields(rawMission),
       title: text(rawMission.title),
       status,
       miniGoals,

@@ -29,6 +29,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Server as SocketServer } from 'socket.io'
 
+import { applyBrainEnv } from '../lib/claude-code-brain.mjs'
 import { IDLE_UPDATE_SCHEMA_VERSION } from '../lib/idle-update.mjs'
 
 const ROOT = join(import.meta.dirname, '..')
@@ -74,25 +75,43 @@ interface Backend {
   /** Store a row with no frame: a push the socket missed, or one that never goes out. */
   rows: Row[]
   /** Store a row and push it live, as the backend does for a new message. */
-  pushLive: (row: Row) => void
+  pushLive: (row: Row, sender?: Record<string, unknown>) => void
+  replies: { chatId: number, text: string, replyToId?: number }[]
   connected: () => number
   /** The proof's reads and the poll's: what each asked, and whether it named the agent. */
   reads: Array<{ query: string; namedAgent: boolean }>
   close: () => Promise<void>
 }
 
-async function startBackend(): Promise<Backend> {
+async function startBackend(sideThreads: number[] = [], peers: { assistantId: number; external?: boolean; introduced: boolean }[] = []): Promise<Backend> {
   const rows: Row[] = []
+  const replies: Backend['replies'] = []
   const reads: Backend['reads'] = []
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    req.resume()
     const url = new URL(req.url ?? '/', 'http://backend')
     const path = url.pathname.replace(/^\/api\/v1\//, '')
     const json = (body: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(body))
     }
-    if (req.method === 'GET' && path === 'peers/inbox') return json({ chats: [{ id: MAIN, assistantId: ASSISTANT_ID, kind: 'main', userId: USER_ID }] })
+    if (req.method === 'POST' && path === 'send-message') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const reply = JSON.parse(body)
+      replies.push(reply)
+      return json(reply.replyToId ? { peerDelivery: { state: 'forwarded' } } : {})
+    }
+    req.resume()
+    if (req.method === 'GET' && path === 'peers') {
+      if (req.headers['x-caller-assistant-id'] !== String(ASSISTANT_ID) || req.headers['x-bgos-acting-user'] !== undefined) {
+        return json({}, 403)
+      }
+      return json({ peers })
+    }
+    if (req.method === 'GET' && path === 'peers/inbox') return json({ chats: [
+      { id: MAIN, assistantId: ASSISTANT_ID, kind: 'main', userId: USER_ID },
+      ...sideThreads.map((id) => ({ id, assistantId: ASSISTANT_ID, kind: 'a2a' })),
+    ] })
     if (req.method === 'GET' && path === 'meetings') return json([])
     const history = /^chats\/(\d+)\/messages$/.exec(path)
     if (req.method === 'GET' && history) {
@@ -127,9 +146,10 @@ async function startBackend(): Promise<Backend> {
   return {
     url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/api/v1`,
     rows,
-    pushLive: (row) => {
+    replies,
+    pushLive: (row, sender) => {
       rows.push(row)
-      io.emit('inbound_message', { assistantId: ASSISTANT_ID, userId: USER_ID, chatId: row.chatId, messageId: row.id, text: row.text, files: [], messageType: row.messageType, sentDate: row.sentDate })
+      io.emit('inbound_message', { assistantId: ASSISTANT_ID, userId: USER_ID, chatId: row.chatId, messageId: row.id, text: row.text, files: [], messageType: row.messageType, sentDate: row.sentDate, ...sender })
     },
     connected: () => io.of('/').sockets.size,
     reads,
@@ -230,12 +250,15 @@ function makeRig(backendUrl: string, faults: Fault[]): Rig {
 
 interface Daemon {
   cardIds: number[]
+  events: string[]
+  ack: () => Promise<void>
   stderr: string[]
   stop: () => Promise<void>
 }
 
-async function startDaemon(rig: Rig): Promise<Daemon> {
+async function startDaemon(rig: Rig, env: Record<string, string> = {}): Promise<Daemon> {
   const cardIds: number[] = []
+  const events: string[] = []
   const stderr: string[] = []
   const transport = new StdioClientTransport({
     command: BUN,
@@ -250,6 +273,7 @@ async function startDaemon(rig: Rig): Promise<Daemon> {
       BGOS_BOOT_HELLO: 'off',
       BGOS_AUTO_UPDATE: 'disabled',
       BGOS_IDLE_UPDATE_SCALE: String(SCALE),
+      ...env,
     },
     stderr: 'pipe',
   })
@@ -264,6 +288,7 @@ async function startDaemon(rig: Rig): Promise<Daemon> {
     if (n.method !== 'notifications/claude/channel') return
     const meta = ((n.params ?? {}) as { meta?: Record<string, string> }).meta ?? {}
     if (meta.message_id !== undefined) cardIds.push(Number(meta.message_id))
+    if (meta.event_type) events.push(meta.event_type)
   }
   try {
     await client.connect(transport)
@@ -272,7 +297,11 @@ async function startDaemon(rig: Rig): Promise<Daemon> {
     await client.close().catch(() => {})
     throw new Error(`${String(err)}; daemon stderr tail:\n${stderr.slice(-20).join('\n')}`)
   }
-  return { cardIds, stderr, stop: () => client.close() }
+  const ack = async () => {
+    const result = await client.callTool({ name: 'channel_ack', arguments: {} })
+    assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }])
+  }
+  return { cardIds, events, ack, stderr, stop: () => client.close() }
 }
 
 interface World {
@@ -342,6 +371,100 @@ async function staysFresh(w: World, ms: number): Promise<void> {
   // Wide for a loaded machine, and still far under the window a build that stopped would fall behind by.
   assert.ok(worst < 12 * POLL_MS, `the stamp fell ${worst} ms behind\n${w.daemon.stderr.slice(-15).join('\n')}`)
 }
+
+function providerEnv() {
+  const env: Record<string, string> = {}
+  applyBrainEnv(env, { source: 'provider', modelId: 'model' }, {
+    local: { baseUrl: 'http://127.0.0.1:42000', authToken: 'hoai-local-test' },
+  })
+  return env
+}
+
+test('provider daemon delivers the first boot hello and the watcher probe so the session can acknowledge it', OPTS, async () => {
+  const backend = await startBackend()
+  const rig = makeRig(backend.url, [])
+  let daemon: Daemon | undefined
+  try {
+    const agent = String(ASSISTANT_ID)
+    const state = join(rig.home, '.bgos-agent', agent)
+    rmSync(join(rig.home, '.bgos-plugin-state', agent, 'chat-cursors.json'))
+    writeFileSync(join(state, 'probe-requested.json'), '{}')
+    daemon = await startDaemon(rig, { ...providerEnv(), BGOS_BOOT_HELLO: 'on' })
+    await waitFor(() => !!daemon?.events.includes('boot_hello') && daemon.events.includes('liveness_probe'),
+      'boot_hello and liveness_probe on the MCP channel', 15_000)
+    await daemon.ack()
+    assert.ok(existsSync(join(rig.home, '.bgos-plugin-state', agent, 'channel-live.json')))
+    assert.deepEqual(backend.replies, [])
+  } finally {
+    await daemon?.stop()
+    await backend.close()
+    rmSync(rig.root, { recursive: true, force: true })
+  }
+})
+
+test('provider daemon delivers own peers and system cards, refusing external and unlisted peers in their side threads', OPTS, async () => {
+  const backend = await startBackend([601, 602], [
+    { assistantId: 201, introduced: false },
+    { assistantId: 202, introduced: true, external: true },
+  ])
+  const rig = makeRig(backend.url, [])
+  let daemon: Daemon | undefined
+  try {
+    const peer = (id: number, chatId: number, sourceAssistantId: number, live = false) => {
+      const agentOrigin = { sourceAssistantId, sourceName: 'Peer', targetAssistantId: ASSISTANT_ID, peerConversationId: id + 200, messageId: id }
+      const sender = { senderType: 'agent', agentOrigin, senderUserId: null }
+      const row = ownerRow(id, { chatId, text: 'peer question', ...sender })
+      if (live) backend.pushLive(row, { ...sender, sender: null })
+      else backend.rows.push(row)
+    }
+    peer(101, 601, 201)
+    peer(102, 602, 202)
+    daemon = await startDaemon(rig, providerEnv())
+    await waitFor(() => backend.connected() > 0, 'socket')
+    peer(103, 603, 201, true)
+    peer(104, 604, 204, true)
+    backend.pushLive(ownerRow(105), { senderUserId: USER_ID })
+    backend.pushLive({ ...emptyWakeRow(106), text: 'system notice' }, { senderType: 'system', senderUserId: null })
+    await waitFor(() => [101, 102, 103, 104, 105, 106].every(id =>
+      daemon?.cardIds.includes(id) || backend.replies.some(r => r.replyToId === id)), 'each turn delivered or refused')
+    assert.deepEqual([...daemon.cardIds].sort(), [101, 103, 105, 106])
+    assert.deepEqual(backend.replies.map(r => [r.chatId, r.replyToId]).sort(), [[602, 102], [604, 104]])
+    for (const reply of backend.replies) {
+      assert.equal(reply.text, "This agent is using its owner's provider key. Only the owner can send requests right now.")
+    }
+  } finally {
+    await daemon?.stop()
+    await backend.close()
+    rmSync(rig.root, { recursive: true, force: true })
+  }
+})
+
+test('provider daemon refuses a queued guest on boot and a live guest without suppressing the owner', OPTS, async () => {
+  const backend = await startBackend()
+  const rig = makeRig(backend.url, [])
+  let daemon: Daemon | undefined
+  try {
+    const guest = { senderUserId: 'user_guest', text: 'guest message' }
+    backend.rows.push(ownerRow(101, guest), ownerRow(102))
+    daemon = await startDaemon(rig, providerEnv())
+    await waitFor(() => backend.connected() > 0 && !!daemon?.cardIds.includes(102), 'owner backlog')
+    backend.pushLive(ownerRow(103, guest), { sender: { userId: guest.senderUserId, relationship: 'shared_recipient' } })
+    backend.pushLive(ownerRow(104), { senderUserId: USER_ID })
+    await waitFor(() => !!daemon?.cardIds.includes(104), 'live owner message')
+    assert.deepEqual(daemon.cardIds, [102, 104], 'only the owner reached the session')
+    await waitFor(() => backend.replies.length >= 2, 'both direct refusals')
+    assert.equal(backend.replies.length, 2)
+    for (const reply of backend.replies) {
+      assert.equal(reply.chatId, MAIN)
+      assert.match(reply.text, /only.*owner/i)
+      assert.doesNotMatch(reply.text, /guest message|hoai-local|127\.0\.0\.1/)
+    }
+  } finally {
+    await daemon?.stop()
+    await backend.close()
+    rmSync(rig.root, { recursive: true, force: true })
+  }
+})
 
 const FAR_PAST_GRACE = 3 * GRACE_MS
 

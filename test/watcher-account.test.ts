@@ -1,0 +1,656 @@
+/**
+ * The watcher's account pass (lib/watcher-account.mjs): an agent that was RUNNING when the Claude login
+ * on its computer changed stops on "This session belongs to another account" at its next message. The
+ * pass finds it without reading every agent's screen every minute, answers it once, and leaves the words
+ * for the owner to the agent itself.
+ *
+ * Everything is a fake: an in memory HOME with agent 912, a fake clock, a pretend Claude that takes
+ * keys and can repaint late (test/helpers/account-screens.ts), behind a fake tmux or a fake Windows
+ * console helper. No tmux, no PowerShell, no real login and no real screen.
+ *
+ * Run: npx tsx --test test/watcher-account.test.ts
+ */
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
+import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, decideAccountLook, loginToken, runAccountPass } from '../lib/watcher-account.mjs'
+import { START_WATCH_SECONDS } from '../lib/account-keys.mjs'
+import { sessionUp } from '../lib/account-screen.mjs'
+import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
+import { supervisorFileBody } from '../bin/hoai-core.mjs'
+import { CHAT, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, pretendClaude, pretendClock } from './helpers/account-screens'
+import { memoryFs } from './helpers/memory-fs'
+
+const MIN = 60_000
+const T0 = Date.UTC(2026, 0, 2, 3, 0, 0)
+const CLAUDE = 7001
+const DAEMON = 7002
+const LAUNCHER = 4242
+
+type Opts = {
+  platform?: 'linux' | 'darwin' | 'win32'
+  claude?: Parameters<typeof pretendClaude>[1]
+  /** The launcher's command line as the process table shows it. */
+  command?: string
+  ids?: string[]
+  /** The claude ended and another process has its pid by the first key: alive by pid, with another start. */
+  pidTaken?: boolean
+  /** Its start cannot be read: no /proc file on Linux, no answer from ps on macOS, a watch that says so on Windows. */
+  startUnreadable?: boolean
+}
+
+/** When the claude started: field 22 of its /proc stat on Linux, what ps says for lstart on macOS, a FILETIME count
+ *  from the console helper on Windows. */
+const STARTED = { linux: '777123', darwin: 'Mon Jan  1 00:00:00 2001', win32: '133790000000007001' }
+const TAKEN = { linux: '901234', darwin: 'Mon Jan  1 00:00:01 2001', win32: '133790000000009999' }
+const procStat = (start: string) => `${CLAUDE} (claude) S 1 ${CLAUDE} ${CLAUDE} 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 ${start} 1000 50\n`
+
+/** One computer with agent 912 on it, signed in to LOGIN_A. `pass()` is one round of the watcher, a minute later. */
+function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, command = '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs" --keep-alive', ids = ['912'], pidTaken = false, startUnreadable = false }: Opts = {}) {
+  const win = platform === 'win32'
+  const sep = win ? '\\' : '/'
+  const home = win ? 'C:\\Users\\owner' : platform === 'darwin' ? '/Users/owner' : '/home/owner'
+  const at = (...parts: string[]) => [home, ...parts].join(sep)
+  const cwd = win ? 'C:\\agents\\agent-one' : `${home}/agents/agent-one`
+  const clock = pretendClock(T0)
+  const claude = pretendClaude(clock, pretend)
+  const recipe = buildLaunchRecipe({ assistantId: '912', cwd, argv: ['--x'], installMethod: 'marketplace', pluginRoot: at('.claude', 'plugins', 'cache', 'hoai', 'hoai', '1.0.0'), node: 'node', startedAt: 'x', pid: LAUNCHER })
+  const fs = memoryFs(
+    {
+      [at('.bgos-agent', 'credentials-912.json')]: JSON.stringify({ pairingToken: 'x', backendUrl: 'x' }),
+      [at('.bgos-agent', '912', 'launch.json')]: JSON.stringify(recipe),
+      [at('.bgos-agent', '912', 'supervisor.json')]: supervisorFileBody(LAUNCHER, new Date(T0 - 60 * MIN).toISOString()),
+      [`${cwd}${sep}.bgos-agent-id`]: '912\n',
+    },
+    [cwd],
+  )
+  const reads: string[] = []
+  const readFile = fs.readFile
+  let procReads = 0
+  fs.readFile = (p: string) => {
+    reads.push(p)
+    assert.doesNotMatch(p, /credentials\.json$/, 'no credential file is read')
+    if (p === `/proc/${CLAUDE}/stat` && platform === 'linux') {
+      procReads += 1
+      return startUnreadable ? null : procStat(pidTaken && procReads > 1 ? TAKEN.linux : STARTED.linux)
+    }
+    return readFile(p)
+  }
+  const signIn = (login: string) => fs.writeFile(at('.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: login } }))
+  signIn(LOGIN_A)
+  let state: Record<string, unknown> = {}
+  const daemon = (over: Record<string, unknown> = {}) => {
+    state = {
+      schemaVersion: 1, assistantId: '912', pid: DAEMON, claudePid: CLAUDE, runningVersion: '1.0.0', pendingRestartVersion: null, turnInFlight: false, turnSignal: 'none',
+      pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, threadWork: 0, lastActivityAt: null, ownerWaitingSince: null, sessionId: null, ...state, ...over,
+    }
+  }
+  daemon()
+  const publish = () => fs.writeFile(at('.bgos-plugin-state', '912', 'agent-state.json'), JSON.stringify({ ...state, updatedAt: new Date(clock.now()).toISOString() }))
+  const socket = win ? '' : agentServiceNamesFor('912', home, platform)!.current.tmuxSocket
+  const execs: Array<{ file: string; args: string[] }> = []
+  const keyOrder: string[] = []
+  const press = (key: 'up' | 'down' | 'enter') => {
+    keyOrder.push(key)
+    claude.key(key)
+  }
+  const hash = (text: string) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
+  const exec = async (file: string, args: string[]) => {
+    execs.push({ file, args: [...args] })
+    const out = (code: number, stdout = '') => ({ code, stdout, stderr: '', error: null, timedOut: false })
+    if (win) {
+      if (file !== SYSTEM32_POWERSHELL || !args.includes('press')) return out(1)
+      if (args[args.indexOf('-ExpectHash') + 1] !== hash(claude.screen())) return out(7)
+      // as bin/win32-account-screen.ps1, right before the key: the claude by its pid and its start
+      const named = Number(args[args.indexOf('-ClaudePid') + 1])
+      if (named !== CLAUDE || args[args.indexOf('-ClaudeStart') + 1] !== (pidTaken ? TAKEN.win32 : STARTED.win32)) return out(8)
+      press(args[args.indexOf('-Key') + 1] as 'up')
+      return out(0)
+    }
+    if (file === '/bin/ps') {
+      // as macOS's ps, the columns asked for, padded: the state and when the claude started
+      procReads += 1
+      if (platform !== 'darwin' || startUnreadable || args.at(-1) !== String(CLAUDE)) return out(1)
+      const start = pidTaken && procReads > 1 ? TAKEN.darwin : STARTED.darwin
+      const columns = args.filter((_arg, i) => args[i - 1] === '-o').map((arg) => (arg === 'stat=' ? 'Ss  ' : arg === 'lstart=' ? `${start}    ` : '?'))
+      return out(0, `${columns.join(' ')}\n`)
+    }
+    if (args[1] !== socket) return out(1)
+    if (args[2] === 'capture-pane') return out(0, `${claude.screen()}\n`)
+    if (args[2] === 'send-keys') press(args.at(-1)!.toLowerCase() as 'up')
+    return out(0)
+  }
+  // Windows: the one hidden helper that watches a console, as a pretend process on the pretend clock.
+  const watchers: Array<{ args: string[]; opts: any; killed: boolean }> = []
+  const spawnImpl: any = (file: string, args: string[], opts: any) => {
+    const child: any = new EventEmitter()
+    const entry = { args: [...args], opts, killed: false }
+    watchers.push(entry)
+    execs.push({ file, args: [...args] })
+    child.stdout = new EventEmitter()
+    child.unref = () => {}
+    const show = async () => {
+      // first and once: when the claude it was told of started
+      const named = Number(args[args.indexOf('-ClaudePid') + 1])
+      child.stdout.emit('data', Buffer.from(named === CLAUDE && !startUnreadable ? `HOAI-CLAUDE ${STARTED.win32}\r\n` : 'HOAI-CLAUDE UNREADABLE\r\n'))
+      for (let i = 0; i < 400 && !entry.killed; i++) {
+        const text = claude.screen()
+        const up = /This session belongs to another account|Copy this session to /.test(text)
+        // as bin/win32-account-screen.ps1: no word of the chat, only that a session is up
+        const clear = sessionUp(text) ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : 'HOAI-SCREEN-CLEAR\r\n'
+        child.stdout.emit('data', Buffer.from(up ? `HOAI-SCREEN ${hash(text)} ${Buffer.from(text, 'utf8').toString('base64')}\r\n` : clear))
+        await new Promise((resolve) => setImmediate(resolve))
+        await clock.sleep(400)
+      }
+    }
+    child.kill = () => (entry.killed = true)
+    setImmediate(show)
+    return child
+  }
+  const logs: string[] = []
+  const tables: string[] = []
+  const execSync = (file: string, args: string[]) => {
+    if (win && args.join(' ').includes('Win32_Process')) {
+      tables.push(args.join(' '))
+      return { code: 0, stdout: JSON.stringify({ ProcessId: LAUNCHER, CommandLine: command, StartedAtMs: T0 - 60 * MIN - 2_000 }) }
+    }
+    return { code: 1, stdout: '' }
+  }
+  const pass = async (over: Record<string, unknown> = {}, afterMs = MIN) => {
+    await clock.sleep(afterMs)
+    publish()
+    return runAccountPass({
+      home, env: win ? { SystemRoot: 'C:\\Windows' } : {}, platform, fs, exec, execSync, spawnImpl, now: clock.now, sleep: clock.sleep, log: (line: string) => logs.push(line),
+      pidAlive: (pid: number) => [LAUNCHER, DAEMON, CLAUDE].includes(pid), uid: 501, assistantIds: ids, tmuxPath: '/usr/bin/tmux', helperDir: 'C:\\hoai\\bin', ...over,
+    })
+  }
+  const json = (path: string) => JSON.parse(fs.files.get(path) ?? 'null')
+  return {
+    fs, clock, claude, signIn, daemon, pass, execs, watchers, logs, reads, keyOrder, home, at, cwd,
+    watchPath: at('.bgos-agent', 'watcher', ACCOUNT_WATCH_FILE_NAME),
+    answerPath: at('.bgos-agent', '912', ACCOUNT_ANSWER_FILE_NAME),
+    watch: () => json(at('.bgos-agent', 'watcher', ACCOUNT_WATCH_FILE_NAME))?.agents?.['912'] ?? null,
+    answer: () => json(at('.bgos-agent', '912', ACCOUNT_ANSWER_FILE_NAME)),
+    /** Rounds until the start up window of a newly seen session is over. */
+    settle: async () => {
+      for (let i = 0; i <= START_WINDOW_MS / MIN; i++) await pass()
+    },
+    looks: () => execs.filter((e) => e.args.includes('capture-pane') || e.args.includes('watch')).length,
+  }
+}
+const SYSTEM32_POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+const SESSION = '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b'
+/** The login changes, then the question comes up with the next message: what a running agent does. */
+const switched = (c: ReturnType<typeof computer>, login = LOGIN_B) => c.signIn(login)
+
+// -- when to look ----------------------------------------------------------------------------------
+
+test('an agent whose login did not change and who owes no message is never looked at', async () => {
+  const c = computer()
+  for (let i = 0; i < 30; i++) await c.pass()
+  assert.equal(c.looks(), 0)
+  assert.deepEqual(c.execs, [], 'no process at all')
+})
+
+test('the login changed under a running agent: its screen is looked at, a minute apart five times, then every ten minutes, and for a day at most', async () => {
+  const c = computer()
+  await c.settle()
+  switched(c)
+  const at: number[] = []
+  for (let i = 1; i <= 26 * 60; i++) {
+    const before = c.looks()
+    await c.pass()
+    if (c.looks() > before) at.push(i)
+  }
+  assert.deepEqual(at.slice(0, 7), [1, 2, 3, 4, 5, 15, 25])
+  assert.ok(at.at(-1)! <= 24 * 60 + 1 && at.at(-1)! > 23 * 60, `the last look was in minute ${at.at(-1)}`)
+})
+
+test('a message that waits a minute is a reason to look whatever the login did; one that just came is not', async () => {
+  const c = computer()
+  await c.settle()
+  c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now() + 30_000).toISOString() })
+  await c.pass()
+  assert.equal(c.looks(), 0, 'it has waited half a minute')
+  await c.pass()
+  assert.ok(c.looks() > 0)
+  // A message from somebody else carries no time: its wait starts when the watcher first sees it.
+  const peer = computer()
+  await peer.settle()
+  peer.daemon({ pendingMessages: 1 })
+  await peer.pass()
+  assert.equal(peer.looks(), 0)
+  await peer.pass()
+  assert.ok(peer.looks() > 0)
+})
+
+test('a stalled message gets one look, then one every ten minutes while it stays so; a new one gets its own look', () => {
+  const base = { session: 'claude:1', login: 'b', pending: 1 }
+  let prev: any = { session: 'claude:1', login: 'b', sinceMs: 0, spell: '', spellSinceMs: 0, looks: 0, lastLookMs: null, pendingSinceMs: null }
+  const at: number[] = []
+  for (let minute = 101; minute <= 125; minute++) {
+    const decided = decideAccountLook({ nowMs: minute * MIN, prev, ...base, waitingSinceMs: 100 * MIN })
+    if (decided.look) at.push(minute)
+    if (decided.look) assert.equal(decided.look, 'message_stalled')
+    prev = decided.watch
+  }
+  assert.deepEqual(at, [101, 111, 121])
+  assert.equal(decideAccountLook({ nowMs: 126 * MIN, prev, ...base, waitingSinceMs: 124 * MIN }).look, 'message_stalled', 'another message')
+})
+
+test('a login change in a session that is writing gets no look: the question would have stopped it; one still for a minute is looked at', () => {
+  const prev = { session: 'claude:1', login: 'a', sinceMs: 0, spell: '', spellSinceMs: 0, looks: 0, lastLookMs: null, pendingSinceMs: null }
+  const base = { session: 'claude:1', login: 'b', waitingSinceMs: null, pending: 0 }
+  const busy = decideAccountLook({ nowMs: 100 * MIN, prev, ...base, progressMs: 100 * MIN - 30_000 })
+  assert.equal(busy.look, null)
+  assert.equal(busy.watch.login, 'a', 'the change is kept for when it stops')
+  assert.equal(decideAccountLook({ nowMs: 101 * MIN, prev: busy.watch, ...base, progressMs: 100 * MIN - 30_000 }).look, 'login_changed')
+})
+
+test('a turn that runs long is no reason to look: the message waits, but the session writes its transcript or its hook events', async () => {
+  for (const which of ['transcript', 'hooks', 'none'] as const) {
+    const c = computer({ claude: { start: 'chat' } })
+    await c.settle()
+    c.daemon({ sessionId: SESSION, pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now()).toISOString(), lastActivityAt: new Date(c.clock.now()).toISOString() })
+    const path = which === 'transcript'
+      ? transcriptPathFor({ configDir: c.at('.claude'), cwd: c.cwd, sessionId: SESSION })
+      : hookSpoolPathFor({ env: {}, home: c.home, sessionId: SESSION })
+    for (let minute = 0; minute < 20; minute++) {
+      if (which !== 'none') {
+        c.fs.writeFile(path, 'x')
+        c.fs.touch(path, c.clock.now() + MIN - 10_000)
+      }
+      // its daemon goes on delivering, which is no sign of the session
+      c.daemon({ lastActivityAt: new Date(c.clock.now() + MIN).toISOString() })
+      await c.pass()
+    }
+    if (which === 'none') assert.ok(c.looks() > 0, 'a session that wrote nothing for a minute, with a message waiting, is looked at')
+    else assert.equal(c.looks(), 0, `writing its ${which}`)
+  }
+})
+
+test('a session the watcher has just met is left to the start up gate, so two hands never press at once', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.pass()
+  switched(c)
+  c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(T0).toISOString() })
+  let minutes = 0
+  while (c.looks() === 0 && minutes < 30) {
+    await c.pass()
+    minutes += 1
+  }
+  assert.ok(minutes * MIN >= START_WINDOW_MS, `first look after ${minutes} min`)
+  // claude started again: a new session, and the wait starts over.
+  const again = computer({ claude: { start: 'account' } })
+  await again.settle()
+  again.daemon({ claudePid: 7003 })
+  switched(again)
+  await again.pass({ pidAlive: () => true })
+  assert.equal(again.looks(), 0)
+})
+
+test('a daemon that says nothing any more, and a login nobody can read, are no reason to look', async () => {
+  const c = computer()
+  await c.settle()
+  switched(c)
+  await c.pass({ pidAlive: () => false })
+  assert.equal(c.looks(), 0)
+  c.fs.writeFile(c.at('.claude.json'), '{"oauth')
+  await c.pass()
+  assert.equal(c.looks(), 0)
+  switched(c)
+  await c.pass()
+  assert.ok(c.looks() > 0, 'read again: the change still stands')
+})
+
+test('only the agents the switch cleared, and nothing at all for none', async () => {
+  for (const ids of [[], ['913']]) {
+    const c = computer({ ids, claude: { start: 'account' } })
+    await c.settle()
+    switched(c)
+    await c.pass()
+    assert.equal(c.looks(), 0)
+  }
+})
+
+test('the window at a start outlasts hoai\'s own watch there: a session met five and a half minutes ago is still not looked at', async () => {
+  assert.ok(START_WINDOW_MS > START_WATCH_SECONDS * 1_000, 'hoai watches a start for START_WATCH_SECONDS')
+  const c = computer({ claude: { start: 'account' } })
+  await c.pass()
+  switched(c)
+  c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(T0).toISOString() })
+  for (let i = 0; i < 5; i++) await c.pass()
+  await c.pass({}, MIN / 2)
+  assert.equal(c.watch().sinceMs, T0 + MIN)
+  assert.equal(c.clock.now() - c.watch().sinceMs, 5.5 * MIN)
+  assert.equal(c.looks(), 0)
+})
+
+// -- answering -------------------------------------------------------------------------------------
+
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
+  test(`${platform}: a running agent on the question is answered once, Copy then Continue, and the answer is on disk for its owner's line`, async () => {
+    const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
+    await c.settle()
+    assert.equal(c.looks(), 0)
+    switched(c)
+    const out: any = await c.pass()
+    assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
+    assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_B} and continue`, 'Continue'])
+    assert.deepEqual(out.agents.map((a: any) => [a.id, a.outcome]), [['912', 'answered']])
+    const answer = c.answer()
+    assert.equal(answer.outcome, 'answered')
+    assert.ok(Date.parse(answer.answeredAt) > 0)
+    const before = c.looks()
+    for (let i = 0; i < 30; i++) assert.deepEqual(await c.pass(), { agents: [] }, 'it is on the new login now: no reason to look')
+    assert.equal(c.looks(), before)
+    assert.equal(c.keyOrder.length, 5)
+    assert.ok(c.watchers.every((w) => w.killed), 'the console helper it started is stopped')
+    if (platform === 'win32') {
+      // the console of the agent's own launcher, never the Helper's own
+      const consoles = c.execs.filter((e) => e.args.includes('-ConsolePid')).map((e) => e.args[e.args.indexOf('-ConsolePid') + 1])
+      assert.ok(consoles.length >= 6, 'the watch and five presses')
+      assert.deepEqual([...new Set(consoles)], [String(LAUNCHER)])
+    }
+  })
+
+  for (const lateMs of [1_500, 5_000]) {
+    test(`${platform}: a screen that repaints ${lateMs} ms late gets the same five keys`, async () => {
+      const c = computer({ platform, claude: { start: 'account', lateMs, windows: platform === 'win32' } })
+      await c.settle()
+      switched(c)
+      await c.pass()
+      assert.deepEqual(c.keyOrder, ['down', 'down', 'enter', 'up', 'enter'])
+      assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_B} and continue`, 'Continue'])
+    })
+  }
+
+  test(`${platform}: one try per event: a screen that never shows a key gets that one key, ever, until the login changes again`, async () => {
+    const c = computer({ platform, claude: { start: 'account', deafTo: 1 } })
+    await c.settle()
+    switched(c)
+    const out: any = await c.pass()
+    assert.deepEqual(out.agents.map((a: any) => a.outcome), ['stuck'])
+    c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now()).toISOString() })
+    for (let i = 0; i < 40; i++) await c.pass()
+    assert.deepEqual(c.keyOrder, ['down'])
+    assert.equal(c.answer().outcome, 'stuck')
+    assert.ok(c.logs.some((line) => /stuck account:key_not_seen/.test(line)), c.logs.join('\n'))
+  })
+}
+
+test('right before each walk the same claude must still be there: one started again since the round began gets no key, and no try', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  const statePath = c.at('.bgos-plugin-state', '912', 'agent-state.json')
+  const read = c.fs.readFile
+  let reads = 0
+  c.fs.readFile = (p: string) => {
+    const text = read(p)
+    if (p !== statePath || !text || reads++ === 0) return text
+    return JSON.stringify({ ...JSON.parse(text), claudePid: 7003 })
+  }
+  const out: any = await c.pass({ pidAlive: () => true })
+  assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['session_changed', 'claude_changed']])
+  assert.deepEqual(c.keyOrder, [])
+  assert.equal(c.answer(), null)
+  assert.equal(c.looks(), 0, 'not even a look')
+})
+
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
+  test(`${platform}: a claude started again during the walk gets no further key: the walk ends at its next look, and the try stands`, async () => {
+    const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
+    await c.settle()
+    switched(c)
+    const statePath = c.at('.bgos-plugin-state', '912', 'agent-state.json')
+    let restarted = false
+    const key = c.claude.key
+    c.claude.key = (k) => {
+      key(k)
+      restarted = true
+    }
+    const read = c.fs.readFile
+    c.fs.readFile = (p: string) => {
+      const text = read(p)
+      return p === statePath && text && restarted ? JSON.stringify({ ...JSON.parse(text), claudePid: 7003 }) : text
+    }
+    const out: any = await c.pass({ pidAlive: () => true })
+    assert.deepEqual(c.keyOrder, ['down'])
+    assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['ended', 'account:claude_changed']])
+    assert.equal(c.answer().outcome, 'ended')
+  })
+
+  test(`${platform}: the claude is known by its pid and its start: one that ended and whose pid another process took gets no key, and that is no try`, async () => {
+    // alive by pid all along (the agent state still names it), so only its start tells
+    const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' }, pidTaken: true })
+    await c.settle()
+    switched(c)
+    const out: any = await c.pass()
+    assert.deepEqual(c.keyOrder, [])
+    assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['ended', 'account:claude_changed']])
+    assert.equal(c.answer(), null, 'no key went out: no try')
+    assert.ok(c.logs.some((line) => /: ended account:claude_changed/.test(line)), c.logs.join('\n'))
+    if (platform === 'win32') {
+      const watch = c.execs.find((e) => e.args.includes('watch'))!
+      assert.equal(watch.args[watch.args.indexOf('-ClaudePid') + 1], String(CLAUDE), 'the watch is told which claude')
+    }
+  })
+
+  test(`${platform}: a claude whose start cannot be read gets no key, and that is no try`, async () => {
+    const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' }, startUnreadable: true })
+    await c.settle()
+    switched(c)
+    const out: any = await c.pass()
+    assert.deepEqual(c.keyOrder, [])
+    assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['unreadable', 'account:key_not_written']])
+    assert.equal(c.answer(), null)
+    assert.equal(c.execs.filter((e) => e.args.includes('press') || e.args.includes('send-keys')).length, 0, 'nothing that could send a key was started')
+  })
+}
+
+test('one walk per console: while hoai walks this agent\'s console at a start the Helper presses nothing and makes no try, and walks it next round', async () => {
+  for (const platform of ['linux', 'darwin', 'win32'] as const) {
+    const c = computer({ platform, claude: { start: 'account', windows: platform === 'win32' } })
+    await c.settle()
+    switched(c)
+    const held = c.at('.bgos-agent', '912', 'account-console', 'walk-4242-0123456789ab.json')
+    c.fs.writeFile(held, JSON.stringify({ schemaVersion: 1, pid: LAUNCHER, untilMs: c.clock.now() + 10 * MIN, keyAtMs: null }))
+    const out: any = await c.pass()
+    assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['held', 'account:console_busy']], platform)
+    assert.deepEqual(c.keyOrder, [])
+    assert.equal(c.answer(), null, 'no try')
+    c.fs.rm(held)
+    await c.pass()
+    assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_B} and continue`, 'Continue'], platform)
+    assert.deepEqual(c.fs.listDir(c.at('.bgos-agent', '912', 'account-console')), [], 'and it let go of it')
+  }
+})
+
+test('an arrow whose screen went away before it showed is a try all the same: written with how it ended, and no other key for that event', async () => {
+  const c = computer({ claude: { start: 'account', lateMs: Number.POSITIVE_INFINITY } })
+  await c.settle()
+  switched(c)
+  const key = c.claude.key
+  c.claude.key = (k) => {
+    key(k)
+    // something else answered it, or its claude ended: the chat stands where the question was
+    c.claude.screen = () => CHAT
+  }
+  const out: any = await c.pass()
+  assert.deepEqual(c.keyOrder, ['down'])
+  assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['none', 'screen_went_away']])
+  assert.deepEqual([c.answer().outcome, c.answer().why], ['none', 'screen_went_away'])
+  c.claude.screen = () => accountScreen({ at: 0 })
+  c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now()).toISOString() })
+  for (let i = 0; i < 30; i++) await c.pass()
+  assert.deepEqual(c.keyOrder, ['down'])
+})
+
+test('the try is on disk before the first key', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  let atFirstKey: any = null
+  const key = c.claude.key
+  c.claude.key = (k) => {
+    atFirstKey ??= c.answer()
+    key(k)
+  }
+  await c.pass()
+  assert.equal(atFirstKey?.outcome, 'trying')
+  assert.ok(atFirstKey.event && atFirstKey.triedAt)
+})
+
+test('a try that cannot be written, or does not read back, presses nothing', async () => {
+  for (const break_ of ['throws', 'loses'] as const) {
+    const c = computer({ claude: { start: 'account' } })
+    await c.settle()
+    switched(c)
+    const rename = c.fs.rename
+    c.fs.rename = (from, to) => {
+      if (!to.endsWith(ACCOUNT_ANSWER_FILE_NAME)) return rename(from, to)
+      if (break_ === 'throws') throw new Error('no space left')
+    }
+    const out: any = await c.pass()
+    assert.deepEqual(c.keyOrder, [], break_)
+    assert.deepEqual(out.agents.map((a: any) => a.outcome), ['held'])
+  }
+})
+
+test('a record of a try that cannot be read counts as a try: no key for that event', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  c.fs.writeFile(c.answerPath, '{"event":"cla')
+  switched(c)
+  for (let i = 0; i < 20; i++) await c.pass()
+  assert.deepEqual(c.keyOrder, [])
+  assert.equal(c.answer().outcome, 'record_lost')
+  // Locked for a moment, it only waits: nothing is started, and the record stays as it is.
+  const locked = computer({ claude: { start: 'account' } })
+  await locked.settle()
+  const earlier = JSON.stringify({ schemaVersion: 1, event: 'claude:6001 login:0', outcome: 'answered' })
+  locked.fs.writeFile(locked.answerPath, earlier)
+  const read = locked.fs.readFile
+  locked.fs.readFile = (p) => (p === locked.answerPath ? null : read(p))
+  switched(locked)
+  await locked.pass()
+  assert.deepEqual(locked.keyOrder, [])
+  assert.equal(locked.looks(), 0)
+  locked.fs.readFile = read
+  assert.equal(locked.fs.readFile(locked.answerPath), earlier)
+  await locked.pass()
+  assert.equal(locked.keyOrder.length, 5)
+})
+
+test('another login on the screen than this computer uses now: no key, named in the log with the logins masked, and looked at again', async () => {
+  const c = computer({ claude: { start: 'account', account: { now: LOGIN_C }, confirm: { to: LOGIN_C } } })
+  await c.settle()
+  switched(c)
+  const out: any = await c.pass()
+  assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['refused', 'account:other_login']])
+  assert.deepEqual(c.keyOrder, [])
+  assert.equal(c.answer(), null, 'no key went out, so it was no try')
+  assert.ok(c.logs.some((line) => /912: refused account:other_login .*<login>/.test(line)), c.logs.join('\n'))
+  assert.doesNotMatch(c.logs.join('\n'), /@/)
+  // The owner switches to that login too: now it is the one on the screen.
+  switched(c, LOGIN_C)
+  await c.pass()
+  assert.deepEqual(c.claude.picked, [`Copy to ${LOGIN_C} and continue`, 'Continue'])
+})
+
+test('a second switch in the same session is a new event', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  assert.equal(c.answer().outcome, 'answered')
+  const first = c.answer().event
+  switched(c, LOGIN_C)
+  const before = c.looks()
+  await c.pass()
+  assert.ok(c.looks() > before)
+  assert.equal(c.answer().event, first, 'looked at, nothing to answer')
+})
+
+test('"nothing was sent" is named and gets no key: the question opens with the next message', async () => {
+  const c = computer({ claude: { start: '  This session belongs to another account, so nothing was sent. Send a message to choose which account to use.\n\n❯ ' as never } })
+  await c.settle()
+  switched(c)
+  await c.pass()
+  assert.deepEqual(c.keyOrder, [])
+  assert.ok(c.logs.some((line) => /912: nothing_sent/.test(line)), c.logs.join('\n'))
+})
+
+// -- Windows: whose console ------------------------------------------------------------------------
+
+test('Windows: only the console of this agent\'s own unattended launcher, proven by the process table read now', async () => {
+  for (const [command, why] of [
+    ['"C:\\Windows\\notepad.exe" x', 'another program has the pid'],
+    ['"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs"', 'a person typed hoai: they are asked themselves'],
+    ['', 'the command line cannot be read'],
+  ] as const) {
+    const c = computer({ platform: 'win32', command, claude: { start: 'account' } })
+    await c.settle()
+    switched(c)
+    await c.pass()
+    assert.equal(c.watchers.length, 0, why)
+    assert.deepEqual(c.keyOrder, [], why)
+  }
+})
+
+test('no login and no words reach a command line, on either kind of computer', async () => {
+  for (const platform of ['linux', 'darwin', 'win32'] as const) {
+    const c = computer({ platform, claude: { start: 'account' } })
+    await c.settle()
+    switched(c)
+    await c.pass()
+    assert.equal(c.claude.picked.length, 2)
+    assert.doesNotMatch(JSON.stringify(c.execs), /@|owner-/)
+    const files = [...c.fs.files].filter(([path]) => /account-(watch|answer)/.test(path)).map(([, text]) => text).join('\n')
+    assert.ok(files)
+    assert.doesNotMatch(files, /@|owner-/, 'nor a file')
+  }
+})
+
+test('the token of a login is one way and tells two logins apart', () => {
+  assert.match(loginToken(LOGIN_A) ?? '', /^login:[0-9a-f]{32}$/)
+  assert.notEqual(loginToken(LOGIN_A), loginToken(LOGIN_B))
+  assert.equal(loginToken(LOGIN_A.toUpperCase()), loginToken(LOGIN_A))
+  assert.equal(loginToken(null), null)
+})
+
+// -- it never stops the watcher --------------------------------------------------------------------
+
+test('the watcher keeps its own heartbeat while a slow screen is answered, and one agent\'s failure is its own', async () => {
+  const c = computer({ claude: { start: 'account', lateMs: 5_000 } })
+  await c.settle()
+  switched(c)
+  let beats = 0
+  await c.pass({ keepOnline: async () => void (beats += 1) })
+  assert.ok(beats >= 10, `${beats} beats`)
+  const broken = computer({ claude: { start: 'account' } })
+  await broken.settle()
+  switched(broken)
+  const out: any = await broken.pass({ exec: async () => { throw new Error('boom owner@example.com') } })
+  assert.deepEqual(out.agents.map((a: any) => a.outcome), ['error'])
+  assert.doesNotMatch(broken.logs.join('\n'), /@/)
+})
+
+test('a watch file that cannot be read starts over: it only loses the reason to look, never a try', async () => {
+  const c = computer({ claude: { start: 'account' } })
+  await c.settle()
+  c.fs.writeFile(c.watchPath, 'not json')
+  await c.pass()
+  assert.equal(c.watch().session, `claude:${CLAUDE}`)
+  assert.equal(c.looks(), 0)
+})
+
+test('it holds no key of its own and no way to type', () => {
+  const source = readFileSync(new URL('../lib/watcher-account.mjs', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /send-keys|SendKeys|'Enter'|'Down'|'Up'|taskkill|\.kill\(/)
+})

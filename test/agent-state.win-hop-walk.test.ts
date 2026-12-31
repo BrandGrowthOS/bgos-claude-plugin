@@ -178,7 +178,7 @@ test('the fake is the busy PC: every WMI route runs past the 10 s cap, even a tw
 
 test('busy PC: the snapshot walk finds the claude pid in about 2 s, one call, well inside its cap', () => {
   const { exec, spent, caps, opened, commandReads } = busyWindows(TABLE)
-  assert.deepEqual(read(exec), { readable: true, pid: CLAUDE.ProcessId })
+  assert.deepEqual(read(exec), { readable: true, pid: CLAUDE.ProcessId, startedAtMs: CLAUDE.CreationDate })
   assert.equal(spent.length, 1, 'one PowerShell call')
   assert.equal(caps[0], agentState.WIN32_ANCESTRY_EXEC_TIMEOUT_MS, 'the call carries the ancestry cap')
   assert.ok(spent[0]! <= 2_100, `the call costs ${spent[0]} ms`)
@@ -192,7 +192,7 @@ test('busy PC: an npm claude (node running cli.js) under a cmd.exe shim is found
   const npm = proc(29700, 29650, 'node.exe', '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js" --resume x')
   const shim = proc(29650, 29600, 'cmd.exe', 'C:\\WINDOWS\\system32\\cmd.exe /d /s /c "claude --resume x"')
   const { exec, spent, commandReads } = busyWindows([DAEMON, LAUNCH, npm, shim, ...ABOVE, ...NOISE])
-  assert.deepEqual(read(exec), { readable: true, pid: npm.ProcessId })
+  assert.deepEqual(read(exec), { readable: true, pid: npm.ProcessId, startedAtMs: npm.CreationDate })
   assert.deepEqual(commandReads, [LAUNCH.ProcessId, npm.ProcessId])
   assert.ok(spent[0]! <= 2_100)
   // A node that runs something else is not a claude, and the walk goes on.
@@ -272,7 +272,7 @@ test('a reused pid with a later start time is refused: read, and no claude', () 
   assert.deepEqual(read(walk.exec), { readable: true, pid: null })
   assert.ok(!walk.opened.includes(olderClaude.ProcessId), 'the walk stopped at the reused pid')
   // The same chain with an honest start time is the claude.
-  assert.deepEqual(read(busyWindows([DAEMON, LAUNCH, CLAUDE, ...ABOVE]).exec), { readable: true, pid: CLAUDE.ProcessId })
+  assert.deepEqual(read(busyWindows([DAEMON, LAUNCH, CLAUDE, ...ABOVE]).exec), { readable: true, pid: CLAUDE.ProcessId, startedAtMs: CLAUDE.CreationDate })
 })
 
 test('self is never the answer, even when this process is named claude', () => {
@@ -282,7 +282,7 @@ test('self is never the answer, even when this process is named claude', () => {
   assert.deepEqual(walk.opened.slice(0, 2), [self.ProcessId, ABOVE[0]!.ProcessId], 'the walk went past itself')
   // A claude above a claude named self is the one.
   const outer = { ...ABOVE[0]!, Name: 'claude.exe' }
-  assert.deepEqual(read(busyWindows([self, outer, ...ABOVE.slice(1)]).exec, self.ProcessId), { readable: true, pid: outer.ProcessId })
+  assert.deepEqual(read(busyWindows([self, outer, ...ABOVE.slice(1)]).exec, self.ProcessId), { readable: true, pid: outer.ProcessId, startedAtMs: outer.CreationDate })
 })
 
 test('access denied on a hop the walk needs is unreadable, never "no claude"', () => {
@@ -292,14 +292,14 @@ test('access denied on a hop the walk needs is unreadable, never "no claude"', (
   // Opened, but a node's command line is refused: it could be the npm claude.
   assert.deepEqual(read(busyWindows(TABLE, { commandDenied: [LAUNCH.ProcessId] }).exec), { readable: false })
   // A hop above the claude is never opened, so a refusal there costs nothing.
-  assert.deepEqual(read(busyWindows(TABLE, { denied: [ABOVE[0]!.ProcessId] }).exec), { readable: true, pid: CLAUDE.ProcessId })
+  assert.deepEqual(read(busyWindows(TABLE, { denied: [ABOVE[0]!.ProcessId] }).exec), { readable: true, pid: CLAUDE.ProcessId, startedAtMs: CLAUDE.CreationDate })
   // The reader holds the same line on its own: a link printed without its
   // start time, or a node printed without its command line, is no reading.
   const printed = (chain: Proc[]) => () => ({ code: 0, stdout: JSON.stringify(chain) })
   assert.deepEqual(read(printed([DAEMON, LAUNCH, { ...CLAUDE, CreationDate: null }])), { readable: false }, 'a parent without a start time')
   assert.deepEqual(read(printed([{ ...DAEMON, CreationDate: null }, LAUNCH, CLAUDE])), { readable: false }, 'a child without a start time')
   assert.deepEqual(read(printed([DAEMON, { ...LAUNCH, CommandLine: null }, CLAUDE])), { readable: false }, 'a node without its command line')
-  assert.deepEqual(read(printed([DAEMON, LAUNCH, CLAUDE])), { readable: true, pid: CLAUDE.ProcessId })
+  assert.deepEqual(read(printed([DAEMON, LAUNCH, CLAUDE])), { readable: true, pid: CLAUDE.ProcessId, startedAtMs: CLAUDE.CreationDate })
 })
 
 test('an invalid snapshot handle is unreadable, retried at 30 s, not held for 10 minutes', () => {
@@ -325,7 +325,7 @@ test('JSON cut short, an empty chain, or a chain without this process is unreada
   assert.deepEqual(read(() => ({ code: 0, stdout: '[]' })), { readable: false })
   assert.deepEqual(read(() => ({ code: 0, stdout: JSON.stringify([LAUNCH, CLAUDE]) })), { readable: false })
   assert.deepEqual(read(() => ({ code: 0, stdout: '[{"ProcessId":29760,"ParentProcessId":"x"}]' })), { readable: false }, 'an id that is not a number')
-  assert.deepEqual(read(() => ({ code: 0, stdout: full })), { readable: true, pid: CLAUDE.ProcessId })
+  assert.deepEqual(read(() => ({ code: 0, stdout: full })), { readable: true, pid: CLAUDE.ProcessId, startedAtMs: CLAUDE.CreationDate })
 })
 
 test('a timeout fails closed: unreadable, no pid, and the browser turn is not signed', () => {
@@ -397,6 +397,6 @@ test('defaultExecSync honours a per call timeout and reads a kill as a failure',
 
 test('server.ts logs the ancestor probe through the daemon log', () => {
   const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-  const wiring = /const agentClaudePid = memoizeAncestorReading\(\s*CLAUDE_ANCESTOR_RETRY_MS,\s*CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS,\s*Date\.now,\s*\(\) => readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\),\s*\(line\) => process\.stderr\.write\(`\[bgos\] \$\{line\}\\n`\),?\s*\)/
+  const wiring = /const agentClaudePid = memoizeAncestorReading\(\s*CLAUDE_ANCESTOR_RETRY_MS,\s*CLAUDE_ANCESTOR_UNREADABLE_RETRY_MS,\s*Date\.now,\s*\(\) => \{\s*const reading = readClaudeAncestor\(\{ platform: process\.platform, ownPid: process\.pid, execSync: defaultExecSync \}\)\s[^}]*return reading\s*\},\s*\(line\) => process\.stderr\.write\(`\[bgos\] \$\{line\}\\n`\),?\s*\)/
   assert.ok(wiring.test(server), 'agentClaudePid is wired with the daemon log')
 })

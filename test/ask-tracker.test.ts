@@ -94,6 +94,20 @@ test('a partial answer is not complete; the rest completes it', () => {
   assert.equal(tracker.isComplete('ask-1'), true)
 })
 
+test('a grouped answer identifies another person only by a server stamp read here', () => {
+  withDir((dir) => {
+    const filePath = join(dir, 'asks.json')
+    const tracker = new AskTracker({ filePath })
+    tracker.register(group())
+    tracker.record(101, { freeText: 'first', answeredBy: 'owner' })
+    tracker.record(102, { freeText: 'second' })
+    assert.equal(tracker.otherAnswerer('ask-1', 'owner'), null)
+    tracker.record(103, { freeText: 'third', answeredBy: 'guest' })
+    assert.equal(tracker.otherAnswerer('ask-1', 'owner'), 'guest')
+    assert.equal(new AskTracker({ filePath }).otherAnswerer('ask-1', 'owner'), null)
+  })
+})
+
 test('skip all completes with every question skipped', () => {
   const tracker = new AskTracker({ filePath: null })
   tracker.register(group({ ids: [8, 9] }))

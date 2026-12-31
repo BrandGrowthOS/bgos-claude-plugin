@@ -276,7 +276,13 @@ test('boot enrolment into marketplace auto-update respects the same brakes as ev
   const others = [...serverSource.matchAll(/ensureMarketplaceAutoUpdate\(\{[^}]*\}\)/g)].filter((m) => m.index !== enrolment).map((m) => m[0])
   for (const call of others) assert.match(call, /enabled: false/, `a call outside the boot enrolment must only switch off: ${call}`)
   const before = serverSource.slice(Math.max(0, at - 1200), at)
-  assert.match(before, /isAutoUpdateEnabled\(process\.env\.BGOS_AUTO_UPDATE\)/, 'must honour the kill switch')
+  // The kill switch and the owner's switch in the app, read as one (lib/auto-update-owner.ts).
+  assert.match(before, /autoUpdateEnabledNow\(\)/, 'must honour the kill switch and the owner')
+  assert.match(
+    serverSource,
+    /function autoUpdateEnabledNow\(\): boolean \{\s*return autoUpdateEnabledWith\(process\.env\.BGOS_AUTO_UPDATE, /,
+    'the one read starts from the kill switch',
+  )
   assert.match(before, /readRollbackLatch\(/, 'must honour a latched rollback')
   assert.match(before, /updatesAllowed/, 'and the guard must actually gate the call')
 })

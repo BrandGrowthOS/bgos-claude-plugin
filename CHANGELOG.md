@@ -2,13 +2,453 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
-## 0.91.40
+## 0.92.96
 
-**Browser permission cards accept only the choices they show.** Allow once covers one action. A session or site choice takes effect only when the card offers it. On your own file's card, an answer the card did not offer counts as no answer. The browser keeps the file for you if it fits, without asking again. An internal safety limit caps repeat requests at three. A late browser report uses the original kept file and its card. Waiting on a finished request now tells the agent when it had no action waiting to run.
+A permission card from the agent's own browser now accepts only the buttons it showed you. A card with only Allow once and Deny could also be answered with "for this session" or "trust this site", and the browser then ran the action and remembered the site. Now such an answer runs nothing and remembers nothing, and the agent is told that it was not one of the buttons on the card. The same holds when the answer arrives late, while the agent waits on the card again, or after the browser host restarted.
+
+On the card for your own file, such an answer leaves the file where it is and asks you again, as before. A file someone else's turn downloaded is kept for you, and the agent reads why. The card that tells you a file was kept is now written down with its buttons, so it still accepts only those after a restart.
+
+An agent that waits on a finished card about a file is now told that no action of its own was waiting. It used to read that you allowed something and that it should ask again.
+
+Which sites and files you are asked about has not changed.
+
+## 0.92.90
+
+An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.
+
+If three restarts failed, that limit ended, and the same login then met a new limit, the agent now gets three new tries for the new limit. It used to get none.
+
+If those three restarts failed and the old session still answered a message now and then, you got the same message again after each of them. You now hear once that no restart worked, and again only if the agent worked for ten minutes or more in between, or if somebody started it anew.
+
+Where Claude gives no reset time, the Helper made three more restarts each time its own guess of five hours ran out. It now stops at three for as long as Claude goes on refusing.
+
+If a restart did not go out and you then start the agent yourself, the Helper leaves that session alone. It used to restart it once or twice more before you wrote to it.
+
+## 0.92.89
+
+An agent stopped on the Claude usage limit now comes back by itself once the Claude login on its computer changes, also when its limit screen cannot be answered. The Helper used to press one Enter on that screen, and where it could not read the choices it pressed nothing and asked you to restart the agent. On macOS and Linux that Enter now goes out only while that screen is still where it was, with the safe choice marked, at that very moment. It now restarts the agent on the new login itself. Several agents stopped at once are each taken in turn. Each limit gets one restart, and up to two more, at least half an hour apart, only if the agent did not come back. A restart that failed is tried again under the same rule, also when Claude refused the agent once more meanwhile, and you are asked to tap Restart once for that stop, not at every refusal. If the agent then worked again and is stopped once more, that is a new stop, and you are told of it too. Where the Helper pressed Enter first and Claude answered with the same limit, a restart that could not be started is tried again too. One that started but brought no answer is not: tap Restart, or the agent waits for the limit to reset. A login you change days later counts again at the next limit. A restart ends background jobs that agent was running.
+
+The limit screen is read in a tall window too. In a short chat Claude Code draws it far below the line that names the limit, and HOAI refused it there. The weekly limit shows this screen with Claude Code's default settings, which the note for 0.92.63 got wrong: only the five hour limit waits by itself.
+
+Restart in the app now waits longer for the agent's answer before it says the agent did not come back. An agent that is still catching up, or that stopped on the limit again, is reported as that, with the time the limit resets, and not as "Still down".
+
+An agent restarted during a usage limit also gets its card to carry on, which was lost with the old session.
+
+When you switch the Claude login after an agent hit its usage limit, the Helper now knows the limit was on the old login, also when it had not looked at the login in between. It answers the limit screen with the safe choice within a few minutes, where it used to wait for the reset, which can be days away. If it was the login you had just switched to that hit the limit, your next switch frees the agent too.
+
+When the Claude login on a computer changes, you now get one message about it, and no longer one from every agent. It names the agents that are back by then. Its agents agree among themselves which one writes to you. If that one cannot reach you, another does it about a minute later. The next login change gives you a new message, and so does each other computer. An agent you put on a saved Claude account in the app still tells you about itself.
+
+While Claude Code leaves the plugin out after a slow start and HOAI cannot undo that, the Helper also holds its own restart of an agent on a new login until it can work. That wait uses up none of its three tries, also when it begins at the very moment of the restart, and you get no message asking you to tap Restart during it. When the wait is over, the Helper restarts the agents it looks after once they are quiet, as a rule also an agent that had just refused the Helper's Enter. Before every restart on a new login it reads the Claude login again, at that very moment: if you switched back or signed out in the meantime it restarts nothing, also where you use one Claude account in two organizations. Once another login is there, it restarts the agent after all. An agent that was restarted in the meantime and is connected again is left alone, and one restarted a moment ago gets a few minutes to come back first. A Fix that runs into the wait says how long it still is, also when the Fix itself is short of time. A Fix that runs out of time before that restart says so and leaves it to the Helper. One Fix never restarts the same agent twice: what its one restart did not put right is named as not fixed yet, with Restart as the next step.
+
+If all three restarts fail, the Helper tells you that it could not restart the agent and asks you to tap Restart. It no longer says that Claude refuses the new login, which had never been tried. A login that Claude refused is left out until its limit resets or it answers again, however much the agent wrote since, and also when you switch back to it at the very moment of a restart or of the Enter. Where Claude names no reset, a weekly limit counts for seven days and any other for five hours. When Claude then does name one for that login, it counts from there on. If that login answered in between, the next limit is a new one, with three tries of its own. The three tries are for one stop, also when Claude refuses the agent again meanwhile without a reset or with another one. Another login that meets its own limit is a new stop with three tries of its own, also when both limits reset at the same time. However many logins are used up in turn, none gets more than its three.
+
+When the limit resets and you are signed in to another login that is at its own limit for longer, the Helper presses nothing there. It tells you so once, keeps that agent in mind, and frees it once you sign in to a login that works or that limit resets too, also when it cannot read for a while which login is signed in. Where it sees nobody signed in, Fix says so and offers a Restart too. An agent that still runs an older version tells you as well, in slightly older words.
+
+If the login you switched to is at its own limit too, the agent waits for that limit to reset, also when both limits reset at the same time. It used to be restarted onto that limited login. The same holds where you were on another login for only a moment when the limit hit: the Helper goes by the login Claude refused, and as a rule restarts nothing on it. A restart that failed a moment ago no longer counts as an agent that is just starting, and a computer clock that was wrong for a while keeps an agent at its limit no longer than until the reset. Where a Fix restarts nothing, its words are plain and match what was found: a login that could not be read is no longer called signed out, an agent with a Claude login of its own is named as such, and a later restart by itself is promised only for an agent the Helper keeps running.
+
+## 0.92.88
+
+On a site where you chose Always allow, an agent could press "Place your order", "Confirm booking", "Pay now" or "Delete account" without asking if its description ended in a word like "never". An agent's own wording can no longer cancel the words the browser reads from the button, so it asks you before pressing it. Your choice to trust a site still works as before.
+
+## 0.92.87
+
+An agent's own browser now asks you before it presses "Place your order", "Confirm order", "Book now", "Complete booking", "Confirm booking" or a PayPal button on a site you only answered Always allow. It knew "Place order", but not these, so it pressed them without a question. HOAI's desktop browser already asked.
+
+A site you trust still pays with no question in this browser, as before. Words that buy nothing, such as "Order history", "Booking details", "Sort order" and "Reorder columns", still do not ask.
+
+## 0.92.86
+
+After a computer restarts, every HOAI agent on it comes back by itself, even when the plugin is slow to start the first time. Claude Code gave the plugin 30 seconds, which is often too short right after a restart, and then left it out of every agent on that computer for 15 minutes. An agent started again in that time could not hear you, and HOAI tried only once more.
+
+An agent HOAI starts now gives the plugin 2 minutes. When Claude Code has left the plugin out, HOAI undoes that before it starts an agent, and leaves everything else Claude Code remembers exactly as it was. A start that runs out of even those 2 minutes is started again 3 minutes after it began, so the agent hears you within about 5 minutes of the computer starting. An agent that still does not hear you at all is started again by itself: after 10, 20 and 40 minutes, then about once an hour, until it does. The first tries, three as a rule, do not wait for anyone, even if someone is typing in the agent's own window. After those, HOAI and its Helper wait until nothing new has been written there for 30 minutes, also after `/clear`, `/cd` or `/resume`. An agent that heard you and then went silent is started again by the Helper, up to three times. A restart made before the computer restarted no longer makes the Helper wait half an hour after it. While HOAI has the next try in hand, the Helper leaves it to HOAI, so the tries do not start over and the agent is not started more often. When plugin files are missing, which no restart brings back, HOAI says which ones after its third try. From then on the Helper adds no tries of its own, and HOAI starts the agent again once they are there.
+
+Restart and Fix do the same. When Claude Code still leaves the plugin out and HOAI cannot undo that, they say so in plain words and say how long to wait, and a restart asked for in that time waits until it can work. Restarts asked for by the app or an update stay at most 3 an hour. Restart also waits longer for an agent that is only slow.
+
+The Helper's log now says once which agents on the computer it does not bring back after a restart, because the server does not name them as kept running.
+
+## 0.92.85
+
+Changing a computer's default Claude account no longer moves the agents that are already there. An agent nobody had given its own account read the default at every start, so after a change it moved to the new account at its next update, crash or reboot, and nothing said so. Now an agent keeps the account it last started on, and only an agent that starts for the first time takes the new default.
+
+The Helper writes that account down for each agent within about a minute of this update, and again when a default changes. An agent that has not restarted since the update is kept too, and so is one that still uses the old shared credentials file or one started with `BGOS_CREDENTIALS_PATH`. If the account an agent was kept on is gone, the agent starts on the computer's own sign in instead of refusing to start. An agent you connect again counts as new until it starts. An account you chose for one agent works as before.
+
+A default change is refused, and the old default stays, when the agents on a computer cannot be listed, or when one that is running now cannot be read, so the Helper cannot tell which account to keep it on. For an agent that cannot be read, the reason now says so and asks you to restart your agents on that computer. Once that agent can be read again, the change goes through. An agent run by a launcher of your own (`BGOS_SUPERVISOR_KIND=launcher`) never takes the default, so it does not hold up a change.
+
+When you connect the computer itself again, its agents keep their accounts too: the first change you make after that, or restoring your saved accounts, writes them down again from each agent's last start. An account you had chosen for one agent then becomes the account it is kept on. Between connecting the computer and that first change, an agent that restarts uses its own sign in, as today.
+
+Three cases need one restart of the agent on this version first:
+
+- An agent that has not restarted since this update refuses to start if the account it was kept on is gone. Its older launcher does not know such a note. Once it runs the new version it starts normally.
+- An agent that uses a Claude folder of its own through a link (or whose settings file there is a link) follows the default as before until it has restarted. Its older launcher would refuse to start on the note.
+- An agent started with `BGOS_CREDENTIALS_PATH` follows the default as before until it has restarted. Its older launcher does not write down which file it was given.
+
+The Helper's report now says `keepsAgents`, so the app can tell which computers keep their agents. The report also lists the agent an old shared credentials file names and the agents started with `BGOS_CREDENTIALS_PATH`, running or not, as it already did for every other agent with a pairing on the computer.
+
+## 0.92.77
+
+An agent that comes back to a long, old chat now starts again by itself. Claude Code asks then whether to resume that chat, right after the development channels warning, and HOAI took the question for a running session: the agent waited until its owner answered in its window. HOAI now answers it with the choice that keeps the agent's chat, "Resume from summary" or "Resume", on a Mac and on Linux as well as on Windows. It presses only when the words on the screen are the ones Claude Code shows, and leaves any other wording to a person.
+
+The chat goes on whatever share of your 5-hour limit it will use, even all of it. If extra usage is switched on in your Claude account, work past that limit is billed, as always. But if the question says anything HOAI does not know, a price for example, HOAI presses nothing. The agent's log says so in plain words, and you choose. On Windows, a line HOAI cannot read counts as something it does not know, in the usage limit and account questions too.
+
+The same words in the agent's old chat no longer count as the question. Before, HOAI could take them for it and press Enter on whatever stood below, even a question that asks for a permission. Now the question itself must be on the screen.
+
+HOAI also no longer presses Enter after an arrow key when it cannot see on the screen where the arrow went. That is how it accepts the folder trust and bypass questions at a start. Such a start now stops at the question and says so, instead of confirming a choice nobody saw.
+
+Those questions, and the development channels warning, are now read whole too. HOAI used to look for one word, "safety" or "Bypass", anywhere on the screen. A folder with that word in its name, or an old chat that said it, could make HOAI say Yes to a different question: files from outside the folder, a command it should not ask about again, even paid usage credits. Now HOAI presses a key only when the whole question on the screen is one it knows. It leaves every other question to you.
+
+The weekly Helper check is more careful about its own faults. A start that never settles now ends after a minute and a half with a line that says so, and when the check's own replay of the Helper's answers goes wrong, the line says the check could not try it instead of blaming the Helper. The Claude Code it starts also no longer fetches its plugin shop from the internet.
+
+## 0.92.76
+
+After a computer or agent restart, the agent can open its own browser again. It used to see only the browser status tool in its first message after the restart, so it was told to open the browser but had no tool to do it. The open tool now appears in the agent's next live message, without a status call or a wait.
+
+When someone you share the agent with uses their own browser, their tool list no longer stays with the agent for your next message. It is taken back the moment their turn ends. A tool list that did not change is no longer announced again. If you stopped the browser before a restart, the agent's one try to open it is refused, and from then on its status says you stopped it instead of telling it to open the browser.
+
+Browser shim from BGOS `f275ace39cbf81ac016db55f4ac7a7b881709f29` (SHA-256 `62cf7eb413942922b80e2fc22b8db7de5b924d0d9a0d5ab86c9884567920bf6c`). The copy is the same bytes as BGOS again, so the ahead patch is gone.
+
+## 0.92.73
+
+An agent that is never idle now still loads its plugin update. An update that has waited 6 hours (2 hours between 01:00 and 06:00 on that computer) restarts the agent between turns, never in the middle of one, and messages that arrive meanwhile are delivered after it.
+
+An update that has waited past its deadline is now more careful about the moment it restarts an agent. A turn that is still running a long command is never cut, however long it has been quiet. A message that arrives, or a turn that starts, while the update is getting ready now holds it, and so does a Restart someone asked for meanwhile.
+
+On a computer where the Helper keeps agents running, an update restart at the deadline now follows the same steps as the agent's own update: one agent at a time, the first one tries the new version before the others, a version that failed on this computer is never used again, and a version that does not work goes back to the one before by itself. An agent that does not answer within two minutes of such a restart holds the new version back on that computer for a day, then it is tried again; if it does not answer the second time either, the version is held there for good. An agent whose new version starts working meanwhile lets the others follow at once. An update restart no longer uses up the time the Helper needs to restart an agent that stopped answering. An agent on an older version that may still have a question open waits ten quiet minutes, as before.
+
+Pressing Restart for an agent right after an update restart that did not work now restarts it. The app used to say the agent had just been restarted.
+
+## 0.92.72
+
+After a usage limit, an agent now carries on by itself once the Claude login on its computer changes. It used to sit idle at its prompt until its owner wrote again. About half a minute after the new login, the agent gets one card, once for that login, from the connector that holds its channel. No window is touched, and nothing of the login leaves the agent's own state folder except a one way name.
+
+A prompt the usage limit refused now ends as a turn, so other cards no longer wait five minutes behind it.
+
+The weekly Helper check has a case for the wake after a login change.
+
+## 0.92.71
+
+Moving an agent to a saved Claude account works again. On most computers the Helper did not recognise the agents beside it, so the app said "The account change failed" for every agent. The Helper writes the server's address in a short form and an agent writes it in a longer one, and the two were compared letter by letter. They are now compared by the server they name. An agent that belongs to another server is still never touched.
+
+"Switch now" no longer waits for good on an idle agent. The Helper waited for ten quiet minutes, and the agent's own regular checks with the server kept breaking them. It now switches once the agent has finished its turn and has been quiet for half a minute. A running job, a message still to be answered and an open question still hold it.
+
+On a Mac and on Linux, an agent moved to a saved account now starts again by itself. Claude Code asks there "This session belongs to another account", started as "another account", and HOAI knew that question only with the old login's name in it, so the agent stayed off. HOAI answers it the same way as before, and only for the login the agent was moved to.
+
+When a move does not work out, the agent goes back to its earlier account at once. It could stay off for up to half an hour before.
+
+When Claude Code copies a conversation during a move to a saved account, the Helper now recognises the copy and reports the agent back online. The agent keeps using the chosen account the next time it starts.
+
+If Claude restarts on the same saved login while at its limit, you can still choose Auto or Switch at limit without waiting for another refusal. The Helper checks that the agent is idle and that the limit belongs to that login. If the launch time is missing or unreadable, the Helper leaves the agent running.
+
+## 0.92.70
+
+The browser can now open on request and restore available pages without asking you to open the pane first. If you stopped the browser, only you can reopen it from the pane.
+
+Browser shim from BGOS `3374dce08b868d3052858b2271ded10c85ba352a` (source SHA-256 `ec879479f0d0f3058a519511e1f8c5f92df21e447de632ff11a5aea88b3e8551`). The existing patch for signed turns and tool availability brings the shipped SHA-256 to `4096596f76720cbbaf47869258c515ff49092395735ce51d73c9fc8467020d7b`.
+
+## 0.92.69
+
+When a reaction is the whole answer, the agent is no longer reminded four minutes later to write a reply as well. A reaction to the message that is waiting ends its reminder. 👀 does not, because it says the work has started and the result is still owed, and neither does a reaction to an older message, or one to the newest message while an older one still waits for its answer. This works in your own chat with the agent. A reminder that was waiting to be sent is dropped once the message has its answer.
+
+## 0.92.68
+
+An agent can no longer stay off in silence after a restart on a Mac or on Linux. Before it starts an agent, HOAI checks that no other session is already running in the agent's folder. If one of those checks hung, the agent stayed off, its log said nothing, and a stop was ignored until the check ended. Now each check has a time limit, the log says which one is slow, and a stop works at once. HOAI also looks up all running sessions in one go instead of one by one.
+
+A check that gave no answer is never taken as "nobody is here", so a second session cannot start beside a running one. That includes an answer that could not be saved, as on a full disk, and a process list that came back empty. After about five minutes HOAI reports that the agent is not started, and it keeps trying, and the HOAI Helper's checkup names that case instead of calling the agent simply not running.
+
+Until now the start script was written only when an agent was installed, so an update never reached it. The HOAI Helper now replaces it on agents it keeps running, without restarting them: the next start uses the new one. A start script you changed by hand is left as it is, and the Helper's log names it.
+
+## 0.92.67
+
+An agent that is already running when you change the Claude login on its computer no longer stays stuck. Claude Code asks "This session belongs to another account" the next time that agent gets a message, and the agent then waits. The HOAI Helper now sees that the login changed, or that a message has waited a minute while the agent did nothing at all, looks at that agent's screen and answers it the way it does at a start: "Copy to <the new login> and continue", then "Continue". The message is not lost: the agent goes on with it, on the new login, with its chat, and once the session is seen to come up it tells you so in its chat. This works on Windows, Mac and Linux, for the agents the Helper keeps running. An agent busy with a long turn is not looked at.
+
+The Helper presses keys at most once for each change of login. It presses only for the claude it found, stops the moment that claude ends or is started again, and never while HOAI is answering the same window at a start. If the screen names another login, says "your current account", or is not the one HOAI knows, it presses nothing, and the question stays in the agent's window for you.
+
+## 0.92.66
+
+On Windows too, an agent that starts again after the Claude login on the computer changed now comes back by itself. Claude Code stops there on "This session belongs to another account", and HOAI answers it the way it already does on a Mac and on Linux: "Copy to <the new login> and continue", then "Continue", only when the screen names the login this computer's Claude Code uses now for that agent. Once the session is seen to come up, your agent tells you in its chat that it is back on the new login with its chat. HOAI moves the marker one row at a time and presses Enter only once it has read the marker on the right row, so a slow computer cannot make it pick another row. It presses keys only for the claude it started, and stops the moment that claude ends or is started again. If the screen names another login, says "your current account", or is not the one HOAI knows, HOAI presses nothing and leaves the screen for you to answer in the agent's window.
+
+If you type `hoai` yourself, the question is left to you, as on the other computers.
+
+A key goes only to the Claude that showed the screen, known by its process id and the time it started, checked again right before the key: a Claude that has ended, or another program that has its process id since, gets none, and so does one whose start time cannot be read.
+
+An agent that shows this screen while it is already running is not answered yet, on any computer: open the agent's window and choose there.
+
+## 0.92.64
+
+The Vault now shows usage for each linked Claude plan even when no agent is using it.
+
+The Helper checks who is signed in before sending even a recent usage reading to the Vault. It asks Claude Code for just the plan limits when supported. Idle plans refresh more reliably after a restart or a clock correction. When Claude Code changes how it identifies an account, the Helper keeps reporting usage only if it can match the new name to the same account.
+
+The Helper retries a failed sign-in check once and can still send a recent reading if it cannot save the next check time. Once a version of Claude Code has answered a usage check, an error on one login no longer stops checks for every plan.
+
+If the Helper cannot start a usage check, it logs that and keeps trying, so your other plans stay up to date. A damaged usage file no longer leaves a plan blank, and a wait that began while the clock was wrong ends on time once the clock is right. The Helper also remembers a changed account when you pair the computer again.
+
+## 0.92.63
+
+Claude Code 2.1.353 asks "Trust this folder?" (or "Trust this repository?", or "Trust this repository and your home folder?") where it used to say "Quick safety check". HOAI did not know these words, so an agent started in a new folder stopped there. HOAI now answers them with "Yes", as it answered the old question. Claude Code's other trust questions (a directory, an added folder, a plugin folder, every worktree in a folder) are still left to you, and the old question is still answered as before.
+
+An agent whose Claude Code was signed out could look as if it was working: Claude Code says "Not logged in" about 10 seconds after it starts, and HOAI stopped looking after 3. When HOAI starts an agent by itself, it now looks for 20 seconds, so a signed out agent stops and says so. What HOAI types into the agent meanwhile still reaches it. A `hoai` you type yourself still hands you the window after 3 seconds, as before.
+
+Nothing changes at the usage limit. Recent versions of Claude Code wait by themselves and carry on when the limit resets, so there is no screen to answer. If you turned that off in Claude Code's settings, it shows the same choice as before, and HOAI handles it as before.
+
+## 0.92.62
+
+When you tap a button on a card your agent posted in your own chat with it, your agent can now use the browser and fill from your vault for 30 minutes after the tap, the same as after a message you type. HOAI checks the tap itself: it must be your own tap on a card that agent sent in your own chat, on a button the card offered. If you type a message or tap again in that chat while your agent is still working on that tap, the 30 minutes start again from there. Anything but your own messages in that chat that reaches your agent after the card was posted, such as someone else's message or a scheduled task, stops the tap counting. A card posted before your agent last restarted or updated, and a tap that reaches your agent more than 90 seconds after you made it, do not count, and an earlier tap then stops counting too. If a tap did not count, type a message once your agent has finished what it is doing. Skip, a tap made with an API key, a tap in a group, a tap on another agent's card, and your Allow on a site or approval card do not count. The 30 minutes are never stretched, even on a site you trust it to sign in to. Your answer to a question your agent asked works as before: it counts for 90 seconds at most, and only when your agent asked it after a message you typed, or within 90 seconds of your tap on a card it posted after one. An answer also ends an earlier tap, so type a message if your agent still needs the browser or the vault. A tap alone still never lets it send email or move another agent's plan.
+
+## 0.92.60
+
+A newly paired agent can use your connected apps right away, without a separate vault setup. Pairing creates a signing key on your computer and sends only the public part to the server. If your agent is already paired, you do not need to do anything. An older server can still pair the agent. If the agent has no key, connected apps wait for vault setup as before.
+
+Pairing now gives a slow server more time to answer and tells you when you may need a fresh code. If the reply about a new key is lost, pairing tries again and saves a copy on your computer in case the server accepted it. Your current key stays in place until the server confirms the change. Pairing tells you if it had to set a file aside or could not use it. Automatic vault setup tells you when another pairing is in progress.
+
+## 0.92.58
+
+Your agent can watch a supported service and tell you when a payment fails or a form arrives. It can check what happened when a notice arrives. It starts, pauses, resumes or stops a watch only when you ask in your own turn.
+
+With saved key use on, your agent can make a scheduled picture only if it recorded the request on this computer in your own turn and the instructions still match. If it cannot use the key, it tells you why. After a restart, the first turn that ends clears the extra checks on earlier messages for email, browser and vault actions. A scheduled picture that arrives late, because the agent was away, also needs you to ask again.
+
+The file that remembers which turn is running now also keeps short fingerprints of the last eight prompts. It never holds their words.
+
+## 0.92.56
+
+When Open loops is on, your agent can track promises and follow up on replies. It can check what is due, move a check or close a settled loop, even when several reminders arrive together. If a loop is missing, your agent now knows to check the list for the right number.
+
+Your agent can keep working on your board, schedule or browser when it gets a reply reminder, a notice that a conversation with another agent ended, your reaction or a delayed button tap from you.
+
+## 0.92.54
+
+A scheduled job that runs Claude Code in your agent's folder, such as a check in started with `claude -p`, starts a second copy of HOAI there. That copy could take your agent's connection while your agent was busy for more than 15 seconds, and for a few minutes your agent's browser actions were then refused. It no longer can. A copy that cannot deliver messages to its own session now waits while your agent is running, and your agent keeps its connection marked as alive even while one step takes a long time. When your agent really stops, another copy still takes over as before.
+
+While the live connection was down and reading all chats took a while, a healthy agent could also be taken for stuck and restarted. It now keeps showing that it is working for as long as it reads its chats.
+
+## 0.92.53
+
+Claude Code's question about which account should continue a chat has a second form. It does not name the login your agent would continue on: it says "your current account" there. What brings that form up is not known. It has been seen once, in a session that had been running for days, not at a start. HOAI now knows what to do if it comes at a start that HOAI made itself on a saved Claude account (Settings > Devices > Accounts): it picks "Copy to your current account and continue", then "Continue". Nobody has seen the screen that follows Copy in this form. HOAI presses Continue only when it says "your current account" again. If it says anything else, nothing is pressed there and the agent stops with a line that says so. Until now HOAI pressed nothing on this form.
+
+In every other case this form is still left to you: a Claude config folder you set yourself, an agent on its own login, an agent that runs on a provider, a computer where HOAI finds another way for Claude Code to sign in (a key, a token or a stored profile), a chat that was started on the same login as that saved account, or a `hoai` you typed. Still not answered at all: an agent on Windows, one that gets the question while it is already running, and one without the HOAI service that HOAI has to start again after it was closed. Open the agent's window and choose there.
+
+After HOAI picks Copy, Claude Code shows one more screen to confirm. If Claude Code ever says something else first and that screen comes 15 seconds or more later, nobody would have answered it, and nothing would have said so. HOAI now waits for that screen for a little over a minute and answers it. If something else still stands there then, the agent stops with a line that says so, and HOAI does not pick Copy again by itself.
+
+A correction to the 0.92.41 notes below: they say an agent with its own Claude config folder can get this form. That was never proven. The one screen seen came from a session on the normal folder.
+
+When HOAI answers the account question for an agent on a saved account, the message in its chat now names that account by the name you gave it in the app. It never shows a login.
+
+## 0.92.48
+
+The automatic updates switch in the HOAI app, under Settings, Updates, now reaches your agents. Turn it off and your agents stop updating by themselves, while Update now keeps working. Turn it on and they update by themselves again. It takes effect without a restart, and nothing changes for you until you press it.
+
+If updates were turned off on a computer itself, they stay off there until you press the switch. An agent that runs from a copy of the plugin's code, not from the normal install, keeps that computer's own setting, and the app tells you so.
+
+## 0.92.47
+
+On an agent you share with other people, a press on its buttons in a group or a meeting could show as chosen in the app while the agent never heard it. It happened once another person had written in the group, or had started it. The press now reaches the agent. A press in the private chat of a person you share the agent with still stays out of your own session.
+
+## 0.92.41
+
+When the Claude login on a computer changes, an agent that restarts there stops on Claude Code's "This session belongs to another account" screen. When HOAI itself brings the agent back (its service after a Restart or a reboot, or a restart asked for from the app or by an update), HOAI now answers that screen for you: it picks "Copy to <the new login> and continue", then "Continue", so your agent comes back on the new Claude login with its chat, and it tells you so in its chat. HOAI does this only when the screen names the login this computer's Claude Code uses now for that agent, which it reads from the agent's own Claude Code settings file, never from a password, token or key file. It never picks Exit, Change login or "don't ask again". If the screen names another login, or does not read as the screen HOAI knows, nothing is pressed and the agent stops with a plain line, as before. If the screen after Copy is not the one HOAI knows, HOAI presses nothing there and the agent stops with a line that says so.
+
+If you type `hoai` yourself, the question is left to you.
+
+This works for agents on a Mac or on Linux. HOAI cannot answer the screen yet on Windows, for an agent that shows it while it is already running, or for an agent without the HOAI service that HOAI has to start again after it was closed: open the agent's window and choose there.
+
+An agent with its own Claude config folder can get this question with "your current account" in place of the login. There is no login to compare then, so HOAI presses nothing and the agent still stops and asks.
+
+## 0.92.39
+
+After your agent had handled 200 question cards, it could receive the same answered card again every few seconds and never stop. That is fixed. An agent already stuck this way receives the card one last time after it updates and restarts, then stops. Nothing needs to be edited by hand.
+
+## 0.92.38
+
+Two code comments now describe a past problem without naming a person, an agent number or a date. Nothing about how the plugin works has changed.
+
+## 0.92.37
+
+Your agent now asks you first before it uses the browser, fills from your vault or sends email when someone else's words came in just before your message: an email, another agent's message, someone else's reaction, a summary from one of your group chats, or, when the server checks voice requests, a voice task it could not confirm came from you. A tap on a button your agent posted lets it use the browser or your vault for 90 seconds after you tap it. A tap alone never lets it send email.
+
+After HOAI restarts in the background, your agent asks you first on its current or next task. A freshly started agent is not affected.
+
+## 0.92.34
+
+When your agent refuses an action because someone other than you reached its current turn, the refusal now says who and through which message, for example "their message in chat 20". The refusal itself is unchanged; this makes each one checkable against the messages that reached the turn.
+
+## 0.92.33
+
+When someone else's message reaches your turn, a browser action or vault fill may need your approval. If the action fails, your agent now knows to end the turn and ask you to send the request on its own.
+
+## 0.92.32
+
+**Release order** Publish only after the matching server change is live. Until then, agents start on the owner's Claude account as before. If the server change is rolled back, the same holds. An agent that last ran on a provider waits instead.
+
+Owners can run a Claude Code agent on OpenRouter, Venice or a provider at any address they choose. For every provider, the launcher runs a local relay that translates requests when needed. It gives `claude` only the relay's loopback address (`127.0.0.1`) in `ANTHROPIC_BASE_URL` and a random local token in `ANTHROPIC_AUTH_TOKEN`. The provider key stays in the relay process and never enters `claude`'s environment.
+
+HOAI releases the key to the agent's own pairing. The same OS user is the boundary, as it is for Claude's own login. Any process of that user can read the pairing file and request the key.
+
+An agent using a provider key now receives its first hello, liveness checks, system notices and messages from the owner's other agents. A request from another person gets one private reply explaining the owner restriction. A peer with a different owner gets that reply in its side thread. Neither request starts a model turn.
+
+The agent checks the owner's peer list and refuses requests from external or unlisted agents even when the message carries no owner ID.
+
+An agent using a provider key refuses peer requests until it loads the owner's agent list.
+
+If the server answers that it cannot find the agent or its settings, an agent that last ran on a provider waits. It never starts on your Claude account in its place.
+## 0.92.31
+
+Keeping an agent alive never mistakes another program for it when the computer reuses its process number, and removing a deleted agent on Windows keeps its folder until its session is really stopped, so a retry can finish the job.
+
+## 0.92.30
+
+On Windows, watch-only agent windows now start in your home folder so the Helper can update while they are open. The Helper reopens windows it closes for an update, even if the update fails. If an older Helper is still running and the update is stuck, close the agent windows or turn off **Show agent windows**. Keep them closed until the update finishes, which can take up to an hour. After a reinstall, close any windows left open by the older Helper by hand. The setting can no longer close them.
+
+## 0.92.29
+
+If one of your agents stops, it can be brought back on its own even while your other agents keep running, as long as it is Always on and this computer keeps your agents running; an agent you switched off stays off until you press Fix.
+
+## 0.92.28
+
+An agent you switched off is no longer started again from an old list. When the computer cannot read from the server which agents to keep running, it uses the last list it got: for 15 minutes it may start a stopped agent from it, and for 1 hour it may restart one that is running. After that it starts and restarts nothing until the server answers, and says why once in its log. It used to act on that list for up to 24 hours.
+
+## 0.92.26
+
+If a browser request arrives after your turn ends, your agent still refuses it and keeps its browser tools for your next turn. If the desktop reconnects between turns, the tools come back on the next active turn without a restart. Your agent never retries the refused request.
+
+## 0.92.25
+
+`hoai setup` pasted into a new terminal, which opens in your home folder, now works: it makes the agent a folder of its own, `~/hoai-agents/<name>`, pairs inside it and prints the line that starts the agent from there (`cd ~/hoai-agents/<name> && hoai`; in PowerShell `cd ~\hoai-agents\<name>`, then `hoai.cmd`). It used to stop at pairing's refusal of the home folder. The folder is picked as the one-click installer picks it: `--agent-name <name>` (a new setup option) as a folder name, else `agent-<id>`, else `my-agent`, moving on to `-2`, `-3` when a folder belongs to another agent. From any other folder nothing changes.
+
+## 0.92.24
+
+After a restart, your agent is no longer handed email it already received as if it were new. Mail that came in while it was down still reaches it, and so does an email that was held back and never shown to the agent before it stopped. The plugin keeps a small list of the emails each chat was actually given, beside its read position.
+
+## 0.92.23
+
+On a call your agent placed, what you ask aloud is a lookup only turn: the agent can read boards, schedules and artifacts for you, and anything that changes, sends or approves, the vault and the browser are refused. The browser privacy file is refreshed from the desktop app.
+
+## 0.92.22
+
+After an install, update or relaunch, one prompt reaches the agent once. The launcher removes duplicate entries it wrote and reuses hooks already supplied by an enabled plugin or your settings.
+
+## 0.92.21
+
+An interrupted request now comes back once with its latest words, short ones too.
+
+## 0.92.20
+
+If the drive cannot identify the temporary file or folder for a website upload, the agent stops before sending the file. It now explains why and tells you who to ask for help.
+
+## 0.92.19
+
+Empty prompt boxes now match the no-break space and cursor cell Claude Code actually paints, including when a past numbered message is repainted after the box. After a full screen clear or reset, an old box no longer hides a new start up menu. Two regression tests cover decoded text and raw bytes. The seventh round added three tests, including its ASCII guard.
+
+**An agent no longer sits on a Claude Code start up screen after a reboot.** After a reboot, an agent running in tmux could stay on the development channels warning until someone answered it by hand. When Claude Code started, tmux answered its terminal questions into the supervisor's own terminal. That terminal printed the answers as text over option 1 (`^[P>|tmux 3.6a^[\^[[?1;2;4c...`) and later typed the same text into the agent's message box. Now:
+
+- The supervisor turns off echo on its own terminal before the first screen and throws away the queued answers before it hands over. Nothing is printed over the menu, and nothing is typed into the session. Measured under tmux 3.6a and 3.8: 44 bytes were dropped on each launch. Ctrl-C still works for a person at a terminal while a start up screen is up: signals stay on. Once the session is live they are off again, so Ctrl-C, Ctrl-Z and Ctrl-\ in an attached agent reach Claude Code as keys (Ctrl-C cancels input there) instead of ending the agent. The supervised 60 s wait runs the same way, echo off and its queue dropped, so a focus report tmux writes during it (`^[[I`) is not typed into the session.
+- The development channels warning is recognised by "development channels", the footer and a numbered Exit option. When the highlighted option cannot be read but the wanted option's own numbered line can, the supervisor presses that line's number. Measured on Claude Code 2.1.341: 1 continues at once and 2 exits at once, with no Enter. Only a line whose words were read is pressed: a number is never worked out from the other options. A Claude Code that rewords option 1 ("Continue without loading channels") or loses its line gets no key, and the screen is named with its words.
+- A start up screen whose key Claude Code ignores (no repaint, never live) is no longer an endless wait. That screen counts as still up: after the 60 s wait it is `gate-unreadable:<gate>` with its words and `why=key-ignored:<gate>`, its claude is ended and the launch is counted like any unanswered screen. A key that is honoured late still goes live during the wait. Only a key followed by silence counts as ignored: whatever Claude Code paints after the key is judged by what it shows. A live session whose footer words change in a future Claude Code is kept running, and a different screen after the key (an update notice) is named with its own words, never the words of the screen the key went to. run.sh says "HOAI pressed the option it read there" only for `why=key-ignored:<gate>`.
+- A slow start is waited for. 12 s with nothing painted no longer counts as "no live marker": the supervisor waits up to 60 s for Claude Code's first words, so a start up screen painted 15 s after a reboot is read and answered like any other. A start up screen painted even later is found by the supervised wait and named, not sat on. Escapes are not words, CSI or not: the cursor save and restore Claude Code 2.1.346 writes before its first screen (`ESC 7`, `ESC 8`, read before as the words "7 8"), a title ended by ST and a tmux passthrough no longer end that wait early, and they no longer open the words of a named screen. That holds for every escape, not a list of shapes, and the screen's words, its menus and its option lines are all read through the same pass: each control string (a passthrough, a title, an APC) is removed up to its own BEL or ST and never past it, then any CSI (`ESC [2 q`, a colour written with colons), then any other escape (`ESC M`). Inside a string the only ESC allowed is a doubled one (tmux's escaping inside a passthrough), and no line break (a title, a link and a passthrough never hold one), so a string can hold no ST, and a title whose own BEL or ST never comes is not a string at all: its opening escape goes and its text stays, so it can never run across the words or lines after it to the next title's terminator or a bare BEL. So the words between a passthrough and a later title are kept: a screen painted that way after a key is judged by its own words, never taken for a key that was ignored.
+- Start up screens with no "Enter to confirm" footer are named. Recorded on real Claude Code 2.1.346 with a config that never finished its first run setup: the theme picker ("Choose the text style ...") and then the login screen ("Select login method:"), neither with a footer, so the supervisor used to sit on them for good. Both are refused like the account screen, because signing in and setting up Claude Code are the owner's: no key is sent, the agent stops on the first sighting, and run.sh's stop line says what to do (open the folder with `hoai`, then `hoai-agent restart --assistant <id>`). A screen that says "Press Enter to continue" and no rule knows is `gate-unrecognised` with its words, never answered. So is any screen whose last selection marker with words after it sits on a numbered option, footer or not, when no live footer was seen (a past message "1. ..." in a transcript, above an empty prompt box, is not such a screen, whether the box has a reworded footer under it, a footer of glyphs only or none at all, so such a live session keeps running: a marker with only a rule after it is the prompt box and ends the search, and while an empty prompt box (a rule, the marker, a rule) is on screen no marker is read at all, so a past message that Claude Code repaints after the box, with or without the box's marker repainted alone, is not a menu either; Claude Code paints by diff, so a marker repainted alone, with no words or rule after it, does not hide a menu painted before it. A footerless menu with an empty prompt box under it is the same bytes as that live session in another order, so it is not named either: ending a healthy session is the worse mistake): a login screen whose heading is reworded, or a menu nobody has seen yet, is named with its words after the supervised wait (`gate-unreadable:unknown`), its claude is ended and the launch is counted. Nothing is pressed on it. The theme stop line says only what is known: Claude Code is showing its first run setup, which a config folder that was never set up shows too.
+- Before any key, the screen must still be a start up question after the settle. A resumed transcript that quotes the warning, footer included, used to get an Enter typed into the live session. Now it gets nothing.
+- A start up screen that stays unanswered for 60 s is recorded as `gate-unreadable:<gate>` with the words on the screen. Only that launch's claude is ended, by the PID recorded at spawn, and each relaunch waits 5 s longer before its first key. After 3 such launches in a row, the outcome is `gate-held:<gate>`. run.sh then stops relaunching and writes one plain line naming the screen, and the next restart gets 3 fresh tries.
+- "Started as another account / Logged in as ..." is never answered, even when both logins belong to the same owner. Choosing "Copy to ... and continue" shares the session's history with the other login, and no paint of that screen has been recorded. The screen is named, with or without its footer, and the agent stops on the first sighting. run.sh's stop line says what it is: Claude Code asks which account to continue this session as, HOAI never chooses that for the owner, open the folder with `hoai` and choose there, then `hoai-agent restart --assistant <id>`.
+- A launch with no start up footer on screen is not treated as a start up question. It goes on at once, as before. Lanes (`lib/lane-supervisor.mjs`) pass `gateWaitSeconds: 0` and keep the old ending: a question no rule answers exits at once and is not counted, because a lane watches itself.
+- The watcher now reads gate outcomes, which contain a colon. Before, `outcome=gate-unreadable:channels` read as no outcome at all. A held agent is reported failed (`launch_failing:gate-held:<gate>`) however old its status is.
+
+Ten real launches of Claude Code 2.1.341 with the development channels flag, each under the supervised script from a fresh tmux 3.6a server, all reached the live prompt with no outside key and no echoed text. Guards: `test/gate-block.test.ts` (recorded paints in `test/fixtures/gate-paints.json`), `test/bgos-agent.gate.test.ts`, `test/bgos-agent.runsh.test.ts`, `test/keepalive-plan.test.ts`, `test/hoai-core.supervised.test.ts`. Fifteen of these fail on 0.91.36. The third round (review rvgatefix2) adds thirteen more, each red on the second round's code: one fixture that runs every start up screen a rebooted agent can meet (trust, dev channels painted late, login, theme, an update notice, the account screen) and checks that each is answered or reported and none sits; signals in a live session and a reply during the supervised wait (on a real pty); a slow first paint; a reworded live footer and a new screen after the key; the recorded theme and login screens; a screen painted after the first paint wait; a "Press Enter" screen; and run.sh's stop lines. The fourth round (review rvgatefix3) adds four tests and extends two, each red with its own fix reverted: escapes that are not CSI are not words, and a gate painted 15 s late after them is answered; a footerless numbered menu, a reworded login screen and a menu after the dev channels key are each named and ended with nothing pressed; the reboot fixture runs two of these as well; and the theme stop line no longer says the settings were reset. The fifth round (review rvgatefix4) adds three tests and extends one, each red on the fourth round's code and red again with its own fix reverted: words between a tmux passthrough and a later ST title are kept; a menu painted after the dev channels key inside a passthrough and an ST title is `gate-unreadable:unknown` with its own words, not `key-ignored:channels`; a transcript line "1. ..." under the marker above an empty prompt box is not a menu; and `ESC M` and `ESC [2 q` join the escapes that are not words. The sixth round (review rvgatefix5) adds three tests, each red on the fifth round's code and red again with its own fix reverted: a title that is never ended, then words, then a title ended by BEL or ST keeps the words; a footerless menu followed by its marker repainted alone, or by an empty prompt box, is still `unknown` while the transcript shapes stay unnamed; and a menu with a colon colour, a cursor style, a charset choice, a cursor save or an OSC 8 link between the marker and "1." is `unknown`, and the wanted option's number is read through such a colour. The seventh round (review rvgatefix6) adds three tests and changes one case. The two behaviour tests and the changed case are red on the sixth round's code and with their own fix reverted; the ASCII test is red on the block that carried a raw glyph: a numbered transcript line above an empty prompt box with no footer words (none, glyphs only, raw bytes, placed by cursor moves) is not a menu, nor is one repainted after the box, with or without the box's marker repainted alone, while a menu whose marker is repainted alone is still `unknown`; a footerless menu with an empty box under it is no longer named; the gate block is ASCII only; an unended title, a line break and a bare BEL or ST keep the lines between, the joined option lines give no digit, and a footerless menu painted that way is `unknown`. This change was built as 0.91.37 on its own branch, then as 0.92.6 and 0.92.11. Plugin main is now 0.92.17 and another change uses 0.92.18, so it ships as 0.92.19.
+
+## 0.92.18
+
+On Windows, the plugin now retries briefly when a virus scanner or another reader holds a private turn file open. This lets it save the turn context, signal that the turn is ready, and record a handled message once the reader lets go. If the file stays busy, the plugin keeps the previous file and removes its temporary copy.
+
+Agent launch updates and log messages now use the name shown in the app for that computer's switch. On Windows it is "Start with Windows". On macOS and Linux it is "The Helper keeps your agents running".
+
+## 0.92.17
+
+**An agent can make a picture with a key its owner assigned, without ever seeing the key.** The new tool `make_assigned_image` asks the owner's own desktop holder for one 1024 by 1024 picture. The holder keeps the key, checks the owner's limits and returns checked PNG bytes and a receipt id; the plugin saves the picture in the agent's folder (`.hoai/assigned-images`) and answers with its path and the receipt. The tool follows its assignment, so it needs no fresh message, card or tap per use and works while the owner is away. A turn another person or a peer agent reached is refused before anything is read or sent, and so is any platform but macOS. A lease is reused while it has time left and reopened once, for the same operation, when the holder has closed it. No answer or log line carries the key, the lease pass, the pairing token or the signing key.
+
+The tool is off by default: it is listed and routed only when `HOAI_VAULT_KEY_USE` is exactly `true`. It is not a private tool, so the private turn gates of the other tools are unchanged.
+
+The key use contract (the codec, golden vectors and vector checker) is pinned to the desktop holder now merged on BGOS main, byte for byte. The plugin runs the holder's permit and grant vectors too (574 checks). The client reads the holder's discovery record under the holder's own file name, `holder.json`, and gives the holder's four new refusals (`grant_invalid`, `proof_invalid`, `proof_expired`, `person_limit_reached`) their own sentences. The held usage limit guard allows a `require` that can reach only Node's own modules, which the codec and its loopback transport use; every other `require` is still refused.
+
+Guards: `test/vault-key-tool.test.ts` and its Bun twin (15 cases each), `test/vault-key-holder-client.test.ts` (refusal text), `test/vault-key-vendor.test.ts`, `test/hook-events.test.ts` (drift guard), `test/stuck-limit-held.test.ts` (rule l).
+## 0.92.12
+
+**fix(private turn): an answer to a question card opens the owner's private turn only on what this daemon itself read from HOAI, never on `pending-asks.json`.** The ask lane judged a complete `ask_user_input` group the owner's own answer (an owner turn for boards, schedules and the Agent Browser) from the server's stamps (`answeredBy`, `person`) and the options as saved in `~/.bgos-agent/<id>/pending-asks.json`. The agent's own shell can write that file (the hard floor does not ask for a write under `~/.bgos-agent/`), so a group written there with every answer stamped as the owner in person opened an owner turn at the next announce pass, with no tap, no credential and no backend row. This was on plugin main since 0.90.34, not from the tap changes below.
+
+- **The stamps live in memory only** (`lib/ask-tracker.ts` `AskTracker.record`, `answeredByOwner`). `record` keeps an answer in the group, and so in the file, without the server's stamps. It keeps the answer with its stamps in this process's memory only when this process read it off a backend row and it is the answer kept (`readAskGroup` or the poll page). The tracker also keeps its own copy of the questions and options of each group it posted (`register`). Stamps found in the file are dropped when a group is adopted or merged.
+- **`AskTracker.answeredByOwner(askId, ownerUserId)` judges that memory alone** with the same rule as before (`askAnsweredByOwner`): the owner stamped and a person on every answer, every pick an option as posted. `server.ts` `announceCompleteAsks` now asks it, once, before the card is built. So a group adopted from disk, a group whose answers another daemon of the agent recorded first, and stamps or options written into the file are still announced as `ask_answered`, but open no owner turn.
+- **A behaviour change, on purpose:** a daemon that restarts while its card is open adopts the group from the file, so the owner's later answer is delivered to the session as before but opens no owner turn. The owner's own message, or a fresh tap on a button, still does.
+
+**fix(private turn): a button card whose text was blanked after it was posted opens no private turn** (`lib/private-turn.mjs` `postedButtons.posted`). The "card rewritten after it was posted" check skipped a blank text, so a credential that blanked a card's text (keeping its buttons) left the owner's later tap on it opening a turn. A blank text is now a rewrite like any other, and a row with no text at all reads as blank too, so no caller skips the check. A card the agent posted with no text still matches a blank one. What holds for a real tap: the card's own row (the poll and the open card read) keeps the text as posted, because HOAI's answer write never touches it. HOAI's update stream payload carries no card text at all, so on the stream this rule alone refused every real tap. The next entry moves those taps onto the card's own row.
+
+**fix(private turn): with `BGOS_UPDATE_STREAM=true`, the owner's in person tap that the stream receives first opens a private turn again, judged on the card's own row** (`server.ts` `applyStreamButtonsAnswered`). HOAI's `buttons_answered` payload is `{ answeredAt, humanPrincipal, answerPayload }`, with no card text and no envelope. Under the rule above its text always read blank, never the text posted, so every real owner tap the stream claimed first was announced with no private turn, and the poll then skipped it. In stream mode, past the 10 minute fast window, that was every tap. Now a stream tap on a card this daemon posted and noted (`notePostedButtonCard`) is not announced from the stream payload:
+
+- **The card's own row decides.** Its id goes to the open card path's own read (`readPostedButtonCard`, one GET by id). That read judges the row's own text, person flag and stamp (`announcePostedButtonAnswer`), with the 90 s window counted from the row's `answeredAt`.
+- **One announce per tap.** The read claims the id in the shared set, so a tap is announced once, whichever lane reads it first.
+- **Every refusal stays.** A rewritten or blanked card, a machine credential's tap, a tap stamped for someone else and a late tap still open none. The poll's rule is unchanged.
+- **A failed read still delivers.** If the read fails and the card is still open and unclaimed, the tap is announced from the stream as before, but never as a private turn. A card the read finds gone or not this daemon's (403, 404, 410) is closed unread and the agent is told, as on the open card path.
+- **Unnoted cards keep the stream's rule.** A tap on a card this daemon did not note is judged as before. The cost is one GET by id per stream tap on a card this daemon noted.
+
+Guards: `test/private-turn-stream-row.test.ts` (new, on the backend's real payload: red before the fix in 3 of 9 tests, namely the owner's in person tap, the 89 s window and one tap one turn; the failed read case goes red when its `rowUnread` line is taken out), `test/private-turn-owner-tap.test.ts` (the stream's posted line pin), `test/posted-card-answer.test.ts` (a stream tap after a failed read is delivered once, after the read).
+
+**fix(private turn): `BGOS_UPDATE_STREAM` off words are decided in one place** (`lib/private-turn.mjs` `updateStreamSwitchedOff`, `UPDATE_STREAM_OFF_WORDS`). Only the exact word `false` kept a poll tap from opening a private turn; `FALSE`, ` false`, `0`, `off` and `no` turned the poll's proof on. Now `false`, `0`, `off` and `no`, in any case and with spaces around them, all switch it off, and a poll tap then opens none. Unset, empty, `true` and any other word are unchanged. The stream itself still turns on only for the exact word `true`.
+
+Guards: `test/private-turn-trusted-events.test.ts` (the test "the server's stamps survive the ask tracker's file" pinned the old trust on purpose, for a second daemon of the same agent; it now pins the opposite: the file holds no stamp and a second daemon opens no owner turn. New: a group written into the file gives no token (the review's Q6), and the rule counts only answers this process read and kept, on the options it posted), `test/private-turn-owner-tap.test.ts` (a blank, whitespace or missing text is a rewrite; the Skip on a card as posted), `test/private-turn-poll-tap.test.ts` (the off words table). Each went red with its fix taken out.
+
+**fix(private turn): on a stock install, the owner's own tap on the agent's buttons opens a private turn as the owner, and only when a signed in person gave the tap.** Two changes ship together: the poll now carries the stream's proof of an owner's tap (first part below), and both lanes now require the backend's person flag, so a tap made with a machine credential of the owner's account never opens a private turn (second part).
+
+**A button tap opens a private turn only when a signed in person gave it, on the poll and the stream.** The backend stamps a tap's `answeredByUserId` with the account of the credential that posted it, and every credential of the owner's account resolves to the owner: the agent's own pairing token, a sibling agent's pairing, the owner's API key. So with the poll rule below alone, on a stock install, a tap made with any of those (by the agent itself after a prompt injection, a sibling agent, or an automation flow) on a card the agent posted would open a private turn as the owner for boards, schedules and the Agent Browser. Installs with `BGOS_UPDATE_STREAM=true` had the same gap on the stream since the owner tap rule began.
+
+- **The person flag is now required** (`lib/private-turn.mjs` `ownerTapOpens`, `privateTapCard`). The backend serves `humanPrincipal` at the top level of the poll row and of the stream's `buttons_answered` payload, true only for a signed in person, and every tap site already read it (`isHumanClick`). A tap opens a private turn only when it is exactly `true`. `false`, absent, or any other value (the string `'true'` included) opens none, on every lane, and is noted as before. A backend that sends no flag fails closed: no turn, as before this release.
+- **Nothing else changes.** The owner's own tap in the app (a person) opens the same single turn the poll rule below gives, under every other check: the owner's stamp, a button and label this daemon life posted, no typed words, the 90 s window, the boot sweep opening none, the `tap:<message id>` replay, and `BGOS_UPDATE_STREAM=false`.
+
+Guards: `test/private-turn-human-principal.test.ts` (new: `ownerTapOpens` and `privateTapCard` on every person flag value; a machine credential tap through the private turn host on the poll and the stream; the real `server.ts` open card read, history transition loop and update stream with `humanPrincipal` true, false, absent and `'true'`), `test/private-turn-poll-tap.test.ts` (the owner's rows carry `humanPrincipal: true`, plus refusal cases for false, absent and `'true'` on both poll sites and in the `ownerTapOpens` table), `test/helpers/private-turn-host.ts` (`laneTap` takes `humanPrincipal`, a person by default).
+
+**On a stock install, the owner's tap on the agent's own buttons opens a private turn as the owner (board row a81977fc).** The Agent Update Stream is opt in (`BGOS_UPDATE_STREAM=true`, 0.34.0), and a stock install never sets it, so every button tap reaches such an agent on the poll. The tap rule of 4bf28148 opened a private turn only for a tap the stream announced, so the owner's own tap ran in a turn with no actor, and boards, schedules and the browser refused it as not shown to be the owner's ("I'm not sure this is from you").
+
+- **The poll carries the stream's proof, all of it** (`lib/private-turn.mjs` `ownerTapOpens`, `pollTapCarriesProof`). The poll reads the same backend stamp (`answeredByUserId`, through the same `readTapperUserId` on the same answer payload) and the same `answeredAt`, and both poll sites (the open card read and the history transition loop) already passed the receipt time and the posted check. So a poll tap opens a private turn on exactly the stream's terms: the backend stamped the owner, the button and its label are ones this daemon life posted on that card as posted, no words were typed with it, and it was received at most 90 s after `answeredAt` (60 s before it for the clocks). A chat with a fresh button card is polled every 2 s, so the owner's tap lands well inside the window; a tap found later (the five minute sweep, the open card watch's later reads) opens none, as a late stream tap does.
+- **Every other safety stays.** A tap the backend stamped for someone else or for nobody is still noted as someone else's words and opens none. The boot sweep still opens none. A second announce of the same tap, on the poll, the stream or after a restart, is a replay under its `tap:<message id>` fire. A tap is still never a reason to send.
+- **Why not turn the stream on by default.** That is one line, but it switches a whole transport on for every stock install at once: session token mints, the 60 s beacon and sweep authority, the daily demotion of the full sweep, reconnect chains, the wake card holds and the room agent settle waits, which were made opt in so that a daemon without the flag behaves exactly as before (0.34.0). Letting the poll carry the proof it already reads is one condition in one pure function.
+- **`BGOS_UPDATE_STREAM=false`, set on purpose, keeps the old behaviour whole**: no stream, and a poll tap that opens no private turn. `BGOS_UPDATE_STREAM=true` is unchanged, and a tap the poll finds first there opens the same single turn.
+
+Guards: `test/private-turn-poll-tap.test.ts` (new: a stock install's poll tap through the real `server.ts` poll sites and through the private turn host, the refusals, the replay across lanes and restarts, `BGOS_UPDATE_STREAM=false` and `=true`), `test/private-turn-owner-tap.test.ts` (the old rule's pins moved: the boot sweep and `=false` open none, the poll's own announce opens the turn and the stream's later one is a replay).
+
+## 0.92.10
+
+The agent sees open missions in the order you chose. It starts at the top and moves on only when every open goal above is waiting on somebody. Older servers keep the previous order.
+
+## 0.92.9
+
+**An account switch the computer already ran is never reported as refused.** When a Switch now, Switch at limit, Auto or Clear job throws, the Helper watcher used to list it in `refusedRpcIds`, the list HOAI reads as "this job never ran" and that frees a move in the limit of moves in five hours. That was wrong when the job had already been accepted and the agent restarted on the new login (a full disk failing the next registry write, say), so a move that did happen stopped counting. Now only a job that threw before it was accepted and before it changed anything is listed refused. A job that threw later is reported as `failed` under its own id, and that report is kept in memory until the registry records a newer status, because the write that failed may be the registry's own. Guards: `test/helper-account-throw.test.ts` (red before the change: the move's id was listed refused and its status read `restarting`; controls: the same switch with no failed write, and a job refused before any change). This change was built as 0.91.38; that version went to the browser setup guidance below, so it ships as 0.92.9, above 0.92.3 on main and the versions open pull requests and other changes already carry.
+## 0.92.4
+
+**Agents now explain how to reopen a closed browser.** If the browser is closed, the agent can tell whose computer needs attention, even when someone is using a shared agent. If the owner is away, the agent asks them to unlock the computer and bring Home of Agents to the front. If an action was already sent and its result is unclear, the agent still gets a warning to check the page before trying again.
+
+The bundled shim matches BGOS commit `7910f060a8f28c546d303818f38e1baee9ba2244` (SHA-256 `94985d4c2492805a5b277cf3e72bfa4ca89c6c54e03eccf3720e2ba9c341333f`).
+
+## 0.92.3
+
+**The held usage limit stop's guard also catches a second open of the store, and the guard typechecks; the held file moves into a folder of its own.** The 0.92.2 guard listed every use of the name `heldLimitStore`, so a second open of the same file (`openHeldLimitStore(heldLimitFilePath(homedir(), ASSISTANT_ID)).move(null)` after the open) never named it and passed all 9 tests. `test/stuck-limit-held.test.ts` now also lists every use of `openHeldLimitStore` and `heldLimitFilePath` in `server.ts`, its plain import aside (an import under another name, `x as y`, is a use): exactly one call of each, the path inside the open and the open the initializer of `heldLimitStore`; four more mutants (that second open, the same through an alias of the opener, the same through a second import of both under other names, and a write to the store's file path) must fail it. Its `assert.throws` names `assert.AssertionError`, so `npm run build` (`tsc --noEmit`) passes again. The guard now also judges the store's module, not local names: `server.ts` reaches `lib/held-limit-store` only by one plain named import of exactly `{ heldLimitFilePath, openHeldLimitStore }` (no alias, namespace, default or dynamic import, no `createRequire`), no other source file outside `test/` imports, re-exports or names it, and only the store and `lib/stuck-limit.ts` name `readHeldLimitFile` and `writeHeldLimitFile`. A table of fifteen mutants must fail it; six of them passed before (element access on a namespace, dynamic import or require module, a renamed re-export from another file, and the read or write helper under another name with a hand built path). It also reads every file reachable from `server.ts` by module resolution, `test/` included, matches a string with its `+` and template parts folded, and refuses `eval`, `Function`, `require`, `createRequire` and an `import()` it cannot read in any reachable file (the one computed import today, in `lib/marketplace-update.mjs`, is named exactly); six more mutants must fail it (the held file's name split by `+` or a template for a write or a read, a re-export placed under `test/`, a computed `import()` with split element access in a new lib file, and `eval` of a split name). It also resolves a `#` subpath specifier and the package's own name through `package.json` (one it cannot resolve to a plugin file is refused where the daemon loads it), follows every relative string in a file holding the known computed `import()` (so a new `MODULE_SOURCES` entry is read), refuses a `constructor` read other than `.name` or `.prototype`, and folds a `const` name to its initializer and an array's `.join` and a string's `.concat` before matching; six more mutants must fail it (27 in all: the held file's name through a `const` or an array join, a `#held-door` import with and without an `imports` map, the AsyncFunction constructor, and a `MODULE_SOURCES` entry under `test/`). Its header now states its scope: it catches an honest mistake (a second plain import of the store, a direct write of the held file), not deliberate obfuscation inside the plugin's own code, so a new deliberate bypass is a review note, not a fix. The guard read only JS and TS files, so one plain line in the bash supervisor's reinstall cleanup (`rm -f "$statedir/held-limit.json"`, beside its `rm -f "$statedir/run.expect"`) or a `SessionStart` command in `hooks/hooks.json` dropped a held stop and passed it: it now reads every plugin file the parser does not (bash, PowerShell, shell, hooks JSON, Tcl, Rust, Python) outside `test/` and `docs/` as raw text, and none may name the held stop. That read skipped every Markdown file, but the plugin's commands (`commands/doctor.md`, `commands/pair.md`: a `!` line runs before the prompt, and "run this with the Bash tool" is run by the agent) and skills (`skills/<name>/SKILL.md`) are Markdown the agent runs, so a line there that removed the held file passed it: the raw read now takes Markdown too, and skips only the root `README.md` and `CHANGELOG.md`, prose nothing runs (36 mutants in all, three of them a new command, a doctor rule and a skill step). The held file itself moves from `~/.bgos-agent/<id>/held-limit.json`, the folder the supervisor works in, to `~/.bgos-agent/<id>/held-limit/held-limit.json`, a folder the supervisor never names or writes in (its check also sees a path built through `$(statedir_for ...)` and a `find` over the state folder); a file in the old place is moved in when the store opens, so an update during a stop keeps it. (BGOS mission 559 goal 2, lanes stuckfix6 to stuckfix11, REPORT-RVSTUCKLIMIT5 R5 and N3, REPORT-RVSTUCKLIMIT6 F2, REPORT-RVSTUCKLIMIT8 F5, REPORT-RVSTUCKLIMIT9 G3, REPORT-RVSTUCKLIMIT10 H1, REPORT-RVSTUCKLIMIT11 J1.)
+
+## 0.92.2
+
+**The held usage limit stop's guard can no longer be sidestepped by an alias.** No code changes. The 0.92.1 guard matched `heldLimitStore.<call>(` as text, so a review mutant (`void [heldLimitStore].map((s) => s.move(null))` after the open) moved the stop and passed every test. `test/stuck-limit-held.test.ts` now parses `server.ts` with the TypeScript compiler and lists every use of the store: only its open and its three calls (`current()`, `move(next)`, `accountError()`) are allowed. An alias, an argument, an element read or a second call fails, and a case puts four such mutants after the open. (BGOS mission 559 goal 2, lane stuckfix5, REPORT-RVSTUCKLIMIT4 F7.)
+
+## 0.92.1
+
+**The held usage limit stop lives in one store, and its guard loads it.** The 0.91.30 guard read `server.ts` as text, and two review mutants survived it: passing `held: heldLimit && null`, and setting `heldLimit = null` right after the boot read. The held stop's wiring (the file read at boot, the stop moved in memory and in its file, and the account error every heartbeat reports) is now `lib/held-limit-store.ts`, which loads without starting a daemon. `test/stuck-limit-held.test.ts` puts a held file in a temp home, opens the store and asserts what the heartbeat reports, past the reset too; `server.ts` keeps one store opened before the boot heartbeat and only three calls into it, pinned as text, with no copy of the stop of its own. The heartbeat's words are unchanged. (BGOS mission 559 goal 2, lane stuckfix4, REPORT-RVSTUCKLIMIT3 H5.)
+
+## 0.91.38
+
+**Browser setup now explains which button to press.** If you set up the browser on another computer and have never used it, choose **Use it here** on the browser card. For a new browser, choose **Set up**. Anyone using a shared agent gets a separate message that their own browser needs setup.
+
+The bundled shim matches BGOS commit `9110c18b54201d85a6160e194e154ad78a43bfdd` (SHA-256 `f43abe75fbcc3d0bd1a091f832c0161facf298d734a595254d302aad9d921f0f`).
+
+## 0.91.37
+
+**Browser tools reconnect after the desktop restarts.** The agent can list tools again. If the restart interrupts an action or a wait for approval, the agent gets a message to check the page. The shim leaves the decision to try the action again with the agent.
+
+The bundled shim matches BGOS commit `00d44bd04378afb52eec5dae5da91bd68d54ae37` (SHA-256 `f3014c489ce7e4d9529a5ec791518124b2e30581cbb46ff30214eed056c8fab1`).
 
 ## 0.91.36
 
-**Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host can recognize your file when it saw the file arriving, even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
+**Files you download while you control the browser stay private.** The browser keeps a download out of the agent's status and replies even when it first sees the file still arriving and you hand control back before it finishes. Tapping the file's card also keeps its details private. Choose Allow once to share the saved filename with the agent. The host recognizes your file even if the browser reports it several agent actions later. Your file's card offers only Allow once and Deny so it cannot change site permissions. A session or site answer on an older card leaves the file in place and asks you to choose again.
 
 ## 0.91.35
 
@@ -28,11 +468,29 @@ The helper's own hidden-window flag is now written by name with the same bits: `
 
 Guards: `test/build-guard.test.ts` (15 new cases, red before the matcher change) with its fixtures. Notes and limits: `docs/notes/feat-glasshelper-s2-guard.md`.
 
+## 0.91.30
+
+**The held usage limit stop's wiring is now guarded.** No code changes. A test reads `server.ts` and fails when the heartbeat stops carrying the held stop (`currentAccountError` passing `held: heldLimit`, which the heartbeat's `lastError` reads) or when the held file is no longer read at boot before the boot heartbeat. A review mutant that dropped `held: heldLimit` passed all 195 tests before this. (0.91.29 is taken by another fix on the public plugin.)
+
+Guards: `test/stuck-limit-held.test.ts`.
+
 ## 0.91.29
 
 **An email that waits for the owner's Send is reported as waiting, never as "I cannot send".** In Ask me before every send, `email_send` writes a draft the owner sends, and the tool told the agent "Not sent: your owner sends every email themselves", so agents told their owner they could not send email. The answer now says the email waits for the owner's Send in the Email chat, where they can edit it first, and tells the agent to say so and never that it cannot send. The server's email card answer (`outcome: 'waiting_for_owner'`, when the email card in the agent's chat is on) had no case and fell to "Not sent as far as HOAI can tell" as an error; it now says the email is on a card in the agent's chat with its owner, where they can send it, edit it first or keep it as a draft, with the held reason when a rule held it, for emails with and without files. A Drafts only draft the server put on the email card (a `cardId` on the draft answer) is named as on the card in the chat, not in the Email chat, and the held reasons `approval_required`, `too_long_to_approve` and `domain_off` read as plain sentences instead of an unnamed rule. The `email_send` description says the same, and says an email with files gets no approval card (the email card can still show it). Nothing about when an email is sent changes: the server still decides and Send stays the owner's.
 
 Guards: seven cases in `test/agent-email-send.test.ts` and `test/agent-email-files.test.ts` (the card answer with and without a reason, the plain draft, the card answer with files, the three named reasons, the Drafts only card draft, the files sentence in the description); all seven fail on the previous version.
+
+## 0.91.28
+
+**A usage limit stop is reported until the session truly answers again.** The daemon read a standing limit only while its reset was still ahead and while the record sat in the last 256 KB of the transcript, and forgot it on a restart, so past the reset (the limit picker still waits for a key), behind a long queue, or right after a daemon restart on the picker, its heartbeat read healthy and the server could only guess. Now, once a limit record is seen, the daemon holds it (`lib/stuck-limit.ts` `nextHeldLimit`, kept in the agent's state folder as `held-limit.json`) until a real main loop turn after the record, and reports `claude_usage_limit` with the record's own time and reset even past the reset. A claude started after the record still never starts a stop. The first limit and login reads run before the boot heartbeat, so a restart on the picker never sends a beat with no error first.
+
+Guards: `test/stuck-limit-held.test.ts`.
+
+## 0.91.26
+
+**An agent stopped on Claude Code's usage limit picker is reported, and its daemon stops calling it deaf.** The picker ("What do you want to do? 1. Stop and wait for limit to reset ...") writes nothing to the transcript while it waits for a key, and the daemon read a limit only from records under ten minutes old, so a daemon that started later (an update, a connector restart, a crash) never reported the limit its own session was stopped on. It now reads the bound session's own tail every 30 s (`lib/stuck-limit.ts`): the newest genuine cap with no real turn of the main loop after it and a reset still ahead (the CLI's structured `resetsAt` first, else the text's time) reports `claude_usage_limit` with that reset, unless this daemon's own claude started after the record (`ps -o etime=`; unknown on Windows, believed). While the daemon reports a usage limit or a dead login, the deaf check neither probes nor posts "has not answered a direct check": the server names the cause. A changed account verdict, and a changed signed in Claude account, are sent again by the minute poll until the server took them, instead of waiting for the 6 hourly beat after one failed post.
+
+Guards: `test/stuck-limit.test.ts` (a faithful copy of a real agent's transcript and screen at its weekly limit), `test/heartbeat-account-retry.test.ts`.
 
 ## 0.91.25
 
@@ -308,6 +766,8 @@ Running commands is not available for people you share with yet. Your own tools 
 ## 0.90.18 (2026-11-25)
 
 **fix(vault): the server decides which site a login may fill.** The plugin no longer refuses a fill on its own when a saved login's website differs from the open tab; the server decides, and its refusal reaches the agent word for word (a plain string of at most 500 characters with no control characters; anything else falls back to the fixed text). No password, code or secret reaches the agent's context, logs or chat. Pairs with BGOS #6057.
+
+A process number that came back is never taken for the agent's own. Windows keeps a dead parent's number on its children and hands that number out again, so the walk up from an agent's daemon to its Claude now stops at a parent that started after its child, and at a link whose start cannot be read. Before a check up stops a keep-alive's Claude, it reads the keep-alive again, its script and its Claude, number and start time, and sends nothing if either changed while the update ran. Removing a deleted agent on Windows reads its launcher again, number and start time, right before ending its process tree, and ends nothing that changed. The keep-alive sweep no longer clears a failed agent because some other Claude now holds the number its last state named: the number counts only while it is the same process or a Claude on that agent's own session. Guards: the follow-up cases in `test/process-tree.test.ts`, `test/watcher-checkup.test.ts` (with a pinned case for two sessions of one agent), `test/agent-unbound.test.ts` and `test/watcher-keepalive.test.ts`.
 
 ## 0.90.17 (2026-11-21)
 

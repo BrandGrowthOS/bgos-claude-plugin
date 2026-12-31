@@ -441,6 +441,7 @@ test('F3: listAgents: the daemon\'s declared-launcher record is live while its p
     [['912', true], ['913', true], ['914', false], ['915', false], ['916', false], ['917', false]],
   )
   assert.equal(agents[0]!.supervisor, 'launcher-live')
+  assert.deepEqual(agents.map((a) => a.declaredLauncher), [true, true, false, false, false, false], 'only a live one counts')
   // Nothing readable about the pid: liveness alone, as for every record.
   const blind = listAgents({ home: HOME, env: {}, platform: 'darwin', fs: fsWith(files), pidAlive: () => true, execSync: () => ({ code: 1, stdout: '' }), now: NOW })
   assert.equal(blind[0]!.launcherLive, true)

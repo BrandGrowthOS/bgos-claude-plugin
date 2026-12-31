@@ -456,6 +456,17 @@ test('a pinned start that moves an unconfirmed home says so, naming both folders
   assert.match(server, /formatHomeMovedWarning\(\{\s*previousHomeDir: CREDENTIALS_FILE\?\.homeDir \?\? null,\s*confirmedHomeDir: homeStep\.wrote,/)
 })
 
+test('the moved home warning names the computer setting for its platform', () => {
+  for (const [platform, label] of [
+    ['win32', 'Start with Windows'],
+    ['darwin', 'The Helper keeps your agents running'],
+    ['linux', 'The Helper keeps your agents running'],
+  ]) {
+    const warning = formatHomeMovedWarning({ previousHomeDir: STRAY, confirmedHomeDir: HOME, assistantId: '1040', platform })
+    assert.ok(warning.includes(`"${label}"`), platform)
+  }
+})
+
 test('an env-named agent with no file of its own (bgos-claim) passes the home check, as before 0.65.0', () => {
   // BGOS_ASSISTANT_ID set but no credentials-<id>.json: the resolver falls
   // back to the legacy file and labels it 'legacy' (an Agent Pack handoff

@@ -21,6 +21,14 @@ function editRevision(view: StreamMessageView): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
+/** Compare revisions first, falling back to edit times only when both are known. */
+function compareEdits(a: StreamMessageView, b: StreamMessageView): number | null {
+  const left = editRevision(a), right = editRevision(b)
+  if (left !== null && right !== null) return left - right
+  const first = humanEditTime(a), second = humanEditTime(b)
+  return first !== null && second !== null ? first - second : null
+}
+
 /** Only human text is revised here. Machine, peer and command routing stays separate. */
 function isHuman(view: StreamMessageView): boolean {
   return view.senderKind === 'user' && !view.agentOrigin && !view.eventMetaRaw &&
@@ -94,37 +102,40 @@ export class HumanMessageEdits {
     const held = this.pending.get(this.key(view))
     const pending = held?.view
     if (!pending || !isHuman(view)) return view
-    const revision = editRevision(view)
-    const pendingRevision = editRevision(pending)
-    const time = humanEditTime(pending)
-    const currentTime = humanEditTime(view)
-    if (revision !== null && pendingRevision !== null) {
-      if (revision >= pendingRevision) return view
-    } else if (time !== null && currentTime !== null) {
-      if (currentTime >= time) return view
+    const order = compareEdits(view, pending)
+    if (order !== null) {
+      if (order >= 0) return view
     } else if (readGeneration !== undefined && held!.generation <= readGeneration) {
       // This authoritative read started after the unversioned pending frame.
       return view
     }
+    const pendingRevision = editRevision(pending)
+    const time = humanEditTime(pending)
     return { ...view, text: pending.text, raw: { ...view.raw, text: pending.text, ...(time !== null ? { editedAt: time } : {}), ...(pendingRevision !== null ? { revision: pendingRevision } : {}) } }
   }
 
   requiresOriginalRead(view: StreamMessageView): boolean {
     const pending = this.pending.get(this.key(view))?.view
     if (!pending || pending.text === view.text || this.isDeleted(view)) return false
-    if (editRevision(view) !== null && editRevision(pending) !== null) return false
-    return humanEditTime(view) === null || humanEditTime(pending) === null
+    return compareEdits(view, pending) === null
   }
 
-  async resolveOriginal(view: StreamMessageView, reconcile: (view: StreamMessageView) => Promise<StreamMessageView | null>): Promise<StreamMessageView | null> {
-    while (this.requiresOriginalRead(view)) {
+  async resolveOriginal(view: StreamMessageView, reconcile: (view: StreamMessageView) => Promise<StreamMessageView | null>, recovering = false): Promise<StreamMessageView | null> {
+    let refresh = recovering
+    while (refresh || this.requiresOriginalRead(view)) {
+      refresh = false
       const held = this.pending.get(this.key(view))
+      const generation = this.readGeneration
       const current = await reconcile(view)
       if (this.isDeleted(view) || !current || current.messageId !== view.messageId || current.chatId !== view.chatId || !isHuman(current)) return null
+      if (recovering && (current.senderUserId !== view.senderUserId || typeof current.raw.text !== 'string')) return null
       const time = humanEditTime(current)
       const revision = editRevision(current)
-      view = { ...view, text: current.text, raw: { ...view.raw, text: current.text, ...(time !== null ? { editedAt: time } : {}), ...(revision !== null ? { revision } : {}) } }
+      if (!recovering || (compareEdits(current, view) ?? 0) >= 0) {
+        view = { ...view, text: current.text, raw: { ...view.raw, text: current.text, ...(time !== null ? { editedAt: time } : {}), ...(revision !== null ? { revision } : {}) } }
+      }
       if (this.pending.get(this.key(view)) === held) {
+        if (recovering) return this.latest(view, generation)
         this.pending.delete(this.key(view))
         return view
       }

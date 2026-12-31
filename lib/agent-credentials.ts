@@ -25,6 +25,7 @@
  */
 
 import { HEARD_REACTIONS_CAPABILITY } from './heard-reaction.ts'
+import { keepAliveSettingLabel } from './keepalive-plan.mjs'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveAuth as resolveAuthRuntime, resolveCredentialsSelection as resolveCredentialsSelectionRuntime } from './agent-credentials-core.mjs'
@@ -679,8 +680,8 @@ export function formatNoHomeWarning(decision: HomeBindingDecision, assistantId: 
 /**
  * The WARN for a pinned start that replaced an unconfirmed home with a
  * DIFFERENT folder, or '' when nothing moved. The folder it replaced is refused
- * for elimination starts from now on, so an agent that also runs there (a Keep
- * agents running recipe in an unpinned folder) needs that folder pinned.
+ * for elimination starts from now on, so an agent that also runs there through
+ * the computer's startup switch needs that folder pinned.
  */
 export function formatHomeMovedWarning(input: {
   previousHomeDir?: string | null
@@ -699,8 +700,8 @@ export function formatHomeMovedWarning(input: {
   return (
     `this agent's home moved from ${previous} (unconfirmed, recorded by plugin 0.64.3 or ` +
     `earlier) to ${confirmed} (this daemon's pinned folder). A session started in ${previous} ` +
-    `with no pin is now refused as this agent; if the agent also runs there (a Keep agents ` +
-    `running recipe, a hoai started by hand), pin that folder: \`echo ${id} > ${FOLDER_PIN_FILE}\`.`
+    `with no pin is now refused as this agent. If the agent also runs there through ` +
+    `"${keepAliveSettingLabel(input.platform)}" or a manual launch, pin that folder: \`echo ${id} > ${FOLDER_PIN_FILE}\`.`
   )
 }
 

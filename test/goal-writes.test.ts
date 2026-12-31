@@ -51,6 +51,7 @@ import {
   buildGoalMissionCreateBody,
   goalCommandForMissionFrame,
   goalConditionFor,
+  goalOpenMissionOf,
   goalPendingStopFor,
   goalSentinelActionFor,
   goalSentinelBindingFor,
@@ -114,6 +115,14 @@ const mission = (over: Partial<MissionSnapshot> = {}): MissionSnapshot => ({
   keepWorking: true,
   turnCap: 20,
   ...over,
+})
+
+test('local matches by goal or title follow owner order just like ambiguous reads', () => {
+  const open = [1, 2].map((slot) => goalOpenMissionOf(mission({ id: slot, slot, ownerOrder: 3 - slot }), null)!)
+  for (const condition of [CONDITION, open[0].title]) {
+    assert.deepEqual(goalSentinelBindingFor({ condition, chatId: null, armed: null, typed: [], open }),
+      { kind: 'open', missionId: open[1].id })
+  }
 })
 
 const armed = (over: Partial<GoalArmRecord> = {}): GoalArmRecord => ({

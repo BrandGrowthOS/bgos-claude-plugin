@@ -299,6 +299,7 @@ function harness(apiBase: string, turnChat: string): Harness {
   const known: Record<string, unknown> = {
     ...peerRefusal,
     ...peerClosedReply,
+    questionTurn: null,
     Date: FakeDate,
     log: (line: string) => logs.push(line),
     // HTTP, the daemon's own client against the mocked backend.
@@ -335,6 +336,7 @@ function harness(apiBase: string, turnChat: string): Harness {
     REPLY_OVERDUE_MS: 240_000,
     updateDrainMode: false,
     deafEscalationDone: false,
+    currentAccountError: () => null,
     deafProbeSentAt: null,
     noteMonitoredChat: () => undefined,
     inboundOwesReply,

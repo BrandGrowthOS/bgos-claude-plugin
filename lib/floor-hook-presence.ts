@@ -38,6 +38,7 @@
 
 import { declaredCapabilities } from './declared-capabilities.js'
 import { HARD_FLOOR_TOKEN } from './claude-capability-tokens.js'
+import { installedHookFiles } from './claude-preseed.mjs'
 
 /** The floor hook's script name, the one thing every registration shares. */
 export const FLOOR_HOOK_SCRIPT = 'hoai-floor-hook.mjs'
@@ -70,6 +71,7 @@ export function floorHookPresence(input: FloorHookPresenceInput): FloorHookPrese
   }
   const namedRoot = (input.env.CLAUDE_PLUGIN_ROOT ?? '').trim()
   if (namedRoot) hooksFiles.push(input.join(namedRoot, 'hooks', 'hooks.json'))
+  if (input.installMethod === 'clone') hooksFiles.push(...installedHookFiles(input, FLOOR_HOOK_SCRIPT))
   for (const file of hooksFiles) {
     if (fileRegistersFloorHook(file, input, true)) return { registered: true, where: file }
   }

@@ -979,6 +979,9 @@ test(
       assert.ok(String(first.socketId).length > 0, 'the card carries the host socket the backend checks it against')
       assert.ok(Array.isArray(first.choices) && first.choices.includes('deny'), 'the owner must be able to say no')
       assert.ok(Number(first.waitSeconds) >= 1 && Number(first.waitSeconds) <= 1800, 'waitSeconds must satisfy @Min(1) @Max(1800)')
+      // A floor, so nobody being asked at all cannot pass: four profiles browsed this site, and each new browser must ask.
+      assert.ok(relay.gateCards.length >= 4, `only ${relay.gateCards.length} cards for 4 profiles`)
+      // Only the owner's own turns are offered the session answer; every other person's card is answered once, each time.
       const ownerNavigations = relay.gateCards.filter(c => c.kind === 'navigate' && c.origin === site.url)
       assert.equal(ownerNavigations.length, 1, 'the session answer covers later visits on the owner turn')
       assert.equal(new Set(relay.gateCards.map((c) => String(c.gateId))).size, relay.gateCards.length, 'every card carries its own gate id')

@@ -66,6 +66,7 @@ test('viewer ps1: digits only in, reads the screen through CONOUT$ with GENERIC_
   assert.match(ps1, /\[ValidatePattern\('\^\\d\+\$'\)\]\[string\]\$ConsolePid/)
   assert.match(ps1, /\[ValidatePattern\('\^\\d\+\$'\)\]\[string\]\$AssistantId/)
   assert.match(ps1, /\[ValidateSet\('view', 'hide'\)\]\[string\]\$Mode = 'view'/)
+  assert.ok(ps1.includes("[ValidatePattern('^\\d{39}$')][string]$ViewerLaunch"))
   assert.match(ps1Code, /AttachConsole/)
   assert.match(ps1Code, /ReadConsoleOutputCharacterW/)
   assert.match(ps1Code, /GetConsoleScreenBufferInfo/)

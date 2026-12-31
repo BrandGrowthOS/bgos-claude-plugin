@@ -18,7 +18,7 @@ import ts from 'typescript'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const LIB = fileURLToPath(new URL('../lib/', import.meta.url))
-const ALLOWED_SITE_COUNT = 37
+const ALLOWED_SITE_COUNT = 33
 const ALLOW_LIST: string[] = JSON.parse(readFileSync(new URL('./fixtures/file-identity-allowlist.json', import.meta.url), 'utf8'))
 const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/
 const COMPARISONS = new Set([
@@ -40,11 +40,22 @@ function readsFileNumber(node: ts.Node): boolean {
   return ts.forEachChild(node, child => readsFileNumber(child) || undefined) ?? false
 }
 
+// The pinned normalizer returns null for an unknown number. Its presence check compares
+// against that sentinel. Comparing two normalizer results could still match two unknowns.
+function checksNormalizedNumber(file: string, node: ts.BinaryExpression): boolean {
+  const value = node.left
+  if (file !== 'lib/browser-profile-core/file-numbers.js' || node.right.kind !== ts.SyntaxKind.NullKeyword ||
+      node.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken || !ts.isCallExpression(value) ||
+      !ts.isIdentifier(value.expression) || value.expression.text !== 'wholeNumber' || value.arguments.length !== 1) return false
+  const input = value.arguments[0]
+  return ts.isPropertyAccessExpression(input) && /^(dev|ino)$/.test(input.name.text)
+}
+
 function comparisonSites(file: string, source: string): Site[] {
   const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
   const sites: Site[] = []
   const visit = (node: ts.Node): void => {
-    if (ts.isBinaryExpression(node) && COMPARISONS.has(node.operatorToken.kind) &&
+    if (ts.isBinaryExpression(node) && COMPARISONS.has(node.operatorToken.kind) && !checksNormalizedNumber(file, node) &&
         (readsFileNumber(node.left) || readsFileNumber(node.right))) {
       const { line, character } = parsed.getLineAndCharacterOfPosition(node.getStart(parsed))
       const expression = printer.printNode(ts.EmitHint.Expression, node, parsed)
@@ -127,6 +138,20 @@ test('formatting, optional and bracket access, casts and numeric conversions can
     assert.equal(comparisonSites('lib/example.ts', expression).length, 1, expression)
   }
   assert.equal(comparisonSites('lib/example.ts', 'a.ino === b.ino && a.dev !== b.dev').length, 2)
+})
+
+test('only the pinned normalizer can check a device or inode for its unknown sentinel', () => {
+  const core = 'lib/browser-profile-core/file-numbers.js'
+  for (const field of ['dev', 'ino']) {
+    const normalized = `wholeNumber(stat?.${field})`
+    const known = `${normalized} !== null`
+    assert.deepEqual(comparisonSites(core, known), [])
+    assert.equal(comparisonSites('lib/example.js', known).length, 1)
+    for (const unsafe of [`stat?.${field} !== null`, `Number(stat?.${field}) !== null`,
+      `${normalized} === wholeNumber(other?.${field})`, `${normalized} !== 0`]) {
+      assert.equal(comparisonSites(core, unsafe).length, 1, unsafe)
+    }
+  }
 })
 
 test('comments, strings, other properties, type checks and non-comparison uses are not sites', () => {

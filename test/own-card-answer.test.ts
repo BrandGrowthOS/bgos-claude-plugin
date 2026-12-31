@@ -51,7 +51,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>, post = asy
     ownerLaneVerdict, ownerAnnounceRefused, lanesOnForThisAgent: false,
     // No group lanes here: no tap is a group's.
     routeGroupStreamTap: () => false,
-    chatOwnership: { isOthers: () => flags.others }, noteLaneMisroute: (...args: unknown[]) => refused.push(args),
+    chatOwnership: { isOthers: () => flags.others }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(), noteLaneMisroute: (...args: unknown[]) => refused.push(args),
     log: (line: string) => logs.push(line),
     resolvePermissionClick: () => ({ kind: 'not_permission' }), pendingPermissions: new Map(),
     senderUserIdOf: () => 'owner', senderUserIdCandidate: (p: any) => p?.senderUserId ?? null,
@@ -63,7 +63,7 @@ function rig(read: (path: string, opts: unknown) => Promise<unknown>, post = asy
   const js = ts.transpileModule([
     declaration('rememberAnnouncedClick'), declaration('settlePostedButtonCard'), declaration('settleLoginMethodCard'), declaration('pendingLoginMethodCard'),
     declaration('deliverLoginMethodAnswer'), declaration('announceCardAnswer'),
-    declaration('readOwnPostedCard'), declaration('applyStreamButtonsAnswered'), declaration('sendLoginText'),
+    declaration('readOwnPostedCard'), declaration('applyStreamButtonsAnswered'), declaration('tapRefusedHere'), declaration('sendLoginText'),
   ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText
   const api = new Function(...Object.keys(scope), `let loginMethodCard = null;\n${js}\nreturn {
     readOwnPostedCard, announceCardAnswer, applyStreamButtonsAnswered, rememberAnnouncedClick, sendLoginText,

@@ -9,7 +9,7 @@
  * from its own daemon the moment always_on turned true. Two supervisors then
  * race to relaunch the same agent: the second waits behind the first, takes
  * over when the first ends a session, and the agent comes back twice. Turning
- * on "Keep agents running" for a computer sets always_on for every agent on
+ * on the computer's startup switch sets always_on for every agent on
  * it, so the switch would have triggered this on every bespoke agent at once.
  *
  * The fix asks, before installing, whether ANOTHER live, reboot-surviving

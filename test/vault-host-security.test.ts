@@ -145,6 +145,26 @@ test('Windows ACL: symlinks are refused even when the injected ACL is private', 
   } finally { fs.rmSync(s.root, { recursive: true, force: true }) }
 })
 
+for (const target of ['folder', 'file']) {
+  test(`Windows ACL: the one check for both refuses a linked ${target}, and asks nothing about it`, async () => {
+    const s = storage()
+    try {
+      let asked = 0
+      const security = { ...s.security, async readWindowsAcls(paths: string[]) { asked++; return paths.map(safeAcl) } }
+      await loadOrCreateHostKey(s.dir, 42, fs, security)
+      assert.ok(await readHostRecord(s.dir, fs, security))
+      asked = 0
+      const link = target === 'folder' ? s.dir : join(s.dir, VAULT_HOST_FILE_NAME)
+      const linked = { ...fs, lstatSync: (path: fs.PathLike) => {
+        const st = fs.lstatSync(path)
+        return String(path) === link ? { ...st, isSymbolicLink: () => true } : st
+      } } as unknown as typeof fs
+      await assert.rejects(() => readHostRecord(s.dir, linked, security), refusal)
+      assert.equal(asked, 0, 'PowerShell would answer for what the link points at')
+    } finally { fs.rmSync(s.root, { recursive: true, force: true }) }
+  })
+}
+
 for (const target of ['directory', 'owner']) {
   test(`POSIX protection: exposed ${target} refuses the stored key`, { skip: process.platform === 'win32' }, async () => {
     const s = storage()

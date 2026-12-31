@@ -37,6 +37,10 @@ test('only the active daemon (the pairing lock holder, not shutting down) may ac
   assert.match(b, /ownPid: process\.pid/)
 })
 
+test('the takeover reads Claude Code\'s note of a failed connect in this daemon\'s own Claude folder, as its launcher does', () => {
+  assert.match(block(), /configDir: CLAUDE_CONFIG_DIR,/)
+})
+
 test('the helper is spawned detached, hidden, with stdio ignored, a scrubbed env, and from this running version', () => {
   const b = block()
   assert.match(b, /detached: true/)

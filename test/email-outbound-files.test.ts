@@ -17,7 +17,7 @@
  *
  * No em or en dashes in this file.
  */
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync, type SpawnOptions } from 'node:child_process'
 import { closeSync, constants as fsConstants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -3470,27 +3470,55 @@ function r13LongNames(count: number, nameOf: (n: number) => string): Buffer {
   return Buffer.concat(parts)
 }
 
-test('review round 13: a zip entry name over 1024 bytes is refused before it is decoded, so a 25 MB directory of long names is typed in under 50 ms on the main thread (shared with inbound)', { timeout: 60_000 }, async () => {
+/**
+ * The in-memory file system copies the entire fixture on the main thread.
+ * A heartbeat around it also measures that copy, GC and scheduling. Instead,
+ * count the central headers the real type check visits on each input and the
+ * bytes it decodes. The direct call and every outbound copy must be observed.
+ */
+async function checkZipWork(t: TestContext, hostile: Buffer, copies: number, maxHeaders: number) {
   const { isType } = await import('../lib/email-files.ts')
-  // The reviewer's shape, a little longer: 1990 names of 13000 slashes, 24.8 MB (a file may be 25 MB).
+  const reads = t.mock.method(DataView.prototype, 'getUint32')
+  const decodes = t.mock.method(TextDecoder.prototype, 'decode')
+  try {
+    assert.equal(isType(hostile, 'docx'), false)
+    const got = await Promise.all(Array.from({ length: copies }, (_, n) => memRefusal(`memo${n}.docx`, hostile)))
+    for (const one of got) assert.match(String(one.why), /is not really a .* file/)
+
+    const headers = new Map<ArrayBufferLike, number>()
+    for (const call of reads.mock.calls) {
+      const view = call.this as DataView
+      if (view.byteLength !== hostile.length || call.result !== 0x02014b50) continue
+      headers.set(view.buffer, (headers.get(view.buffer) ?? 0) + 1)
+    }
+    assert.equal(headers.size, copies + 1, 'counted every ZIP, including the direct call')
+    for (const count of headers.values()) assert.ok(count <= maxHeaders, `visited ${count} headers, expected at most ${maxHeaders}`)
+    for (const call of decodes.mock.calls) {
+      const input = call.arguments[0]
+      if (input && ArrayBuffer.isView(input)) assert.ok(!headers.has(input.buffer), 'decoded ZIP bytes before rejecting the directory')
+    }
+  } finally {
+    reads.mock.restore()
+    decodes.mock.restore()
+  }
+}
+
+test('review round 13: a zip entry name over 1024 bytes is refused before decoding, even in a 25 MB directory (shared with inbound)', { timeout: 60_000 }, async (t) => {
+  const { isType } = await import('../lib/email-files.ts')
   const hostile = r13LongNames(1990, (n) => `${n}${'/'.repeat(13_000)}`)
   assert.ok(hostile.length > 24.5 * MB && hostile.length <= 25 * MB)
-  for (let i = 0; i < 3; i++) {
-    const started = performance.now()
-    assert.equal(isType(hostile, 'docx'), false)
-    const ms = performance.now() - started
-    assert.ok(ms < 50, `the type check took ${Math.round(ms)} ms on the main thread`)
-  }
-  const stop = await stopOf(async () => {
-    const got = await heartbeatRefusal('memo.docx', hostile)
-    assert.match(String(got.why), /is not really a .* file/)
-    return got.maxGap
-  }, 50)
-  assert.ok(stop <= 50, `memo.docx stopped the main thread for ${Math.round(stop)} ms`)
+  // Two real entries, then at most 21 long ones to cross the aggregate cap.
+  await checkZipWork(t, hostile, 1, 2 + Math.ceil(256 * 1024 / 13_000))
+  // This smaller file reaches the individual cap without tripping the aggregate one.
+  const decoder = t.mock.method(TextDecoder.prototype, 'decode')
   // A name of 1024 bytes is read; 1025 is refused. Real Word and Excel files are typed.
   assert.equal(isType(r13LongNames(1, () => `word/${'a'.repeat(1019)}`), 'docx'), true, '1024 bytes')
   assert.equal(isType(r13LongNames(1, () => `word/${'a'.repeat(1020)}`), 'docx'), false, '1025 bytes')
   assert.equal(isType(r13LongNames(1, () => `word/${'\u00e9'.repeat(510)}`), 'docx'), false, '1025 bytes of two byte characters')
+  const lengths = decoder.mock.calls.map((call) => call.arguments[0]?.byteLength ?? 0)
+  decoder.mock.restore()
+  assert.ok(lengths.includes(1024), 'observed the permitted name being decoded')
+  assert.ok(lengths.every((n) => n <= 1024), 'no oversized name was decoded')
   assert.equal(isType(docxOf(['Hello']), 'docx'), true, 'docx')
   assert.equal(isType(xlsxSheetsOf([[['Item', 'Qty']]]), 'xlsx'), true, 'xlsx')
   // The '.' and '..' segments, found by a walk, as the split found them.
@@ -3610,7 +3638,7 @@ test('review round 14: tab and line break tags with attributes or whitespace are
   assert.equal((await memRefusal('tab stops.docx', heading)).why, null, 'tab stops')
 })
 
-test('review round 14: a zip directory whose entry names pass 256 KB in all is not typed as Office, before its walk; real files are; 20 at once stall the main thread under 50 ms (shared with inbound)', { timeout: 60_000 }, async () => {
+test('review round 14: a zip directory over 256 KB of names is refused before decoding, 20 at once (shared with inbound)', { timeout: 60_000 }, async (t) => {
   const { isType } = await import('../lib/email-files.ts')
   // 255 names of 1000 bytes (and the two real ones) are under 256 KB; 263 are over.
   const nameOf = (n: number) => `word/media/${String(n).padStart(4, '0')}${'a'.repeat(985)}`
@@ -3620,27 +3648,8 @@ test('review round 14: a zip directory whose entry names pass 256 KB in all is n
   assert.equal(isType(xlsxSheetsOf([[['Item', 'Qty']]]), 'xlsx'), true, 'xlsx')
   // The round 13 reviewer's shape at the caps: 1990 names of 1024 bytes (2 MB), 20 calls at once.
   const hostile = r13LongNames(1990, (n) => `word/${String(n).padStart(4, '0')}${'b'.repeat(1015)}`)
-  const started = performance.now()
-  assert.equal(isType(hostile, 'docx'), false)
-  assert.ok(performance.now() - started < 20, `the type check took ${Math.round(performance.now() - started)} ms`)
-  const stop = await stopOf(async () => {
-    let maxGap = 0
-    let last = performance.now()
-    const beat = setInterval(() => {
-      const now = performance.now()
-      maxGap = Math.max(maxGap, now - last)
-      last = now
-    }, 10)
-    try {
-      const got = await Promise.all(Array.from({ length: 20 }, (_, n) => memRefusal(`memo${n}.docx`, hostile)))
-      maxGap = Math.max(maxGap, performance.now() - last)
-      for (const one of got) assert.match(String(one.why), /is not really a .* file/)
-    } finally {
-      clearInterval(beat)
-    }
-    return maxGap
-  }, 50)
-  assert.ok(stop <= 50, `20 at once stopped the main thread for ${Math.round(stop)} ms`)
+  // Two real entries plus 256 names of 1024 bytes already exceed 256 KB.
+  await checkZipWork(t, hostile, 20, 2 + 256)
 })
 
 // ── review round 15: converge (the top check on a paragraph's first five lines, labels beside a lone account cell, account words beside dash lines, round 12's joined paragraph kept) ──

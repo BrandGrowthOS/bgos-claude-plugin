@@ -11,7 +11,7 @@
  */
 
 import { WIN32_PROCESS_SCRIPT, psCommand } from '../../lib/process-tree.mjs'
-import { VIEWER_SCRIPT_FILE_NAME } from '../../lib/agent-windows.mjs'
+import { CLOSE_VIEWER_SCRIPT, VIEWER_SCRIPT_FILE_NAME } from '../../lib/agent-windows.mjs'
 
 export type FakeProcess = { pid: number; ppid: number; command: string; startedAtMs: number }
 export type ExecResult = { code: number | null; stdout: string; stderr: string; error: string | null; timedOut: boolean }
@@ -49,6 +49,15 @@ export function fakeWindowHost(opts: { processes?: FakeProcess[] } = {}) {
 
   const exec = async (file: string, args: readonly string[], _opts?: unknown): Promise<ExecResult> => {
     const name = String(file).split(/[\\/]/).pop()!.toLowerCase()
+    if (name === 'powershell.exe' && args.includes(CLOSE_VIEWER_SCRIPT)) {
+      const env = (_opts as { env: Record<string, string> }).env
+      const target = processes.get(Number(env.HOAI_VIEWER_PID))
+      if (!target || target.ppid !== Number(env.HOAI_VIEWER_PARENT) || target.startedAtMs !== Number(env.HOAI_VIEWER_START) || target.command !== env.HOAI_VIEWER_COMMAND) {
+        return { ...ok(''), code: 1 }
+      }
+      kill(target.pid, 'SIGTERM')
+      return ok('')
+    }
     if (name === 'powershell.exe' && args.includes('-Command') && args.includes(WIN32_PROCESS_SCRIPT)) {
       listings.push('win32')
       return ok(JSON.stringify(table().map((p) => ({ ProcessId: p.pid, ParentProcessId: p.ppid, CreationDate: p.startedAtMs, CommandLine: p.command }))))

@@ -1,11 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
-import { spawnSync } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
+import { spawn, spawnSync } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import { fileURLToPath } from 'node:url'
 import { loadOrCreateHostKey, provisionSigningIdentity } from './helpers/vault-host.mjs'
 import { main } from '../bin/hoai-core.mjs'
@@ -45,6 +47,32 @@ test('hoai main launches the vault command with the terminal inherited and forwa
   assert.equal(spawned, true)
   assert.equal(exit, 7)
 })
+
+for (const [name, lock, says, not] of [
+  ['another pairing holds the lock', (path: string) => writeFileSync(path, ''), /Another pairing or set up of this agent is running on this computer\. Nothing was changed\./, /could not be reached/],
+  ['the lock is a link, so nothing is running', (path: string) => symlinkSync(join(path, 'nothing'), path), /Nothing was changed\./, /is running/],
+] as const) {
+  test(`hoai vault-host auto: ${name}`, { skip: name.includes('link') && process.platform === 'win32' ? 'making a link needs a special right on Windows' : false }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'vault-busy-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const server = createServer((_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"none"}') })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const { port } = server.address() as import('node:net').AddressInfo
+    const credentials = join(root, 'pairing.json')
+    writeFileSync(credentials, JSON.stringify({ assistantId: 42, userId: 'fixture-owner', backendUrl: `http://127.0.0.1:${port}`, pairingToken: 'fixture-pairing' }))
+    const dir = join(root, 'vault')
+    lock(`${dir}.setup.lock`)
+    const child = spawn(process.execPath, [fileURLToPath(commandUrl), 'auto', '--assistant', '42', '--state-dir', dir], {
+      env: { ...process.env, HOME: root, USERPROFILE: root, BGOS_ASSISTANT_ID: '', BGOS_PAIRING_TOKEN: '', BGOS_CREDENTIALS_PATH: credentials }, stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    const [stderr, [code]] = await Promise.all([text(child.stderr), once(child, 'exit')])
+    assert.equal(code, 1)
+    assert.match(stderr, says)
+    assert.doesNotMatch(stderr, not)
+  })
+}
 
 test('terminal setup: simulated TTY registers a provisioned identity and records PINNED without leaking keys', async () => {
   const root = mkdtempSync(join(tmpdir(), 'vault-terminal-'))

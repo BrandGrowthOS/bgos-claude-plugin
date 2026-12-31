@@ -461,7 +461,7 @@ test('site 10, exit_boot_fatal: main() rejecting reports once while the process 
 
 const reconcile = () => one(fnNamed('reconcileAlwaysOn'), 'reconcileAlwaysOn')
 
-// Site 11 speaks only when Keep agents running is known to be ON for this
+// Site 11 speaks only when Start with Windows is known to be ON for this
 // agent (Data, CI owner, on PR #203): every Windows daemon used to send it once
 // per boot whatever the setting. The switch is the assistant row's alwaysOn
 // (the computer's switch marks every Claude Code agent on it always-on). The
@@ -572,6 +572,8 @@ test('silent 3: a normal shutdown (SIGINT, SIGTERM, the session going away) repo
       isCleanEnd: () => true,
       agentStatePublisher: { shutdown: () => undefined },
       flushChatCursors: () => undefined,
+      // The pairing lock's own beat, stopped before the release: not made here.
+      lockHeartbeat: null,
       releasePairingLock: () => undefined,
       PAIRING_LOCK_PATH: 'x',
       loginController: { dispose: () => undefined },

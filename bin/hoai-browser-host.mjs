@@ -2573,7 +2573,6 @@ export class BrowserHostCore {
 
   /** The held action's result, for a call that waited the gate out. */
   async _runHeld(answer) {
-    if (!answer.ran) return text('No action of yours was waiting to run.')
     try {
       return toolResult(await answer.ran)
     } catch (err) {
@@ -3027,6 +3026,7 @@ export class BrowserHostCore {
         )
       }
       if (waited.parked) return this._parkedResult(waited, ctx)
+      if (this.gates.heldNothing(gateId)) return text('No action of yours was waiting to run.')
       if (!waited.allowed) return errorResult('policy_denied', deniedMessage(waited.reason, 0))
       // The held action, run at most once however many waiters were queued.
       return this._runHeld(waited)
