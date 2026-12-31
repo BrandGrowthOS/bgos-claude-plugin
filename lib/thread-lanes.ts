@@ -68,6 +68,7 @@ import {
   isSessionId,
   laneSecretPaths,
   protectedGitPaths,
+  THREAD_HANDOFF_SENT,
   THREAD_LANE_REF_DIRS,
   threadLaneArgs,
   threadLaneTranscript,
@@ -76,6 +77,7 @@ import {
   type ThreadTurnMode,
 } from './thread-lane-args.ts'
 import { readStreamFrames, userMessageLine, type SpawnStreamJson, type StreamJsonChild } from './stream-json-child.ts'
+import { isThreadHandoff, threadSender, type ThreadHandoff, type ThreadHandoffOutcome } from './thread-handoff.ts'
 import { sessionTranscriptPath } from '../bin/hoai-core.mjs'
 
 export const THREAD_LANE_MAX_RUNNING = 2
@@ -121,6 +123,14 @@ const STOP_HOOK_LOOP =
   'This turn was stopped because a Stop hook (such as a /goal set in the main chat) kept blocking it from ending. Send your reply again to retry.'
 const ORPHAN_ALIVE = couldNotOpen('an earlier run of this thread is still stopping. Send your reply again in a minute.')
 
+/** What the thread says about a message for the main chat, by what became of it (lib/thread-handoff.ts). */
+const HANDOFF_SAID: Record<Exclude<ThreadHandoffOutcome, 'later'>, string> = {
+  sent: THREAD_HANDOFF_SENT,
+  unsure: 'The agent restarted while this was on its way to the main chat, so it may not have arrived. Look there, and write it here again if it is missing.',
+  refused: "This was not sent to the main chat, because only the owner's own messages are. Ask in the main chat.",
+  failed: 'This was not sent to the main chat, because this computer could not save it first. Write it here again, or ask in the main chat.',
+}
+
 /** A synthetic user message a blocking Stop hook added: its text starts with the CLI's feedback prefix. */
 function isStopHookFeedback(frame: Record<string, unknown>): boolean {
   const message = frame.message as { content?: unknown } | undefined
@@ -155,6 +165,8 @@ export interface ThreadTurnInput {
   text: string
   title: string
   rootText: string
+  /** Who the server's payload says sent it (lib/thread-handoff.ts threadSender). Absent: it names nobody. */
+  sender?: string
 }
 
 export interface ThreadLaneFs {
@@ -236,6 +248,8 @@ export interface ThreadLaneDeps {
   keepClosedMs?: number
   turnTimeoutMs?: number
   postRetryMs?: readonly number[]
+  /** Gives the owner's request to the main session (lib/thread-handoff.ts). Absent: a thread hands nothing over. */
+  handoff?: Pick<ThreadHandoff, 'handOff' | 'owes' | 'told' | 'split' | 'resume'>
 }
 
 /** What a lane keeps on disk, one JSON file per thread. */
@@ -375,6 +389,27 @@ export class ThreadLaneManager {
    */
   turn(input: ThreadTurnInput): { accepted: true; state: 'working' | 'waiting' } {
     validateTurn(input)
+    const rest = this.withoutHandedOver(input)
+    if (rest) return this.take(rest)
+    // The server shows Working for the turn it just sent: the main chat has it, and nothing runs here.
+    const lane = this.laneFor(input)
+    this.post(lane, 'integrations/threads/state', { chatId: input.chatId, rootId: input.rootId, state: 'open' })
+    return { accepted: true, state: 'working' }
+  }
+
+  /**
+   * The turn without what the main chat was given before, or null when that is
+   * all of it (lib/thread-handoff.ts split). What the thread still owes about
+   * those messages, its "Sent" line, is said now.
+   */
+  private withoutHandedOver(input: ThreadTurnInput): ThreadTurnInput | null {
+    if (!this.deps.handoff || input.mode === 'summary') return input
+    const { owed, rest } = this.deps.handoff.split(input)
+    for (const turn of owed) this.handOff(this.laneFor(turn), turn)
+    return rest
+  }
+
+  private take(input: ThreadTurnInput): { accepted: true; state: 'working' | 'waiting' } {
     const lane = this.laneFor(input)
     if (lane.state.closedAt !== null) {
       // A turn on a closed thread means it was reopened.
@@ -508,6 +543,8 @@ export class ThreadLaneManager {
   }
 
   private async reconcileNow(fetchPending: () => Promise<unknown>, opts: { assistantIds?: readonly string[] }): Promise<number> {
+    // Not waited for: a card can be held for minutes behind the owner's own turn.
+    if (this.deps.handoff) this.track(this.deps.handoff.resume())
     const raw = await fetchPending()
     const body = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
     const rows: unknown[] = Array.isArray(body?.turns) ? (body!.turns as unknown[]) : []
@@ -527,6 +564,8 @@ export class ThreadLaneManager {
         title: str(r.title),
         rootText: str(r.rootText),
       }
+      const sender = threadSender(r)
+      if (sender !== undefined) input.sender = sender
       const lane = this.lanes.get(input.rootId)
       if (lane && (lane.current || lane.queue.length > 0)) continue
       if (lane && lane.postsInFlight > 0) {
@@ -540,13 +579,16 @@ export class ThreadLaneManager {
   }
 
   /** One pending row, once no post for its lane is in flight: 1 when a turn started. */
-  private reconcileTurn(input: ThreadTurnInput): number {
+  private reconcileTurn(row: ThreadTurnInput): number {
     try {
-      validateTurn(input)
+      validateTurn(row)
     } catch (err) {
       this.deps.log(`threads: a pending thread was skipped (${err instanceof Error ? err.message : 'error'})`)
       return 0
     }
+    // Before anything else: a turn the main chat was given is finished there, never here.
+    const input = this.withoutHandedOver(row)
+    if (!input) return 0
     const lane = this.lanes.get(input.rootId)
     if (lane && (lane.current || lane.queue.length > 0)) return 0
     const saved = lane ? null : this.load(input.rootId)
@@ -568,7 +610,7 @@ export class ThreadLaneManager {
       return 0
     }
     try {
-      this.turn(input)
+      this.take(input)
       return 1
     } catch (err) {
       this.deps.log(`threads: a pending thread was skipped (${err instanceof Error ? err.message : 'error'})`)
@@ -684,7 +726,7 @@ export class ThreadLaneManager {
       lane.turnSawAssistant = false
       lane.failedTurn = null
       this.armTurnTimer(lane, turn)
-      lane.child.write(userMessageLine(threadTurnPrompt({ ...turn, readOnly: lane.state.readOnly, agentFolder: this.deps.agentFolder })))
+      lane.child.write(userMessageLine(threadTurnPrompt({ ...turn, readOnly: lane.state.readOnly, agentFolder: this.deps.agentFolder, handoff: this.deps.handoff !== undefined })))
     } catch (err) {
       // Nothing on a thread's start may reach the daemon's fault handlers: every
       // error ends here, as one plain log line and one reply in the thread.
@@ -815,6 +857,10 @@ export class ThreadLaneManager {
 
   /** Post a turn's answer where its mode sends it: the summary route, or a reply in the thread (`asReply`: always a reply). */
   private postAnswer(lane: Lane, turn: ThreadTurnInput, raw: string, asReply = false): void {
+    if (this.deps.handoff && turn.mode !== 'summary' && isThreadHandoff(raw)) {
+      this.handOff(lane, turn)
+      return
+    }
     const text = clipThreadText(raw)
     const refused = () => this.answerRefused(lane, turn, text)
     if (turn.mode === 'summary' && !asReply) {
@@ -836,6 +882,47 @@ export class ThreadLaneManager {
         refused,
       )
     }
+  }
+
+  /**
+   * The main session gets the owner's message (turn.text, never the lane's
+   * answer), and the thread says what came of it, in its turn among the lane's
+   * posts. A line that does not land stays owed: the reconnect's list brings
+   * the message back and withoutHandedOver says it then.
+   */
+  private handOff(lane: Lane, turn: ThreadTurnInput): void {
+    const handoff = this.deps.handoff!
+    const outcome = handoff.handOff(turn)
+    lane.postsInFlight++
+    lane.posts = lane.posts
+      .then(() => outcome)
+      .then((went) => {
+        const settled = () => {
+          handoff.told(turn)
+          this.landed(lane, turn)
+        }
+        const reopen = () => this.post(lane, 'integrations/threads/state', { chatId: turn.chatId, rootId: turn.rootId, state: 'open' })
+        // Nothing to say yet: the next reconnect sends it, and then the thread says so.
+        if (went === 'later') return
+        if (went === 'sent' && !handoff.owes(turn)) {
+          this.landed(lane, turn)
+          reopen()
+          return
+        }
+        this.post(
+          lane,
+          'integrations/threads/reply',
+          // Not final: the work is still to be done.
+          { chatId: turn.chatId, rootId: turn.rootId, text: HANDOFF_SAID[went], final: false },
+          reopen,
+          settled,
+          () => { settled(); reopen() },
+        )
+      })
+      .finally(() => {
+        lane.postsInFlight--
+      })
+    this.track(lane.posts)
   }
 
   private failTurn(lane: Lane, turn: ThreadTurnInput, sentence: string): void {

@@ -408,7 +408,7 @@ test('every actingUser.noteInbound site notes the turn chat beside it', () => {
   const inbound = lines
     .map((line, i) => ({ line, i }))
     .filter(({ line }) => line.includes('actingUser.noteInbound('))
-  assert.equal(inbound.length, 4, 'the original poll, stream and socket sites plus human edits')
+  assert.equal(inbound.length, 5, "the original poll, stream and socket sites plus human edits and a thread's hand off")
   for (const { i } of inbound) {
     const window = lines.slice(i, i + 20).join('\n')
     assert.match(
@@ -429,8 +429,8 @@ test('every actingUser.noteInbound site notes the turn chat beside it', () => {
   // Plus the two meeting deliveries, which have no acting user at all.
   assert.equal(
     [...server.matchAll(/turnChat\.note\(/g)].length,
-    7,
-    'four inbound sites, the two meeting delivery sites, and the websocket ' +
+    8,
+    'five inbound sites, the two meeting delivery sites, and the websocket ' +
       'steer note (0.64.0: that rail notes the raw text before routing, a steer ' +
       'delivers its words without /steer, so it notes the delivered text too)',
   )

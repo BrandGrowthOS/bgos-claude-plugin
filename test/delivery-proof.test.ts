@@ -268,7 +268,7 @@ describe('what counts as handed to the session', () => {
     assert.equal(cardMessage(channel({ event_type: 'reply_overdue', chat_id: '7', message_id: '51', age_seconds: '240', ts: 'x' })), null)
   })
 
-  for (const event_type of ['reply_overdue', 'button_clicked', 'ask_answered', 'ask_withdrawn']) {
+  for (const event_type of ['reply_overdue', 'button_clicked', 'ask_answered', 'ask_withdrawn', 'thread_handoff']) {
     test(`${event_type} delivers no message, even on a whole envelope`, () => {
       assert.equal(cardMessage(channel({ ...envelope, event_type })), null)
     })

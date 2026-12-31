@@ -44,8 +44,11 @@ const CARD_ENVELOPE = ['chat_id', 'message_id', 'user', 'user_id', 'assistant_id
 /** The route's page when no limit is asked for: a page this long may have left older rows off its end. */
 const READ_PAGE = 50
 
-/** Cards that name a message and do not deliver it: a reminder of one, the answer to the agent's own card. */
-const NOT_A_DELIVERY = new Set(['reply_overdue', 'button_clicked', 'ask_answered', 'ask_withdrawn'])
+/**
+ * Cards that name a message and do not deliver it: a reminder of one, the answer to the agent's own card. And a thread's
+ * hand off (lib/thread-handoff.ts): it names a thread message, which the chat's own history never lists.
+ */
+const NOT_A_DELIVERY = new Set(['reply_overdue', 'button_clicked', 'ask_answered', 'ask_withdrawn', 'thread_handoff'])
 
 /** A chat history row, as far as these rules read it. */
 export interface DeliveryRowMessage {

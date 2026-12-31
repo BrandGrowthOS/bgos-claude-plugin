@@ -221,6 +221,8 @@ const KINDS: Kind[] = [
     ['an edited line of a meeting', ['message_edited'], untracked('message_edited')],
     ['the end of a peer conversation', ['peer_conversation_closed'], host => host.peerClose()],
     ['a voice task the server did not stamp', ['voice_task_dispatch'], raw('voice_task_dispatch')],
+    // The owner's words, and no server stamp on them (lib/thread-handoff.ts).
+    ['a message a thread handed over', ['thread_handoff'], raw('thread_handoff', '[Thread hand off 901/902: Do it here.]\n\nDraw a cat', { chat_id: String(OWN_CHAT), message_id: '902' })],
     ['a Stop pressed in the app', ['stop_turn'], raw('stop_turn')],
     ...['mission_cleared', 'mission_paused', 'mission_resumed', 'mission_started'].map(type => [`a notice: ${type}`, [type], raw(type)]),
     ...['boot_hello', 'agent_identity', 'liveness_probe', 'auth_rejected', 'jobs_stopped'].map(type => [`a notice: ${type}`, [type], raw(type)]),

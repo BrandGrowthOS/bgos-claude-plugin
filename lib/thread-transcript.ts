@@ -77,6 +77,48 @@ export async function findActiveGoalRow(path: string, chunkBytes: number = CHUNK
 }
 
 /**
+ * What a session's transcript says of one channel card: `read` (a prompt of
+ * the session holds it), `queued` (the CLI took it and no prompt holds it yet:
+ * its queue dies with the process), `none`, or `unknown` (no transcript could
+ * be read).
+ */
+export type CardArrival = 'read' | 'queued' | 'none' | 'unknown'
+
+/** Look for the card whose text holds `mark`, newest line first (lib/thread-handoff.ts). A tool result that quotes it is no delivery. */
+export async function cardInTranscript(path: string, mark: string, chunkBytes: number = CHUNK_BYTES): Promise<CardArrival> {
+  const needle = Buffer.from(mark)
+  const holds = (value: unknown): boolean =>
+    typeof value === 'string'
+      ? value.includes(mark)
+      : Array.isArray(value) && value.some((block: { type?: unknown; text?: unknown } | null) => block?.type === 'text' && holds(block.text))
+  let found: CardArrival = 'none'
+  try {
+    const fh = await open(path, 'r')
+    try {
+      await scanLinesBackwards(fh, (await fh.stat()).size, chunkBytes, (line) => {
+        if (line.indexOf(needle) < 0) return false
+        let row: Record<string, any> | null
+        try {
+          row = JSON.parse(line.toString('utf8'))
+        } catch {
+          return false
+        }
+        // A prompt of its own, or one the CLI put into the running turn.
+        if ((row?.type === 'user' && holds(row.message?.content)) ||
+            (row?.type === 'attachment' && row.attachment?.type === 'queued_command' && holds(row.attachment.prompt))) found = 'read'
+        else if (row?.type === 'queue-operation' && row.operation === 'enqueue' && holds(row.content)) found = 'queued'
+        return found !== 'none'
+      })
+    } finally {
+      await fh.close()
+    }
+  } catch {
+    return 'unknown'
+  }
+  return found
+}
+
+/**
  * Every line of the file, last first, with its byte range, until `onLine`
  * answers true. Linear in the file's size at any chunk size: the part of a
  * line that runs over several chunks is kept as a list of pieces and joined

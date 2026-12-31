@@ -75,7 +75,9 @@ export interface DaemonHarness {
   /** The owner writes in the main chat: stored, and pushed on the socket like the backend does. Answers its id. */
   pushChatMessage(text: string): number
   /** The channel notifications the daemon sent Claude Code (main chat messages handed to the session). */
-  channelCards: Array<{ messageId: number; content: string; at: number }>
+  channelCards: Array<{ messageId: number; content: string; at: number; meta?: Record<string, string> }>
+  /** Call one of the daemon's tools, as the main session does. */
+  callTool(name: string, args: Record<string, unknown>): Promise<unknown>
   /** The daemon's process id. */
   pid: number | null
   tail(): string
@@ -221,6 +223,8 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
   const api = await startFakeAnthropicApi((body, n) => {
     const text = JSON.stringify(body.messages ?? '')
     if (text.includes('THREAD-QUESTION')) return `THREAD-ANSWER-${n}`
+    // A thread asked for something only the main chat can do.
+    if (text.includes('THREAD-REQUEST')) return 'Sent to the main chat.'
     // The main turn asks twice: its first request starts the background task, its second (after the tool result) answers.
     const offersBash = Array.isArray(body.tools) && body.tools.some((t) => (t as { name?: unknown } | null)?.name === 'Bash')
     if (opts.mainBackgroundTask && offersBash && !text.includes('tool_result')) {
@@ -318,12 +322,12 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
     partial = lines.pop() ?? ''
     for (const line of lines) if (line) stderr.push(line)
   })
-  const channelCards: Array<{ messageId: number; content: string; at: number }> = []
+  const channelCards: DaemonHarness['channelCards'] = []
   const client = new Client({ name: 'claude-code-stand-in', version: '0.0.0' }, { capabilities: {} })
   client.fallbackNotificationHandler = async (n) => {
     if (n.method !== 'notifications/claude/channel') return
     const params = (n.params ?? {}) as { meta?: Record<string, string>; content?: unknown }
-    channelCards.push({ messageId: Number(params.meta?.message_id), content: String(params.content ?? ''), at: Date.now() })
+    channelCards.push({ messageId: Number(params.meta?.message_id), content: String(params.content ?? ''), at: Date.now(), meta: params.meta })
   }
   const harness: DaemonHarness = {
     root,
@@ -340,6 +344,7 @@ export async function startDaemonHarness(opts: HarnessOptions): Promise<DaemonHa
     exited: null,
     pending,
     channelCards,
+    callTool: (name, args) => client.callTool({ name, arguments: args }),
     emit: (event, payload) => {
       io.emit(event, payload)
     },
