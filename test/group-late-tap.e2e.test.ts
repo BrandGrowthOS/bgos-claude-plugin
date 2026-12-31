@@ -84,6 +84,8 @@ interface Backend {
   sawAnswered: (rowId: number) => number
   readsOf: (chatId: number) => number
   connected: () => number
+  /** Refuse (502) this many reads of exactly this row once it is answered. */
+  failReads: Map<number, number>
   /** The card's stamp, as handleCallback writes it: the row, first answer wins. */
   stamp: (row: Row, tapperUserId: string, answeredAtMs: number) => void
   /** The live push of that tap, as the gateway sends it: flat, with the group's lane stamp in a channel. */
@@ -105,6 +107,7 @@ async function startBackend(): Promise<Backend> {
   const rows: Row[] = []
   const reads = new Map<number, number>()
   const answeredReads = new Map<number, number>()
+  const failReads = new Map<number, number>()
   let nextId = 7000
   let nextOption = 100
 
@@ -146,6 +149,13 @@ async function startBackend(): Promise<Backend> {
       const afterId = Number(url.searchParams.get('afterId') ?? 0)
       const beforeId = Number(url.searchParams.get('beforeId') ?? Infinity)
       const page = rows.filter((r) => r.chatId === chatId && r.id > afterId && r.id < beforeId)
+      const exact = beforeId === afterId + 2 ? page[0] : undefined
+      const failures = exact?.answeredAt ? failReads.get(exact.id) ?? 0 : 0
+      if (failures > 0) {
+        failReads.set(exact!.id, failures - 1)
+        res.writeHead(502)
+        return void res.end('{}')
+      }
       for (const r of page) if (r.answeredAt) answeredReads.set(r.id, (answeredReads.get(r.id) ?? 0) + 1)
       // The history route carries no lane stamp: only the socket, the pairing poll and the stream do.
       return json({
@@ -181,6 +191,7 @@ async function startBackend(): Promise<Backend> {
     sawAnswered: (rowId) => answeredReads.get(rowId) ?? 0,
     readsOf: (chatId) => reads.get(chatId) ?? 0,
     connected: () => io.of('/').sockets.size,
+    failReads,
     stamp: (row, tapperUserId, answeredAtMs) => {
       const option = row.options[0]!
       row.answeredAt = new Date(answeredAtMs).toISOString()
@@ -363,13 +374,150 @@ async function withWorld(run: (w: World) => Promise<void>): Promise<void> {
   }
 }
 
+/** The button taps the channel's lane was told of, whichever card they were on. */
+const laneTaps = (w: World): Turn[] => w.turns().filter((t) => t.folder === String(CHANNEL) && t.text.includes('[Button tap in this group]'))
+
 /** Every time the agent was told of this tap: the turns of the channel's lane, and the main session's cards. */
 function heardIn(w: World, row: Row): { lane: Turn[]; main: World['cards'] } {
   return {
-    lane: w.turns().filter((t) => t.folder === String(row.chatId) && t.text.includes('[Button tap in this group]')),
+    lane: laneTaps(w).filter((t) => t.text.includes(`message_id=${row.id}`)),
     main: w.cards.filter((c) => c.meta.message_id === String(row.id) || c.content.includes(`message_id=${row.id}`)),
   }
 }
+
+/** A button card in a chat that this daemon's reply tool did not post (the agent's own API call, an earlier run). */
+function foreignCard(w: World, id: number, text: string, chatId = MAIN): Row {
+  const row: Row = {
+    id, chatId, text,
+    options: [{ id: id * 10, text: 'Yes', callbackData: 'u:yes' }, { id: id * 10 + 1, text: 'No', callbackData: 'u:no' }],
+    answeredAt: null, humanPrincipal: null, answerPayload: null,
+  }
+  w.backend.rows.push(row)
+  return row
+}
+
+describe('two open cards in one channel: the lane is told which one a member pressed', { concurrency: 1 }, () => {
+  for (const late of [false, true]) {
+    test(`${late ? 'eleven minutes after' : 'inside the ten minutes'}: each tap once, with its own question and message id, the main session never`, OPTS, async () => {
+      await withWorld(async (w) => {
+        const room = await w.postCard(CHANNEL, 'Shall I book the room?')
+        const order = await w.postCard(CHANNEL, 'Shall I cancel the order?')
+        await waitFor(() => w.backend.readsOf(CHANNEL) >= 3, 'the fast poll of the channel')
+        if (late) {
+          await w.moveClock(ELEVEN_MINUTES)
+          await waitFor(() => w.backend.connected() > 0, 'the socket after the clock moved')
+        }
+        for (const [row, question, other] of [[room, 'Shall I book the room?', 'cancel the order'], [order, 'Shall I cancel the order?', 'book the room']] as const) {
+          w.backend.stamp(row, MEMBER, w.daemonNow())
+          w.backend.pushClick(row, MEMBER)
+          await settle(() => heardIn(w, row).lane.length > 0, 10_000)
+          const heard = heardIn(w, row)
+          assert.deepEqual([heard.lane.length, heard.main.length], [1, 0], `${question} the lane once, the main session never`)
+          const said = heard.lane[0]!.text.slice(heard.lane[0]!.text.indexOf('[Button tap in this group]'))
+          assert.match(said, /pressed .?"Yes"/)
+          assert.ok(said.includes(`Original question: ${question}`), said)
+          assert.ok(!said.includes(other), 'the other card is not named')
+        }
+        // The same frames again, and later reads of the channel that carry both answered rows.
+        w.backend.pushClick(room, MEMBER)
+        w.backend.pushClick(order, MEMBER)
+        const seen = w.backend.sawAnswered(room.id)
+        await w.postCard(CHANNEL, 'Anything else?')
+        await waitFor(() => w.backend.sawAnswered(room.id) >= seen + 2, 'later polls that read the answered cards')
+        await sleep(4_000)
+        assert.equal(laneTaps(w).length, 2, 'two taps, two turns')
+        assert.equal(w.cards.filter((c) => c.content.includes('[button_clicked]')).length, 0, 'none in the main session')
+      })
+    })
+  }
+
+  test('the push is lost: the poll tells the lane, once, with the question, and the main session nothing', OPTS, async () => {
+    await withWorld(async (w) => {
+      const room = await w.postCard(CHANNEL, 'Shall I book the room?')
+      const order = await w.postCard(CHANNEL, 'Shall I cancel the order?')
+      await waitFor(() => w.backend.readsOf(CHANNEL) >= 3, 'the fast poll of the channel')
+      // The server runs this channel as a lane: the first tap came stamped for it.
+      w.backend.stamp(room, MEMBER, w.daemonNow())
+      w.backend.pushClick(room, MEMBER)
+      await waitFor(() => heardIn(w, room).lane.length > 0, 'the first tap in the lane')
+      w.backend.stamp(order, MEMBER, w.daemonNow())
+      await settle(() => heardIn(w, order).lane.length + heardIn(w, order).main.length > 0, 20_000)
+      // A frame that comes after all is no second tap.
+      w.backend.pushClick(order, MEMBER)
+      await sleep(3_000)
+      const heard = heardIn(w, order)
+      assert.deepEqual([heard.lane.length, heard.main.length], [1, 0])
+      assert.match(heard.lane[0]!.text, /Original question: Shall I cancel the order\?/)
+      assert.equal(laneTaps(w).length, 2)
+    })
+  })
+
+  test('a card this daemon did not post is read for its question, also when the first read fails', OPTS, async () => {
+    await withWorld(async (w) => {
+      const row = foreignCard(w, 8101, 'Shall I invite the others?', CHANNEL)
+      foreignCard(w, 8102, 'Shall I move the date?', CHANNEL)
+      w.backend.failReads.set(row.id, 1)
+      w.backend.stamp(row, MEMBER, w.daemonNow())
+      w.backend.pushClick(row, MEMBER)
+      w.backend.pushClick(row, MEMBER)
+      await settle(() => laneTaps(w).length > 0, 10_000)
+      await sleep(2_500)
+      const heard = heardIn(w, row)
+      assert.deepEqual([laneTaps(w).length, heard.lane.length, heard.main.length], [1, 1, 0])
+      assert.match(heard.lane[0]!.text, /Original question: Shall I invite the others\?/)
+      assert.equal(w.backend.failReads.get(row.id), 0, 'the first read was refused')
+    })
+  })
+
+  test('a server that runs no lane for the channel sends the tap unstamped: the main session is told once, with the question', OPTS, async () => {
+    await withWorld(async (w) => {
+      const row = await w.postCard(CHANNEL, 'Shall I book the room?')
+      await waitFor(() => w.backend.readsOf(CHANNEL) >= 2, 'the fast poll of the channel')
+      w.backend.stamp(row, MEMBER, w.daemonNow())
+      w.backend.pushClick(row, MEMBER, { lane: undefined, groupThread: undefined })
+      await waitFor(() => heardIn(w, row).main.length > 0, 'the tap in the main session')
+      await sleep(4_000)
+      const heard = heardIn(w, row)
+      assert.deepEqual([laneTaps(w).length, heard.main.length], [0, 1])
+      assert.match(heard.main[0]!.content, /Original question: Shall I book the room\?/)
+    })
+  })
+})
+
+describe('a tap in the main chat keeps its question', { concurrency: 1 }, () => {
+  test('on a card the reply tool did not post', OPTS, async () => {
+    await withWorld(async (w) => {
+      await w.postCard(MAIN, 'Keeps the chat on the fast poll?')
+      const row = foreignCard(w, 8001, 'Shall I start?')
+      const reads = w.backend.readsOf(MAIN)
+      await waitFor(() => w.backend.readsOf(MAIN) >= reads + 3, 'polls that saw the card open')
+      w.backend.stamp(row, OWNER, w.daemonNow())
+      w.backend.pushClick(row, OWNER)
+      await waitFor(() => heardIn(w, row).main.length > 0, 'the tap in the main session')
+      await sleep(4_000)
+      const heard = heardIn(w, row)
+      assert.equal(heard.main.length, 1)
+      assert.match(heard.main[0]!.content, /Clicked: Yes[^]*Original question: Shall I start\?/)
+    })
+  })
+
+  test("on the reply tool's own card when its exact read fails once, and the owner's tap stays the owner's", OPTS, async () => {
+    await withWorld(async (w) => {
+      const row = await w.postCard(MAIN, 'Shall I start?')
+      const reads = w.backend.readsOf(MAIN)
+      await waitFor(() => w.backend.readsOf(MAIN) >= reads + 2, 'polls that saw the card open')
+      w.backend.failReads.set(row.id, 1)
+      w.backend.stamp(row, OWNER, w.daemonNow())
+      w.backend.pushClick(row, OWNER)
+      await waitFor(() => heardIn(w, row).main.length > 0, 'the tap in the main session')
+      await sleep(4_000)
+      const heard = heardIn(w, row)
+      assert.equal(heard.main.length, 1)
+      assert.match(heard.main[0]!.content, /Clicked: Yes[^]*Original question: Shall I start\?/)
+      assert.ok(!heard.main[0]!.content.includes('<hoai-untracked/>'), "still the owner's own tap")
+    })
+  })
+})
 
 describe('a tap in a group or channel reaches the agent once', { concurrency: 1 }, () => {
   test("a member's tap eleven minutes after the card arrives as inbound_click: exactly one button tap in that channel's lane", OPTS, async () => {
@@ -417,13 +565,26 @@ describe('a tap in a group or channel reaches the agent once', { concurrency: 1 
     })
   })
 
-  test('the same tap by poll and then by socket is announced once', OPTS, async () => {
+  test('the same tap by poll and then by socket is announced once, in the lane', OPTS, async () => {
+    await withWorld(async (w) => {
+      const row = await w.postCard(CHANNEL, 'Shall I invite the others?')
+      await waitFor(() => w.backend.readsOf(CHANNEL) >= 2, 'a poll that saw the card open')
+      w.backend.stamp(row, MEMBER, w.daemonNow())
+      await waitFor(() => w.backend.sawAnswered(row.id) > 0, 'the poll to read the answered card')
+      await sleep(300)
+      w.backend.pushClick(row, MEMBER)
+      await sleep(5_000)
+      const heard = heardIn(w, row)
+      assert.deepEqual([heard.lane.length, heard.main.length], [1, 0])
+    })
+  })
+
+  test('no push ever comes and this daemon holds no lane for the channel: the main session is told once, never nobody', OPTS, async () => {
     await withWorld(async (w) => {
       const row = await w.postCard(CHANNEL, 'Shall I invite the others?')
       await waitFor(() => w.backend.readsOf(CHANNEL) >= 2, 'a poll that saw the card open')
       w.backend.stamp(row, MEMBER, w.daemonNow())
       await waitFor(() => heardIn(w, row).main.length > 0, 'the poll to announce the tap')
-      w.backend.pushClick(row, MEMBER)
       await sleep(3_000)
       const heard = heardIn(w, row)
       assert.deepEqual([heard.lane.length, heard.main.length], [0, 1])

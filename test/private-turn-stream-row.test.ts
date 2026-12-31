@@ -9,9 +9,9 @@
  * skipped the claimed id. Every stream fixture in the lane's tests carried `text`, which is why nothing caught it.
  *
  * The fix: a stream tap on a card this daemon posted and noted (notePostedButtonCard) is not announced from the stream
- * payload. The stream hands the id to the open card path's own read (readPostedButtonCard, one GET by id), which
+ * payload, nor is one on any other card when the payload has no text to quote. The stream hands the id to the open card path's own read (readPostedButtonCard, one GET by id), which
  * judges the row's own text, person flag and stamp, with the 90 s window counted from the row's answeredAt, and the
- * shared claim set keeps one announce per tap. Only when that read fails (and the card is still open and unclaimed) is
+ * shared claim set keeps one announce per tap. Only when that read keeps failing (and the card is still open and unclaimed) is
  * the tap announced from the stream payload, and then never as a private turn.
  *
  * These run the shipping server.ts slices (readPostedButtonCard, announcePostedButtonAnswer, the history page and
@@ -94,7 +94,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await new Promise<void>(
 function rig() {
   const notes: Array<{ params: { content: string; meta: Record<string, string> } }> = []
   const postedButtons = createPostedButtons()
-  const state: { row: unknown, fail: Error | null, reads: number } = { row: row({ humanPrincipal: true }, { answeredAt: null }), fail: null, reads: 0 }
+  const state: { row: unknown, fail: Error | null, failTimes: number, reads: number } = { row: row({ humanPrincipal: true }, { answeredAt: null }), fail: null, failTimes: 0, reads: 0 }
   const scope: Record<string, unknown> = {
     ...plan, ...stream, ...text, ...permission, ...inbound, ...card,
     BUTTON_PROMPT_FAST_WINDOW_MS, isBrowserDownloadCard, selectClickTransitions,
@@ -104,13 +104,15 @@ function rig() {
     bgosGet: async () => {
       state.reads++
       if (state.fail) throw state.fail
+      if (state.failTimes-- > 0) throw new Error('GET 502: ')
       return { messages: state.row ? [state.row] : [] }
     },
     updateDrainMode: false, lockHeld: true,
     humanMessageEdits: { isChatDeleted: () => false },
     lanesOnForThisAgent: false, chatOwnership: { isOthers: () => false }, groupChatIds: new Set<string>(), meetingChatIds: new Set<string>(),
     ownerAnnounceRefused, ownerLaneVerdict, noteLaneMisroute: () => {},
-    routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined,
+    routeGroupStreamTap: () => false, routeGroupPollTaps: () => undefined, groupTakesRowTap: () => false,
+    sleepMs: async () => {}, TAP_ROW_READ_WAITS_MS: [0, 1, 1, 1],
     log: () => {}, trackMessageOperation: (op: () => Promise<void>) => op(),
     mcp: { notification: async (note: (typeof notes)[number]) => { notes.push(note) } },
     privateTurns: createPrivateTurnTracker({ ownerUserId: OWNER }), privateTapCardNoting: privateTapCard, isHumanClick,
@@ -130,7 +132,7 @@ function rig() {
   const pageEnd = source.indexOf(pageEndLine, pageStart) + pageEndLine.length
   assert.ok(pageStart > 0 && pageEnd > pageStart)
   const js = ts.transpileModule([
-    'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
+    'holdButtonCard', 'announceTapFromRow', 'notePostedButtonCard', 'settlePostedButtonCard', 'hasPendingPostedButtonCard',
     'readPostedButtonCard', 'announcePostedButtonAnswer', 'rememberAnnouncedClick',
     'foreignPlanTap', 'applyPlanAnswer', 'applyStreamButtonsAnswered', 'tapRefusedHere',
   ].map(declaration).join('\n') + `\nfunction pollPage(data) { const chatId = '${CHAT}'; const lastSeen = 102;\n${source.slice(pageStart, pageEnd)}\n}`,
@@ -280,7 +282,35 @@ test('H1 the row read fails: the tap is still announced once, from the stream, a
   })
 })
 
-test('H1 the card is gone or not this daemon\'s to read (403, 404, 410): closed unread and said so once, and the tap opens no turn', async () => {
+test('a pushed tap whose row read fails once is announced from the row: with its question, and still the owner\'s private turn', async () => {
+  await withStreamEnv('true', async () => {
+    const h = rig()
+    await h.post()
+    h.state.row = row({ humanPrincipal: true })
+    h.state.failTimes = 1
+    h.api.applyStreamButtonsAnswered(realStreamUpdate({ humanPrincipal: true }))
+    await flush()
+    assert.equal(h.notes.length, 1, 'announced once')
+    assert.match(h.notes[0].params.content, /Original question: Archive the launch card\?/)
+    assert.match(h.notes[0].params.content, TOKEN, 'a failed read does not cost the owner their turn')
+  })
+})
+
+test('a pushed tap whose row reads as unanswered is not lost: read again, then announced from the push with the question as posted', async () => {
+  await withStreamEnv('true', async () => {
+    const h = rig()
+    await h.post()
+    const readsBefore = h.state.reads
+    h.api.applyStreamButtonsAnswered(realStreamUpdate({ humanPrincipal: true }))
+    await flush()
+    assert.equal(h.state.reads - readsBefore, 4, 'every read was tried')
+    assert.equal(h.notes.length, 1, 'announced once')
+    assert.match(h.notes[0].params.content, /Original question: Archive the launch card\?/, 'the question this daemon posted')
+    assert.doesNotMatch(h.notes[0].params.content, TOKEN, 'no private turn on a tap no row shows')
+  })
+})
+
+test('H1 the card is gone or not this daemon\'s to read (403, 404, 410): the pushed tap is announced at once, and opens no turn', async () => {
   await withStreamEnv('true', async () => {
     for (const status of [403, 404, 410]) {
       const h = rig()
@@ -288,21 +318,42 @@ test('H1 the card is gone or not this daemon\'s to read (403, 404, 410): closed 
       h.state.fail = Object.assign(new Error(`HTTP ${status}`), { status })
       h.api.applyStreamButtonsAnswered(realStreamUpdate({ humanPrincipal: true }))
       await flush()
-      assert.ok(h.notes.length <= 1, `${status}: at most one line`)
+      assert.equal(h.notes.length, 1, `${status}: one line`)
+      assert.match(h.notes[0].params.content, /\[button_clicked\] Clicked: Archive it/, `${status}: the tap itself, not that it cannot be read`)
       assert.ok(h.notes.every((n) => !TOKEN.test(n.params.content)), `${status}: no private turn`)
     }
   })
 })
 
-test('H1 control: a stream tap on a card this daemon did not note (no receipt) keeps the stream\'s own rule: announced once, and with no card text on the wire, no turn', async () => {
+test('a pushed tap on a card this daemon did not post is read by its id too: announced once, with its question, and no turn', async () => {
   await withStreamEnv('true', async () => {
     const h = rig()
-    await h.post(false)
-    const readsBefore = h.state.reads
+    h.state.row = row({ humanPrincipal: true })
     h.api.applyStreamButtonsAnswered(realStreamUpdate({ humanPrincipal: true }))
     await flush()
-    assert.equal(h.state.reads, readsBefore, 'no read: the card was never noted here')
+    assert.equal(h.state.reads, 1, 'one GET by id')
+    h.api.pollPage({ messages: [row({ humanPrincipal: true })] })
+    h.api.applyStreamButtonsAnswered(realStreamUpdate({ humanPrincipal: true }))
+    await flush()
     assert.equal(h.notes.length, 1, 'announced once')
-    assert.doesNotMatch(h.notes[0].params.content, TOKEN, 'no turn: the wire has no card text to match')
+    assert.match(h.notes[0].params.content, /Original question: Archive the launch card\?/)
+    assert.doesNotMatch(h.notes[0].params.content, TOKEN, 'no turn: nobody here posted this card')
+  })
+})
+
+test('a pushed tap whose row says it is a question of ask_user_input, or a browser download card, is no button click', async () => {
+  await withStreamEnv('true', async () => {
+    for (const kind of [{ messageType: 'ask_user_input' }, { messageType: 'approval_request', approvalMeta: { tool: 'browser_gate', browser_gate: { kind: 'download' } } }]) {
+      const h = rig()
+      const r = row({ humanPrincipal: true })
+      Object.assign(r.message, kind)
+      h.state.row = r
+      h.api.applyStreamButtonsAnswered(realStreamUpdate({ humanPrincipal: true }))
+      await flush()
+      h.api.applyStreamButtonsAnswered(realStreamUpdate({ humanPrincipal: true }))
+      await flush()
+      assert.equal(h.state.reads, 1, `${kind.messageType}: its row was read, once`)
+      assert.equal(h.notes.length, 0, `${kind.messageType}: never announced as a click`)
+    }
   })
 })

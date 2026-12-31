@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.91
 
-When someone taps a button on an agent's message in a group or channel, the agent now hears it at once, however long after the message the tap comes. A tap more than about ten minutes later used to show as chosen in the app while the agent never learned of it, until somebody wrote the answer as a message. A tap in a private chat also arrives at once, where a late one could take up to five minutes. Each tap still reaches the agent once. A tap made while the agent's computer is offline is not covered by this yet in a group or channel.
+When someone taps a button on an agent's message in a group or channel, the agent now hears it at once, however long after the message the tap comes. A tap more than about ten minutes later used to show as chosen in the app while the agent never learned of it, until somebody wrote the answer as a message. A tap in a private chat also arrives at once, where a late one could take up to five minutes. Each tap still reaches the agent once. In a group or channel it goes to the agent's own thread for that group, with the question that was on the card, so an agent with two open questions there knows which one was answered. A tap made while the agent's computer is offline is not covered by this yet in a group or channel.
 
 ## 0.92.90
 

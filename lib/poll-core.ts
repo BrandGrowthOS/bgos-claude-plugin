@@ -642,6 +642,8 @@ export function isBrowserDownloadCard(approvalMeta: unknown): boolean {
  * the socket's `inbound_click` (sent to a paired agent only) and the update
  * stream. Whichever comes first claims the message id in server.ts's shared
  * announcedClickIds, and pollChat drops a claimed id from what this returns.
+ * A push carries no card text, so it claims only once the card's own row is
+ * read: until then a poll that reads the row first announces the tap.
  * This poll stays the way a tap is heard when the push was missed or never
  * sent, so it must itself announce a tap exactly once, no matter how many
  * times the message is polled afterwards.
