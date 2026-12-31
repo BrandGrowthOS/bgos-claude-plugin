@@ -574,7 +574,7 @@ import {
   launchCommandFor,
   marketplaceChannelSpec,
 } from './bin/bgos-install-method.mjs'
-import { resolveChannelSpec } from './bin/hoai-core.mjs'
+import { resolveChannelSpec, sessionTranscriptPath } from './bin/hoai-core.mjs'
 import { writeCredentialsFile } from './bin/bgos-pair.mjs'
 import { threadOptionsWarning } from './bin/bgos-launch.mjs'
 import {
@@ -1303,7 +1303,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { ThreadLaneManager, liveThreadWork, threadsPendingPath } from './lib/thread-lanes.ts'
-import { clearActiveGoal, copyTranscriptClearingGoal } from './lib/thread-transcript.ts'
+import { THREAD_HANDOFF_LEDGER_FILE, ThreadHandoff } from './lib/thread-handoff.ts'
+import { cardInTranscript, clearActiveGoal, copyTranscriptClearingGoal } from './lib/thread-transcript.ts'
 import { checkoutLimits, checkoutTooLarge } from './lib/thread-repo-size.ts'
 import { randomInt } from 'node:crypto'
 import { GroupLaneManager, type GroupApproval, type GroupDelivery } from './lib/group-lanes.ts'
@@ -6365,6 +6366,24 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
     {
+      name: 'thread_reply',
+      description:
+        'Answer into a thread of your owner\'s chat. A thread cannot use your tools, so when your owner asks one for ' +
+        'something it cannot do, it hands you their message as a card with event_type="thread_handoff". Do the work, ' +
+        'then say what came of it here, with that card\'s chat_id and thread_root_id, so your owner reads it where they ' +
+        'asked. Not for side conversations with other agents, and not for the main chat (that is reply).',
+      inputSchema: {
+        type: 'object' as const,
+        properties: {
+          chat_id: { type: 'string', description: 'The card\'s chat_id.' },
+          thread_root_id: { type: 'string', description: 'The card\'s thread_root_id.' },
+          text: { type: 'string', description: 'What to say in the thread, at most 20,000 characters.' },
+          final: { type: 'boolean', description: 'Optional. False while the work goes on or you wait for your owner. Default: false only when the text ends with a question mark.' },
+        },
+        required: ['chat_id', 'thread_root_id', 'text'],
+      },
+    },
+    {
       name: 'complete_side_thread',
       description:
         'Mark a side conversation complete with a one-line synthesis. The user ' +
@@ -9051,6 +9070,15 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
         return { content: [{ type: 'text', text: `peer_status failed: ${errMsg}` }], isError: true }
+      }
+    }
+
+    case 'thread_reply': {
+      try {
+        const result = await threadHandoff.replyInThread(rawArgs)
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+      } catch (err) {
+        return { content: [{ type: 'text', text: `thread_reply failed: ${err instanceof Error ? err.message : String(err)}` }], isError: true }
       }
     }
 
@@ -16791,7 +16819,39 @@ function threadsEmptyMcpConfig(): string {
   }
   return path
 }
+// A thread hands the owner's request to this session (lib/thread-handoff.ts), which answers it there with thread_reply.
+const threadHandoff = new ThreadHandoff({
+  ownerUserId: USER_ID,
+  assistantId: String(ASSISTANT_ID),
+  isOwnerChat: (chatId) => !chatOwnership.isOthers(chatId) && (mainChatIds.includes(chatId) || chatOwnership.isOwners(chatId)),
+  mainSession: () => provenSessionId(),
+  claudeProcess: () => {
+    const [pid, started] = [agentClaudePid(), privateClaudeStartMs()]
+    return pid === null || started === null ? null : `${pid}:${started}`
+  },
+  arrival: (sessionId, mark) => cardInTranscript(sessionTranscriptPath(homedir(), CLAUDE_PROJECT_CWD, sessionId, CLAUDE_CONFIG_DIR), mark),
+  // The path of a message the owner typed in the main chat, and the owner's turn like one. Only the server's stamp opens
+  // a private turn, and a thread message carries none, so the card goes out without one. Not while this daemon takes no
+  // messages: the ledger keeps it for the next reconnect.
+  deliver: (card) => updateDrainMode || !channelArmed || !lockHeld
+    ? Promise.reject(new Error('the main session takes no messages now'))
+    : trackMessageOperation(() => deliverInbound(null, () => channelNotify(() => {
+        lastInboundUserByChat.set(card.meta.chat_id!, USER_ID)
+        actingUser.noteInbound({ chatId: card.meta.chat_id!, userId: USER_ID, senderType: 'user' })
+        turnChat.note({
+          chatId: card.meta.chat_id!,
+          kind: 'user',
+          text: card.content,
+          now: Date.now(),
+        })
+        return { content: card.content, meta: card.meta }
+      }))),
+  post: (path, body) => bgosPost(path, body),
+  ledgerPath: pathJoin(THREADS_STATE_DIR, THREAD_HANDOFF_LEDGER_FILE),
+  log,
+})
 const threadLanes = new ThreadLaneManager({
+  handoff: threadHandoff,
   spawn: spawnStreamJson,
   claudeBin: resolveClaude,
   cliProblem: async () => threadsCliProblem(await threadsCliGate.ready(), 'turn'),

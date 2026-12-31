@@ -93,6 +93,31 @@ test(`a thread on a real Claude Code agent (${CLAUDE_VERSION || 'no claude'}) ge
   }
 })
 
+test('a request in a thread reaches the main session as the owner wrote it, once, and its answer lands in the thread', OPTS, async () => {
+  const h = await startDaemonHarness({ claude: CLAUDE })
+  try {
+    const words = 'THREAD-REQUEST merge the release.\n\nThen tell me.'
+    const ask = (rpcId: string) => h.threadTurn({ rpcId, chatId: '7', rootId: '901', replyId: '902', text: words })
+    const handed = () => h.channelCards.filter((c) => c.meta?.event_type === 'thread_handoff')
+    ask('rpc-handoff-1')
+    await waitFor(() => replies(h).length > 0 || h.exited !== null, 120_000)
+    assert.deepEqual(replies(h), [{ chatId: '7', rootId: '901', text: 'Sent to the main chat.', final: false }], h.tail())
+    assert.equal(handed().length, 1, h.tail())
+    // The daemon puts its own provenance tag behind every card no server stamp proves.
+    assert.ok(handed()[0]!.content.includes(`]\n\n${words}\n<hoai-`), handed()[0]!.content)
+    assert.equal(handed()[0]!.meta?.thread_root_id, '901')
+    assert.equal(handed()[0]!.messageId, 902)
+    ask('rpc-handoff-2')
+    await sleep(2_000)
+    assert.equal(handed().length, 1, `the same message again is not handed over again${h.tail()}`)
+    await h.callTool('thread_reply', { chat_id: '7', thread_root_id: '901', text: 'Merged.' })
+    assert.deepEqual(replies(h).at(-1), { chatId: '7', rootId: '901', text: 'Merged.', final: true }, h.tail())
+    assert.equal(replies(h).length, 2)
+  } finally {
+    await h.close()
+  }
+})
+
 test('a thread answer the server refuses is tried once, is saved, and the owner is told in the thread', OPTS, async () => {
   const h = await startDaemonHarness({ claude: CLAUDE, refuseThreadReply: (body) => /^THREAD-ANSWER/.test(String(body?.text)) })
   try {

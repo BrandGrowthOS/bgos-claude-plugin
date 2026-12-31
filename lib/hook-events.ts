@@ -364,6 +364,7 @@ export const OWN_MCP_TOOLS = [
   'complete_peer_thread',
   'peer_status',
   'complete_side_thread',
+  'thread_reply',
   'meeting_reply',
   'add_to_meeting',
   'call_owner',

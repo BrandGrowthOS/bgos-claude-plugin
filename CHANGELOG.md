@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.94
+
+Ask a thread for something it cannot do, such as a merge, a label, the board or a message to another agent, and it now hands your request to the main chat by itself. The thread says "Sent to the main chat.", the agent does the work there, and the result comes back into the thread. Before, a thread could only talk, and what you asked for there was never done. Only your own message goes over, word for word: never another person's or agent's, and nothing the thread quotes or writes. It goes over once, also when the agent restarts in the middle. If a restart leaves it unclear whether it arrived, the thread tells you and does not send it twice. A question is still answered in the thread. The thread hands over one message and not the conversation, so where a "yes, do it" does not say what to do, it asks you to write the whole request.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.

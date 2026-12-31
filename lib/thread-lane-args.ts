@@ -480,6 +480,18 @@ export function asidePrompt(question: string, quote: string, history: readonly A
   return parts.join('\n\n')
 }
 
+/** What the thread says once the owner's message is with the main session, and the line the lane asks for it with. */
+export const THREAD_HANDOFF_SENT = 'Sent to the main chat.'
+
+/** In front of every turn of a thread that can hand over (lib/thread-handoff.ts), so a long thread does not forget it. */
+export const THREAD_HANDOFF_INSTRUCTION =
+  'This thread has none of the chat\'s tools. When the owner\'s message below asks for something you cannot do here ' +
+  '(merge, push, labels, the board, missions, schedules, email, messages to other agents, work outside this thread\'s folder), ' +
+  'do not try it and do not explain: answer with exactly this one line and nothing else: Sent to the main chat. ' +
+  'The owner\'s message then goes to the main chat, word for word and alone, and the result comes back here. ' +
+  'If it does not say by itself what to do (a "yes, do it"), ask the owner to write the whole request in one message instead. ' +
+  'Answer a question here yourself. Never say in other words that something was sent or done.'
+
 /** The user message a thread lane gets for one turn. */
 export function threadTurnPrompt(input: {
   mode: ThreadTurnMode
@@ -488,9 +500,12 @@ export function threadTurnPrompt(input: {
   rootText: string
   readOnly?: boolean
   agentFolder?: string
+  /** This thread can hand the owner's request to the main chat (lib/thread-handoff.ts). */
+  handoff?: boolean
 }): string {
   if (input.mode === 'summary') return SUMMARY_INSTRUCTION
-  if (input.mode === 'reply') return input.text
+  const text = input.handoff === true ? `[${THREAD_HANDOFF_INSTRUCTION}]\n\n${input.text}` : input.text
+  if (input.mode === 'reply') return text
   const folderInstruction = input.readOnly === true
     ? input.agentFolder
       ? `This thread is read only: read files in the agent folder ${JSON.stringify(input.agentFolder)} and do not edit files.`
@@ -504,7 +519,7 @@ export function threadTurnPrompt(input: {
     `It is a separate conversation about this message: ${rootSentence} ` +
     `${folderInstruction} The main conversation continues without you. ` +
     'Any goal (/goal) set in the main conversation does not apply in this thread. Answer only this thread\'s message.]\n\n' +
-    input.text
+    text
   )
 }
 

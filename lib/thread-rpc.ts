@@ -18,6 +18,7 @@
  */
 
 import { AsideError, type AsideInput } from './aside-fork.ts'
+import { threadSender } from './thread-handoff.ts'
 import { ThreadLaneError, type ThreadTurnInput } from './thread-lanes.ts'
 import { GroupLaneError } from './group-lanes.ts'
 import type { AsideExchange, ThreadTurnMode } from './thread-lane-args.ts'
@@ -68,6 +69,7 @@ export function threadTurnPayload(payload: Record<string, unknown>, frameChatId:
   if (mode !== 'start' && mode !== 'reply' && mode !== 'summary') {
     throw new ThreadRpcError('bad_request', 'A thread turn mode is start, reply or summary.')
   }
+  const sender = threadSender(payload)
   return {
     chatId,
     rootId,
@@ -76,6 +78,7 @@ export function threadTurnPayload(payload: Record<string, unknown>, frameChatId:
     text: str(payload.text),
     title: str(payload.title),
     rootText: str(payload.rootText),
+    ...(sender === undefined ? {} : { sender }),
   }
 }
 

@@ -234,7 +234,8 @@ describe('server.ts wiring', () => {
   test('every inbound sender write also notes the acting user', () => {
     const writes = (src.match(/lastInboundUserByChat\.set\(/g) ?? []).length
     const notes = (src.match(/actingUser\.noteInbound\(/g) ?? []).length
-    expect(writes).toBe(4)
+    // The fifth is a thread's hand off (lib/thread-handoff.ts): the owner's own turn.
+    expect(writes).toBe(5)
     expect(notes).toBe(writes)
   })
 })
