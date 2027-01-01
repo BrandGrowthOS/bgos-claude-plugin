@@ -1815,7 +1815,7 @@ function noteBackendReach(status: number | null): void {
 
 async function bgosGet(
   path: string,
-  opts?: { cacheKey?: string; callerAssistantId?: string; headers?: Record<string, string>; conditional?: boolean },
+  opts?: { cacheKey?: string; callerAssistantId?: string; headers?: Record<string, string>; conditional?: boolean; onServerTime?: (ms: number) => void },
 ): Promise<unknown> {
   const url = `${API_BASE}/${path.replace(/^\//, '')}`
   const cacheKey = opts?.cacheKey ?? path
@@ -1850,6 +1850,8 @@ async function bgosGet(
         throw new Error(`GET ${response.status}: ${errorBodyText(text)}`)
       }
       if (riddenByEtag) bgosEtagCache.record(cacheKey, response.headers.get('etag'))
+      const serverTime = Date.parse(response.headers.get('date') ?? '')
+      if (Number.isFinite(serverTime)) opts?.onServerTime?.(serverTime)
       return response.json()
     },
   )
@@ -2776,7 +2778,8 @@ function accountQuestionWaits(): boolean {
   const dir = agentStateDir(homedir(), ASSISTANT_ID)
   if (!dir) return false
   // Asked before every key and every restart: which claude is here is looked up only where a stop is written down.
-  return (nodeFs().exists(pathJoin(dir, ACCOUNT_STOP_FILE_NAME)) && accountStopPending(nodeFs(), dir, agentClaudePid())) || startAsksOwner(nodeFs(), dir)
+  return (nodeFs().exists(pathJoin(dir, ACCOUNT_STOP_FILE_NAME)) && accountStopPending(nodeFs(), dir, agentClaudePid())) ||
+    startAsksOwner({ assistantId: ASSISTANT_ID, stateDir: dir }, { fs: nodeFs(), home: homedir(), env: process.env }, agentClaudePid)
 }
 
 async function runTmux(argv: string[]): Promise<string> {
@@ -3130,7 +3133,8 @@ function planSteerFor(input: {
         signal: hookTurnSignal({ lastEventAtMs: lastHookEventAtMs, endedSessionId: hookEndedSessionId }),
         live: hookTurnLive || hookTurn.carried.size > 0,
       }),
-      dialogOpen: pendingPermissions.size > 0,
+      // The account question too: an Escape or an Enter that met it would end the session.
+      dialogOpen: pendingPermissions.size > 0 || accountQuestionWaits(),
       // Only while the hooks report a live turn does the tracker name ITS chat
       // (turnChat.current returns the turn's record then, whatever was noted
       // since); otherwise there is no knowing, and nothing is refused for it.
@@ -23220,7 +23224,7 @@ async function main(): Promise<void> {
       let nextAccountTend = 0
       const tendAccount = async () => {
         // Also a start that left the question up: this daemon came up beside it and nothing else asks the owner.
-        if (Date.now() < nextAccountTend || (!accountFs.exists(pathJoin(accountNoticeDir, ACCOUNT_STOP_FILE_NAME)) && !startAsksOwner(accountFs, accountNoticeDir))) return
+        if (Date.now() < nextAccountTend || (!accountFs.exists(pathJoin(accountNoticeDir, ACCOUNT_STOP_FILE_NAME)) && !startAsksOwner({ assistantId: ASSISTANT_ID, stateDir: accountNoticeDir }, { fs: accountFs, home: homedir(), env: process.env }, agentClaudePid))) return
         nextAccountTend = Date.now() + ACCOUNT_STOP_TEND_MS
         const screen = accountScreen()
         if (screen) await tendAccountStop(screen.row, screen.ctx)
@@ -23242,11 +23246,14 @@ async function main(): Promise<void> {
         },
         notify: async (chat, text) => { if (await sendAccountNotice(chat, text) === 'rejected') return 'rejected' },
         readMessage: async (chat, id) => {
+          // How old a tap is, is told by the server's clock alone: this computer's may be off.
+          let readAt: number | undefined
           const raw = await bgosGet(
             `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&afterId=${id - 1}&beforeId=${id + 1}&limit=1`,
-            { conditional: false },
+            { conditional: false, onServerTime: (ms) => { readAt = ms } },
           ) as ChatHistoryResponse
-          return accountRow(raw.messages?.find(m => m.message.id === id)?.message)
+          const row = accountRow(raw.messages?.find(m => m.message.id === id)?.message)
+          return row && { ...row, readAt }
         },
         copy: async (key, approval) => {
           const screen = accountScreen()

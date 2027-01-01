@@ -381,6 +381,58 @@ test('rvplug533: a goal condition wider than the box is submitted once the box h
   ]) await assert.rejects(drive(draft), /composer/, draft)
 })
 
+test('on a real tmux: typed text arrives letter for letter, and not one letter goes out when the account question came up after the last read', { skip: spawnSync('tmux', ['-V']).status !== 0, timeout: 120_000 }, async () => {
+  const { CHAT, accountScreen, confirmScreen } = await import('./helpers/account-screens.ts')
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-type-'))
+  const socket = join(dir, 's')
+  const tmux = (...args: string[]) => spawnSync('tmux', ['-S', socket, ...args], { encoding: 'utf8' })
+  const [got, shown, script] = ['got', 'shown', 'pane.mjs'].map((name) => join(dir, name)) as [string, string, string]
+  writeFileSync(script, `import { appendFileSync, readFileSync } from 'node:fs'
+process.stdin.setRawMode(true); process.stdin.on('data', (d) => appendFileSync(${JSON.stringify(got)}, d))
+let last; setInterval(() => { const t = readFileSync(${JSON.stringify(shown)}, 'utf8'); if (t !== last) process.stdout.write('\\x1b[2J\\x1b[H' + (last = t).replace(/\\n/g, '\\r\\n')) }, 20)`)
+  const plain = (text: string) => text.replace(/\n?hoai-pane-width:\d+\s*$/, '').trimEnd()
+  const target: TmuxTarget = { target: '=k:', socketArgs: ['-S', socket], source: 'env-session' }
+  const conditions = ['ship the page', `it's "done" when 100% of #{pane_pid} #S $HOME ~ \\n \\ 'quoted' tests pass; then stop ; é 報告 %1 %% {a}`, 'x'.repeat(3900)]
+  try {
+    writeFileSync(got, '')
+    writeFileSync(shown, plain(CHAT))
+    const started = tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'k', '-x', '200', '-y', '60', process.execPath, script)
+    assert.equal(started.status, 0, started.stderr)
+    const settle = async (text: string) => {
+      writeFileSync(shown, plain(text))
+      const wanted = plain(text).split('\n').at(-1)!.trim()
+      for (let i = 0; i < 200 && !tmux('capture-pane', '-p', '-t', '=k:').stdout.trim().endsWith(wanted); i++) await new Promise((r) => setTimeout(r, 50))
+      await new Promise((r) => setTimeout(r, 60))
+    }
+    const type = async (argv: string[], later: string | null) => {
+      await settle(CHAT)
+      writeFileSync(got, '')
+      const run = async (args: string[]) => {
+        if (!args.includes('capture-pane') && later) await settle(later)
+        const out = spawnSync(args[0]!, args.slice(1), { encoding: 'utf8' })
+        if (out.status !== 0) throw new Error(out.stderr)
+        return out.stdout
+      }
+      const end = await guardedTmux(argv, run).then(() => 'typed', (err) => String(err))
+      await new Promise((r) => setTimeout(r, 300))
+      return [end, readFileSync(got, 'utf8')]
+    }
+    for (const condition of conditions) {
+      const { argv } = buildGoalSetInjectionSteps(target, condition)![0]!
+      assert.deepEqual(await type(argv, null), ['typed', `/goal ${condition}`])
+      for (const later of [accountScreen(), confirmScreen()]) {
+        const [end, typed] = await type(argv, later)
+        assert.match(end!, /account screen came up/)
+        assert.equal(typed, '', 'not one letter')
+      }
+    }
+  } finally {
+    tmux('kill-server')
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a verified model pane must still match at the last read', async () => {
   const { CHAT, confirmScreen } = await import('./helpers/account-screens.ts')
   const { guardedTmux, buildModelSwitchConfirmArgs } = await import('../lib/compact-inject.ts')

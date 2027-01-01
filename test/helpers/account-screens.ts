@@ -231,6 +231,64 @@ export const MAC_PARTIAL_ROWS: string[][] = PARTIAL_ROWS.filter((rows) => rows.s
 /** An ordinary chat: the message box's own marker is the last thing on it. */
 export const CHAT = ['  ● Done. The report is in the folder.', '', '────────────────────', '❯ ', '────────────────────', '  ? for shortcuts'].join('\n')
 
+/**
+ * What can stand under the message box of a live chat and is in no recording: a status line of the owner's own, a background
+ * shell, plan mode, auto mode, usage words. HAND BUILT: the words are Claude Code's or a status line's, the layout is not recorded.
+ */
+const BYPASS = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+export const UNDER_BOX: Record<string, string[]> = {
+  'a status line alone': ['  opus-5 | main | 42% context | $1.20'],
+  'a status line over the mode': ['  ~/agents/ava  main*  42%', BYPASS],
+  'a status line of three rows': ['  ava@host ~/agents/ava', '  ▓▓▓░░ 42% · 5h 31% · 7d 92%', '  14:02:11', BYPASS],
+  'one shell': [`${BYPASS} · 1 shell`],
+  'two shells and the tasks hint': [`${BYPASS} · 2 shells · ctrl+t to hide tasks`],
+  'plan mode': ['  ⏸ plan mode on (shift+tab to cycle)'],
+  'plan mode in a turn, with the effort marker': ['  ⏸ plan mode on (shift+tab to cycle) · esc to interrupt', `${' '.repeat(80)}◐ medium · /effort`],
+  'auto mode': ['  ⏵⏵ auto mode on (shift+tab to cycle)'],
+  'usage words at the right': [BYPASS, `${' '.repeat(62)}You've used 92% of your weekly limit`],
+  'usage words beside the mode': [`${BYPASS}${' '.repeat(20)}You've used 92% of your weekly limit`],
+  'two modes, as no window was recorded': [BYPASS, '  ⏸ manual mode on', '  ? for shortcuts'],
+  'an agent that runs': [BYPASS, '  ● main', '  ○ reviewer  Reads the change · 12s'],
+  // this one is recorded (test/fixtures/limit-screens-2.1.357.json, five-auto)
+  'a limit that ends by itself': ['  ⚠ Usage limit reached · limit resets 11:10am', '    Continuing automatically at 11:10am · esc to cancel', `${BYPASS} · ← for agents`],
+  'no login any more': [`${BYPASS}${' '.repeat(20)}Not logged in · Run /login`],
+}
+
+/** Rows that look like a question, under the same box: with one of them it is no proof of a chat. */
+export const QUESTION_UNDER_BOX: string[][] = [
+  ['  This session belongs to another account'], ['  This sess'], ['This session belongs to', 'another account'], ['  Started as    owner-a@example.com'],
+  ['  Logged in as  owner-b@example.com'], ['  Copy this session to owner-b@example.com?'], ['  Exit Claude Code'], ['    Change login'], ['    Copy to owner-b@example.com and cont'],
+  ['  ❯ Exit Claude Code'], ['  ❯ Yes, apply it'], ['  > Yes, apply it'], ['> Continue'], ['❯ '], ['  1. Yes'], ['  2) No, exit'], ['  │ ❯ 1. Yes │'], ['  ● 1. Yes'],
+  ['  enter to confirm · esc to exit'], ['  Enter to select · ↑/↓ to navigate · Esc to cancel'], [`${BYPASS} · enter to confirm`], [`${BYPASS} · y to approve`], ['  Apply it (y/n)'], ['  Press enter when you are done'],
+  ['  Do you want to proceed?'], ['  Trust this folder?'], ['  What do you want to do?'], ['  Switch model?'], ['  Change effort level?'], ['  Resume this conversation?'], ['  Select login method:'], ['  Paste code here if prompted'],
+  ['▔'.repeat(40)], ['─'.repeat(40)], ['  ╭──────────╮'], ['  │ Permission │'], ['\x1b[2J'], ['\ufffd'],
+  // what starts at the very first column is not Claude Code's: a wrapped heading, a shell's prompt, hoai's own line
+  ['unrecognized'], ['中'], ['ion belongs to another account'], ['ava@host ~ %'], ['➜  ava'], ['[hoai] claude ended (exit 0)'],
+]
+
+/** Every single row above, and each with one sign of a question put into it or taken off: what the three readers of this rule are compared on. */
+export function underBoxRows(): string[] {
+  const rows = [...Object.values(UNDER_BOX), ...QUESTION_UNDER_BOX, ...Object.values(ORDINARY_ROWS), ...PARTIAL_ROWS].flat().filter((row) => row.trim() && !/[\x00-\x1f\ufffd]/.test(row))
+  return [...new Set(rows.flatMap((row) => [
+    row, row.trim(), `  ${row}`, `${row}?`, `${row} · enter to confirm`, `  ● ${row.trim()}`, `  1. ${row.trim()}`, row.slice(0, Math.ceil(row.length / 2)), row.replace(/[❯>?│─]/g, ''),
+  ]))].filter((row) => row.trim())
+}
+
+/** A recorded chat (2.1.354), with these rows under its message box in place of its own. */
+export function chatUnder(under: string[], above: string[] = []): string {
+  const rows = LIVE_354['idle, the plain footer']!.pane.replace(/\s+$/, '').split('\n')
+  const mode = rows.findIndex((row) => row.includes('bypass permissions on'))
+  return [...above, ...rows.slice(0, mode), ...under].join('\n')
+}
+
+/** Printed words that look like the account question, in a reply or a tool's result: words in a chat, whatever stands under the box. */
+export function questionLookalikes(): string[][] {
+  const bare = (look: string) => look.split('\n').filter((row) => row.trim() && !/^hoai-pane-width:/.test(row))
+  const looks = [accountScreen({ above: [] }), accountScreen({ above: [], at: 2 }), confirmScreen({ above: [] }), looks354().map((look) => look.slice(look.indexOf('  This session belongs')))[0]!]
+  const marks: Array<[string, string]> = [['● ', '  '], ['⏺ ', '  '], ['  ⎿  ', '     '], ['❯ ', '  '], ['', '']]
+  return looks.flatMap((look) => marks.map(([first, rest]) => bare(look).map((row, i) => (i === 0 ? first : rest) + row)))
+}
+
 export type Key = 'up' | 'down' | 'enter'
 type Pretend = {
   /** ms between a key arriving and the screen showing it. Infinity: it never shows. */

@@ -31,6 +31,8 @@ import { twinGate, twinKnownScreens } from './helpers/gate-known-screens'
 import { chatsAbove, hostileFrames } from './helpers/hostile-frames'
 import { drawn, oldChatFrames, saysMore, type Frame } from './helpers/old-chat-frames'
 import { scratchDir } from './helpers/scratch-dirs'
+import { QUESTION_UNDER_BOX, UNDER_BOX, chatUnder, underBoxRows } from './helpers/account-screens'
+import { questionRow } from '../lib/account-screen.mjs'
 import * as checkModule from '../scripts/helper-check.mjs'
 import * as questionsModule from '../scripts/helper-check-questions.mjs'
 
@@ -1635,6 +1637,26 @@ test('account rule: the last heading on the screen decides which screen is up, w
   assert.deepEqual(out, ['account', 'account', 'copy', 'account', 'live', 'live', 'live', 'account', '{}', '{}'].map((v) => (v === '{}' ? '' : v)))
 })
 
+test('account rule: a whole message box below the heading is a live chat whatever stands under it that is no question, by the same rule as in Node', async () => {
+  if (!tclBin) return requireExpect()
+  const quote = fullPaint(accountRows(120, REC_OLD, REC_LOGIN, 'wrap')) + '  and that is what it asked.\r\n'
+  // without the rows that hold a word of a live session: the box alone is the proof
+  const pane = (under: string[]) => quote + chatUnder(under).split('\n').filter((row) => !/experimental|connecting/i.test(row)).join('\r\n')
+  const up = (raw: string) => ({ raw, tcl: 'lindex [hoai_shown $raw] 0' })
+  const live = Object.entries(UNDER_BOX).filter(([, under]) => !under.join().includes('bypass permissions on'))
+  assert.ok(live.length >= 4)
+  assert.deepEqual(await runAccountProcs(live.map(([, under]) => up(pane(under)))), live.map(() => 'live'))
+  // over a row that asks, the box proves nothing
+  const asks = QUESTION_UNDER_BOX.filter(([row]) => !/[\x00-\x1f\ufffd]/.test(row!) && !/^ *enter to confirm|Copy this session|^ *This session belongs to another/.test(row!) && !/bypass/.test(row!))
+  assert.deepEqual(await runAccountProcs(asks.map((under) => up(pane(under)))), asks.map(() => ''))
+  // no box: nothing is said
+  assert.deepEqual(await runAccountProcs([up(`${quote}\r\n  opus-5 | main`), up(pane([]).replace(/─{8,}(?!.*─{8,})/s, ''))]), ['', ''])
+  // row by row, the same answer as Node
+  const rows = underBoxRows()
+  const [got] = await runAccountProcs([{ raw: rows.join('\n'), tcl: 'each_row $raw' }], ['proc each_row {raw} { set out ""; foreach row [split $raw "\\n"] { append out [hoai_question_row $row] }; return $out }'])
+  assert.deepEqual([...got!].map((answer, i) => `${answer} ${rows[i]}`), rows.map((row) => `${questionRow(row) ? 1 : 0} ${row}`))
+})
+
 test('the reader recognizes the three positions of the unnamed destination menu', async () => {
   if (!tclBin) return requireExpect()
   const out = await runAccountProcs([0, 1, 2].map(i => ({ raw: currentForm(i), tcl: 'inspect account $raw' })))
@@ -2779,6 +2801,16 @@ const r8Read = (gate: string, cols: number, original?: string, folder = paintedI
   `apply {{raw} { global hoai_cols hoai_workdir; set hoai_cols ${cols}; set hoai_workdir {${folder}}; ` +
   (original === undefined ? '' : `if {[hoai_drawn_rows $raw] eq [hoai_drawn_rows [encoding convertfrom utf-8 [binary format H* ${Buffer.from(original, 'utf8').toString('hex')}]]]} { return same }; `) +
   `expr {[llength [hoai_gate_frame ${gate} $raw]] ? "keys" : "none"} }} $raw`
+/**
+ * For the two fuzz tests, thousands of reads: for each of them the gate asks the disk where the session's folder leads and which
+ * repository it is in. The recorded folders are under /home, which on a Mac the system's automounter answers, and that was nearly all
+ * of the time. The disk does not change meanwhile: the gate's own two procs are asked once per folder, and every read gets their answer.
+ */
+const R8_ASKED_ONCE = ([['hoai_no_links', 'path', '$path'], ['hoai_session_repository', '', '[hoai_session_folder]']] as const).map(([name, arg, key]) =>
+  `rename ${name} ${name}_asked; proc ${name} {${arg}} { global ${name}_said; set at ${key}; ` +
+  `if {![info exists ${name}_said($at)]} { set ${name}_said($at) [${name}_asked ${arg && '$path'}] }; return $${name}_said($at) }`)
+const r8ReadAll = (cases: { raw: string; gate: string; cols: number; original: string; folder: string }[]) =>
+  runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original, c.folder) })), R8_ASKED_ONCE)
 /** `raw` split at its row breaks: [text, break, text, break, ...]. */
 const r8Parts = (raw: string) => raw.split(/(\r?\r\n)/)
 /** `raw` with `row` drawn as a row of its own after row `i` (after a blank row too, when `blank`). */
@@ -2844,7 +2876,7 @@ test('round 8: rvacctscreen7\'s fuzz, a row under, after a blank or in place of 
       })
     }
   }
-  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original, c.folder) })))
+  const out = await r8ReadAll(cases)
   const reads = cases.filter((_, i) => out[i] === 'keys').map((c) => c.name)
   const changed = out.filter((o) => o !== 'same').length
   assert.ok(changed >= 1000, `${changed} changed screens of ${cases.length}`)
@@ -2906,7 +2938,7 @@ test('round 8 fuzz: one random row added to each known screen, at every row, nev
       }
     }
   }
-  const out = await runAccountProcs(cases.map((c) => ({ raw: c.raw, tcl: r8Read(c.gate, c.cols, c.original, c.folder) })))
+  const out = await r8ReadAll(cases)
   const reads = cases.filter((_, i) => out[i] === 'keys').map((c) => `${c.name}: ${JSON.stringify(c.row)}`)
   const changed = out.filter((o) => o !== 'same').length
   assert.ok(changed >= 1200, `${changed} changed screens of ${cases.length}`)

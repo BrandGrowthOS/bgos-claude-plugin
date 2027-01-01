@@ -9,7 +9,7 @@
  *
  * Run: npx tsx --test test/watcher-account.test.ts
  */
-import { tmuxKey } from './helpers/tmux-key'
+import { PANE_PID, tmuxKey } from './helpers/tmux-key'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
@@ -19,11 +19,12 @@ import assert from 'node:assert/strict'
 import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.mjs'
 import { createAccountCardIntake } from '../lib/account-card.ts'
 import { createAccountSessionTracker } from '../lib/agent-state.ts'
-import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, accountStopPending, copyAccountForOwner, decideAccountLook, dropEndedAccountStop, loginToken, runAccountPass, tendAccountStop } from '../lib/watcher-account.mjs'
+import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, accountQuestionStands, accountStopPending, copyAccountForOwner, decideAccountLook, dropEndedAccountStop, loginToken, runAccountPass, tendAccountStop } from '../lib/watcher-account.mjs'
 import { recoveredChat } from '../lib/account-screen.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
-import { CHAT, LIVE_354, LOGIN_354, LOGIN_A, LOGIN_B, LOGIN_C, accountScreen, confirmScreen, looks354, pretendClaude, pretendClock, shown } from './helpers/account-screens'
+import { CHAT, LIVE_354, LOGIN_354, LOGIN_A, LOGIN_B, LOGIN_C, UNDER_BOX, accountScreen, chatUnder, confirmScreen, looks354, pretendClaude, pretendClock, shown } from './helpers/account-screens'
+import { limitScreen } from './helpers/limit-screens'
 import { memoryFs } from './helpers/memory-fs'
 
 const MIN = 60_000
@@ -48,7 +49,7 @@ type Opts = {
  *  from the console helper on Windows. */
 const STARTED = { linux: '777123', darwin: 'Mon Jan  1 00:00:00 2001', win32: '133790000000007001' }
 const TAKEN = { linux: '901234', darwin: 'Mon Jan  1 00:00:01 2001', win32: '133790000000009999' }
-const procStat = (start: string) => `${CLAUDE} (claude) S 1 ${CLAUDE} ${CLAUDE} 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 ${start} 1000 50\n`
+const procStat = (start: string) => `${CLAUDE} (claude) S ${PANE_PID} ${CLAUDE} ${CLAUDE} 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 ${start} 1000 50\n`
 
 /** One computer with agent 912 on it, signed in to LOGIN_A. `pass()` is one round of the watcher, a minute later. */
 function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, command = '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs" --keep-alive', ids = ['912'], pidTaken = false, startUnreadable = false }: Opts = {}) {
@@ -119,6 +120,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
       press(args[args.indexOf('-Key') + 1] as 'up')
       return out(0)
     }
+    if (file === '/bin/ps' && args[1] === 'ppid=') return platform === 'darwin' && args.at(-1) === String(CLAUDE) ? out(0, `  ${PANE_PID}\n`) : out(1)
     if (file === '/bin/ps') {
       // as macOS's ps, the columns asked for, padded: the state and when the claude started
       procReads += 1
@@ -1494,6 +1496,30 @@ test('a start that stands on the question is looked at only where a card can ans
   }
 })
 
+test('a start line about another claude holds nobody: one that began after it, by hand, is not asked about', async () => {
+  const c = computer({ claude: { start: 'chat' } })
+  await c.pass()
+  const status = c.at('.bgos-agent', '912', 'launch-status')
+  const line = '2026-08-25 11:58:00 outcome=gate-refused:account answered=[] compact=on\n'
+  const row = { assistantId: '912', stateDir: c.at('.bgos-agent', '912') }
+  const ctx = { fs: c.fs, home: c.at().replace(/\/$/, ''), env: {}, now: c.clock.now, pidAlive: () => true, claude: () => CLAUDE, log: () => {} }
+  const stamp = (startedAt: number | null, pid = CLAUDE) => {
+    const file = c.at('.bgos-plugin-state', '912', 'claude-stamp.json')
+    if (startedAt === null) c.fs.rm(file)
+    else c.fs.writeFile(file, JSON.stringify({ schemaVersion: 1, assistantId: '912', claudePid: pid, claudeStartedAtMs: startedAt }))
+  }
+  // No window to look into, so what the files say is all there is.
+  c.daemon()
+  for (const [startedAt, pid, stands] of [[null, CLAUDE, true], [T0 - MIN, CLAUDE, true], [T0 + MIN, CLAUDE + 1, true], [T0 + MIN, CLAUDE, false]] as const) {
+    c.fs.writeFile(status, line)
+    c.fs.touch(status, T0)
+    stamp(startedAt, pid)
+    const what = `${startedAt === null ? 'no stamp' : (startedAt - T0) / 1000} ${pid}`
+    assert.equal(accountQuestionStands(row, ctx), stands, what)
+    assert.equal((await tendAccountStop(row, { ...ctx, platform: 'linux', tmuxPath: null, exec: async () => ({ code: 1, stdout: '' }) })).outcome === 'none', !stands, what)
+  }
+})
+
 for (const waits of [true, false]) {
   test(`the card comes within five minutes of the question, however long ago the login changed: ${waits ? 'with a message waiting' : 'opened by the agent\'s own work, nothing waiting'}`, async () => {
     for (const quietFor of [0, 6, 45, 25 * 60]) {
@@ -1524,6 +1550,182 @@ test('a session the watcher met a moment ago gets its card within five minutes t
     while (!posts.length && !notices.length && c.clock.now() - opened < 30 * MIN) { await c.pass(); await card.tick() }
     assert.deepEqual([posts.length, notices.length], verified ? [1, 0] : [0, 1])
     assert.ok(c.clock.now() - opened <= 5 * MIN, `${(c.clock.now() - opened) / MIN} minutes`)
+  }
+})
+
+// -- a stop ends with its question ----------------------------------------------------------------------------
+
+/** Claude Code's login screen, as its recorded 2.1.346 paint reads (test/fixtures/gate-paints.json, login-2.1.346). */
+const LOGIN_SCREEN = [' Claude Code can be used with your Claude subscription or billed based on API usage through your Console account.', '', ' Select login method:', '', ' ❯ 1. Claude account with subscription', '', '   2. Anthropic Console account'].join('\n')
+const startLine = '2026-08-25 11:58:00 outcome=gate-refused:account answered=[] compact=on\n'
+
+test('once the question is answered and another screen of Claude Code is up (the usage limit menu, the login screen), the next look ends the stop', async () => {
+  for (const look of ['tend', 'pass'] as const) {
+    for (const [what, screen] of Object.entries({
+      'the limit menu at the foot of the pane': limitScreen('week-picker-far'), 'the limit menu in a full chat': limitScreen('five-picker-near'), 'the limit menu in a narrow pane': limitScreen('week-picker-narrow'),
+      'the limit menu, its marker elsewhere': limitScreen('week-picker-near').replace('❯ 1.', '  1.').replace('  2. Wait', '❯ 2. Wait'),
+      'the limit menu over an old box and its footer': `${limitScreen('week-picker-near').trimEnd()}\n${'─'.repeat(200)}\n❯\n${'─'.repeat(200)}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)`,
+      'the login screen': LOGIN_SCREEN, 'a limit that ends by itself': limitScreen('five-auto'), 'a chat over a status line': chatUnder(UNDER_BOX['a status line alone']!), 'a chat in plan mode': chatUnder(UNDER_BOX['plan mode']!),
+      'a chat with a shell that runs': chatUnder(UNDER_BOX['one shell']!),
+    })) {
+      const { c } = await stoppedAgent()
+      c.fs.writeFile(c.at('.bgos-agent', '912', 'launch-status'), startLine)
+      c.claude.screen = () => screen
+      await c[look]()
+      assert.equal(c.stop(), null, `${what}, ${look}`)
+      assert.match(c.fs.readFile(c.at('.bgos-agent', '912', 'launch-status'))!, / outcome=live /, `${what}: nor does its start still ask`)
+      assert.deepEqual(c.keyOrder, [])
+      // and it does not come back
+      for (let i = 0; i < 3; i++) await c[look]()
+      assert.equal(c.stop(), null, `${what}, ${look}, later`)
+    }
+  }
+})
+
+test('words of another screen do not end a stop whose question stands under them, or is being drawn there', async () => {
+  const question = accountScreen({ above: ['▔'.repeat(120)] })
+  for (const above of [limitScreen('week-picker-near'), LOGIN_SCREEN]) {
+    for (const rows of [question, question.split('\n').slice(0, 2).join('\n'), '  This sess', '  Copy thi']) {
+      const { c } = await stoppedAgent()
+      c.claude.screen = () => `${above.trimEnd()}\n${rows}`
+      await c.tend()
+      assert.ok(c.stop(), JSON.stringify(rows.slice(0, 60)))
+    }
+  }
+})
+
+test('a question that has not been on the window for some minutes is gone, and its stop with it; one that comes back before is the same stop', async () => {
+  for (const screen of ['', '  ● Working on it.', '$ ']) {
+    for (const look of ['tend', 'pass'] as const) {
+      const { c } = await stoppedAgent()
+      const { key } = c.stop()
+      const question = c.claude.screen
+      c.claude.screen = () => screen
+      for (let i = 0; i < 4; i++) await c[look]()
+      assert.equal(c.stop()?.key, key, 'four minutes')
+      // back for one look: the count starts again
+      c.claude.screen = question
+      await c[look]()
+      assert.deepEqual([c.stop()?.key, c.stop()?.actionable], [key, true])
+      c.claude.screen = () => screen
+      for (let i = 0; i < 4; i++) await c[look]()
+      assert.equal(c.stop()?.key, key)
+      for (let i = 0; i < 3; i++) await c[look]()
+      assert.equal(c.stop(), null, `${JSON.stringify(screen)}, ${look}`)
+      assert.deepEqual(c.keyOrder, [])
+    }
+  }
+})
+
+test('a window nobody could read says nothing: no number of such looks ends a stop', async () => {
+  const { c } = await stoppedAgent()
+  for (let i = 0; i < 30; i++) await c.tend({ exec: async () => ({ code: 1, stdout: '' }) })
+  assert.ok(c.stop())
+  // nor does a computer that slept: one look before and one after it are two looks
+  c.claude.screen = () => ''
+  await c.tend()
+  await c.tend({}, 8 * 60 * MIN)
+  assert.ok(c.stop())
+})
+
+test('a stop that nobody can read, and a start that left the question up with no stop, end the same way', async () => {
+  for (const stop of ['{}', null]) {
+    const c = computer({ claude: { start: 'chat' } })
+    await c.pass()
+    const status = c.at('.bgos-agent', '912', 'launch-status')
+    const file = c.at('.bgos-agent', '912', 'account-stop.json')
+    c.fs.writeFile(status, startLine)
+    if (stop) c.fs.writeFile(file, stop)
+    c.claude.screen = () => ''
+    for (let i = 0; i < 4; i++) await c.tend()
+    assert.deepEqual([c.fs.exists(file), c.fs.readFile(status)], [stop !== null, startLine])
+    for (let i = 0; i < 3; i++) await c.tend()
+    assert.deepEqual([c.fs.exists(file), / outcome=live /.test(c.fs.readFile(status)!)], [false, true])
+  }
+})
+
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
+  test(`the last look before a key: a stop, a login or a session that is not the card's any more gets none (${platform})`, async () => {
+    const changes: Record<string, (c: ReturnType<typeof computer>) => void> = {
+      'another login': (c) => c.signIn(LOGIN_C),
+      'another stop': (c) => c.fs.writeFile(c.at('.bgos-agent', '912', 'account-stop.json'), JSON.stringify({ ...c.stop(), key: 'f'.repeat(32) })),
+      'the stop is gone': (c) => c.fs.rm(c.at('.bgos-agent', '912', 'account-stop.json')),
+      'another session': (c) => { c.daemon({ sessionGeneration: 'b'.repeat(32) }); c.publish() },
+      nothing: () => {},
+    }
+    for (const [what, change] of Object.entries(changes)) {
+      const c = computer({ platform, claude: { start: 'account' } })
+      await c.settle()
+      switched(c)
+      c.daemon({ ownerWaitingSince: new Date(c.clock.now() - 15 * MIN).toISOString() })
+      await c.pass()
+      const { key } = c.stop()
+      // In the middle of the key itself: tmux is asked where the cursor is, or the Windows helper is about to be started.
+      let changed = false
+      const once = () => { if (!changed) { changed = true; change(c) } }
+      const { exec, fs } = c.context({})
+      const write = fs.writeFile
+      const over = platform === 'win32' ? {} : { exec: async (file: string, args: string[], opts: any) => {
+        const out = await exec(file, args, opts)
+        if (args.at(-1) === '#{cursor_x} #{cursor_y}') once()
+        return out
+      } }
+      // On Windows nothing is asked between the walk's own look and the helper but the record of the try, where only the login is not
+      // looked at once more by the walk; the helper itself compares the rest.
+      if (platform === 'win32') fs.writeFile = (path: string, text: string, opts: any) => { write(path, text, opts); if (path.includes('account-answer.json')) once() }
+      const out = await c.copy(key, over)
+      fs.writeFile = write
+      assert.ok(changed, what)
+      if (what === 'nothing') assert.equal(out.outcome, 'answered')
+      else assert.deepEqual([c.keyOrder, out.outcome !== 'answered'], [[], true], what)
+    }
+  })
+}
+
+test('one try for a stop: the same card never walks the question twice, whatever became of the first time', async () => {
+  const { c } = await stoppedAgent()
+  const { key } = c.stop()
+  // The first key goes out, and then the question is redrawn with another row: the walk ends there.
+  const drawn = c.claude.screen
+  const press = c.claude.key
+  c.claude.key = (name) => { press(name); c.claude.screen = () => drawn().replace('Next step', 'Last step') }
+  assert.notEqual((await c.copy(key)).outcome, 'answered')
+  assert.deepEqual(c.keyOrder, ['down'])
+  // It stands there as it was again, still the same stop.
+  c.claude.screen = drawn
+  c.claude.key = press
+  press('up')
+  await c.clock.sleep(MIN)
+  assert.equal(c.stop().key, key)
+  assert.deepEqual(await c.copy(key), { outcome: 'already_tried' })
+  assert.deepEqual(c.keyOrder, ['down'])
+})
+
+test('a live chat ends only the stop of its own conversation: one that is another before and after the look removes nothing', async () => {
+  const { c } = await stoppedAgent()
+  const { key } = c.stop()
+  c.claude.screen = () => CHAT
+  const { exec } = c.context({})
+  await c.tend({ exec: async (file: string, args: string[], opts: any) => {
+    const out = await exec(file, args, opts)
+    if (args[2] === 'capture-pane') { c.daemon({ sessionId: '1f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b', sessionGeneration: 'b'.repeat(32) }); c.publish() }
+    return out
+  } })
+  assert.equal(c.stop()?.key, key, 'the session changed while the window was read')
+  await c.tend()
+  assert.equal(c.stop(), null, 'the control: the same one before and after')
+})
+
+test('no stop is made of a live chat with an unknown row under its box, or of the limit menu over an old box', async () => {
+  for (const screen of [...Object.values(UNDER_BOX).map((under) => chatUnder(under)), `${chatUnder([])}\n${limitScreen('week-picker-near')}`]) {
+    const c = computer()
+    await c.settle()
+    switched(c)
+    c.daemon({ pendingMessages: 1, ownerWaitingSince: new Date(c.clock.now()).toISOString() })
+    c.claude.screen = () => screen
+    for (let i = 0; i < 6; i++) await c.pass()
+    assert.ok(c.looks() > 0)
+    assert.equal(c.stop(), null, screen.slice(-120))
   }
 })
 

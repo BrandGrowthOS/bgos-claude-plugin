@@ -18,7 +18,10 @@ function rig() {
   const notices: string[] = []
   let now = Date.UTC(2026, 0, 2)
   const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, lost: false, hidden: false, outcome: 'answered', noId: false, onRead: () => {},
-    transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false, notifyError: null as Error | null, notifyRefused: false }
+    transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false, notifyError: null as Error | null, notifyRefused: false,
+    /** How far the server's clock is ahead of this computer's, in ms, once it is known to differ. */
+    serverAhead: null as number | null, reads: 0, notifyCalls: 0, rows: new Map<number, any>() }
+  const toldIn: string[] = []
   const intake = () => createAccountCardIntake({
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
     login: () => state.login, claude: () => state.pid, session: () => session,
@@ -32,9 +35,11 @@ function rig() {
     },
     readMessage: async (chat, id) => {
       assert.equal(chat, '12')
-      assert.equal(id, 200 + posts.length)
+      state.reads++
+      if (state.rows.has(id)) return state.rows.get(id)
+      if (id !== 200 + posts.length) return null
       state.onRead()
-      return state.answer
+      return state.answer && state.serverAhead !== null ? { ...state.answer, readAt: now + state.serverAhead } : state.answer
     },
     findCard: async (chat, callbackData) => {
       state.lookups++
@@ -44,19 +49,21 @@ function rig() {
     },
     copy: async (key) => { copies.push(key); return { outcome: state.outcome } },
     notify: async (chat, text) => {
-      assert.equal(chat, '12')
+      assert.equal(chat, state.chat, 'to the owner\'s main chat as it is now')
+      state.notifyCalls++
       if (state.notifyError) throw state.notifyError
       if (state.notifyRefused) return 'rejected' as const
       notices.push(text)
+      toldIn.push(chat)
     },
     log: () => {},
   })
   const answer = () => ({
     id: 200 + posts.length, chatId: 12, text: posts.at(-1)!.text, sender: 'assistant',
-    answeredAt: new Date(now).toISOString(), humanPrincipal: true,
+    answeredAt: new Date(now + (state.serverAhead ?? 0)).toISOString(), humanPrincipal: true,
     answerPayload: { answeredByUserId: '7', callbackData: posts.at(-1)!.button.callbackData },
   })
-  return { state, fs, stop, posts, copies, notices, intake, answer, advance: () => { now += 61_000 } }
+  return { state, fs, stop, posts, copies, notices, toldIn, intake, answer, advance: (ms = 61_000) => { now += ms } }
 }
 
 test('one owner card per stop across polls and daemon restarts, one copy only after the owner taps it', async () => {
@@ -519,6 +526,191 @@ test('rvplug533 3: no notice for a stop that is over, of another claude or conve
   await polls(h, card)
   await polls(h, card)
   assert.equal(h.notices.length, 1)
+})
+
+// -- a card that cannot be used any more: one way out, told once, tried again until the server took it
+
+type Rig = ReturnType<typeof rig>
+/** Every way a posted card is used up with the question still standing, and a word its notice must hold. */
+const USED_UP: Record<string, { does: (h: Rig) => void; says: RegExp }> = {
+  'a teammate tapped it': { does: h => { h.state.answer = h.answer(); h.state.answer.answerPayload.answeredByUserId = '8' }, says: /answered .* cannot use/ },
+  'a program tapped it': { does: h => { h.state.answer = h.answer(); h.state.answer.humanPrincipal = false }, says: /cannot use/ },
+  'words typed in place of the tap': { does: h => { h.state.answer = h.answer(); h.state.answer.answerPayload = { answeredByUserId: '7', customText: 'yes' } }, says: /cannot use/ },
+  'it was skipped': { does: h => { h.state.answer = h.answer(); h.state.answer.answerPayload = { answeredByUserId: '7', skipped: true } }, says: /cannot use/ },
+  'the tap came too late': { does: h => { h.state.answer = h.answer(); h.advance(); h.advance() }, says: /too late/ },
+  'the copy failed': { does: h => { h.state.outcome = 'no_question'; h.state.answer = h.answer() }, says: /could not confirm/ },
+  'the owner has another main chat now': { does: h => { h.state.chat = '13' }, says: /main chat/ },
+}
+
+test('a card that cannot be used any more is told once, in the main chat of now, with the window as the way out, and takes no key from then on', async () => {
+  for (const [what, { does, says }] of Object.entries(USED_UP)) {
+    const h = rig()
+    const card = h.intake()
+    await card.tick()
+    does(h)
+    await card.tick()
+    await polls(h, card)
+    await polls(h, card)
+    const copies = what === 'the copy failed' ? 1 : 0
+    assert.deepEqual([h.posts.length, h.notices.length, h.copies.length], [1, 1, copies], `${what}: ${h.notices}`)
+    assert.match(h.notices[0]!, says, what)
+    assert.match(h.notices[0]!, /Open the agent window/, what)
+    assert.doesNotMatch(h.notices[0]!, /@|owner-b/)
+    assert.equal(h.toldIn[0], h.state.chat, what)
+    // the owner's own fresh tap on it afterwards, and the old main chat back again
+    h.state.chat = '12'
+    h.state.outcome = 'answered'
+    h.state.answer = h.answer()
+    await polls(h, card)
+    assert.deepEqual([h.posts.length, h.notices.length, h.copies.length], [1, 1, copies], what)
+  }
+})
+
+test('that notice is tried again until the server took it, by a daemon that starts again too, and one that may have arrived is not', async () => {
+  for (const [what, { does }] of Object.entries(USED_UP)) {
+    for (const [how, fail, want] of [
+      ['refused', (h: Rig, on: boolean) => { h.state.notifyRefused = on }, 1],
+      ['no connection', (h: Rig, on: boolean) => { h.state.notifyError = on ? refusedConnection() : null }, 1],
+      ['its answer was lost', (h: Rig, on: boolean) => { h.state.notifyError = on ? new Error('timeout') : null }, 0],
+    ] as const) {
+      const h = rig()
+      let card = h.intake()
+      await card.tick()
+      does(h)
+      fail(h, true)
+      await card.tick()
+      await polls(h, card)
+      assert.deepEqual([h.notices.length, h.state.notifyCalls > 1], [0, want === 1], `${what}, ${how}`)
+      fail(h, false)
+      card = h.intake()
+      await polls(h, card)
+      await polls(h, card)
+      assert.equal(h.notices.length, want, `${what}, ${how}`)
+      assert.equal(h.posts.length, 1)
+    }
+  }
+})
+
+test('a main chat that is only away for a moment uses up no card', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  for (const chat of ['13', null]) {
+    h.state.chat = chat
+    h.advance(10_000)
+    await card.tick()
+  }
+  h.state.chat = '12'
+  h.advance(10_000)
+  h.state.answer = h.answer()
+  await card.tick()
+  assert.deepEqual([h.copies.length, h.notices], [1, []])
+})
+
+test('the owner\'s main chat changes while their tap is read: no key for it', async () => {
+  for (const chat of ['13', null]) {
+    const h = rig()
+    const card = h.intake()
+    await card.tick()
+    h.state.answer = h.answer()
+    h.state.onRead = () => { h.state.chat = chat }
+    await card.tick()
+    assert.deepEqual([h.state.reads, h.copies], [1, []], String(chat))
+  }
+})
+
+test('a stop that outlives its used card is told once', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  h.state.answer = h.answer()
+  await card.tick()
+  assert.deepEqual([h.copies.length, h.notices.length], [1, 0], 'the copy went well, and yet the stop stays')
+  await polls(h, card)
+  await polls(h, card)
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0]!, /still waiting .*Open the agent window/)
+  // the control: the stop ends with the copy, as it does
+  const g = rig()
+  const other = g.intake()
+  await other.tick()
+  g.state.answer = g.answer()
+  await other.tick()
+  g.fs.rm(STOP)
+  await polls(g, other)
+  await polls(g, other)
+  assert.deepEqual(g.notices, [])
+})
+
+test('the owner\'s tap on a card whose question is over gets one answer and no key: answered in the window, or claude started again', async () => {
+  for (const [what, ends] of Object.entries({
+    'answered in the window': h => h.fs.rm(STOP),
+    'claude started again': h => { h.state.pid++ },
+    'claude started again on a question of its own': h => { h.state.pid++; changeStop(h, { key: 'b'.repeat(32), claudePid: h.state.pid }) },
+  } satisfies Record<string, (h: Rig) => void>)) {
+    const h = rig()
+    const card = h.intake()
+    await card.tick()
+    const tap = h.answer()
+    ends(h)
+    await polls(h, card)
+    assert.deepEqual(h.notices, [], `${what}: nobody tapped, nothing to say`)
+    const posted = h.posts.length
+    h.state.rows.set(201, { ...tap, answeredAt: h.answer().answeredAt })
+    h.state.notifyRefused = true
+    await polls(h, card)
+    h.state.notifyRefused = false
+    await polls(h, card)
+    await polls(h, card)
+    assert.deepEqual([h.notices.length, h.copies, h.posts.length], [1, [], posted], what)
+    assert.match(h.notices[0]!, /is over.*[Nn]othing was copied/, what)
+  }
+})
+
+test('nobody else\'s tap on such a card is answered, and it is read for a day, not for ever', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  const tap = h.answer()
+  h.fs.rm(STOP)
+  h.state.rows.set(201, { ...tap, answerPayload: { ...tap.answerPayload, answeredByUserId: '8' } })
+  await polls(h, card)
+  assert.deepEqual(h.notices, [])
+  const g = rig()
+  const other = g.intake()
+  await other.tick()
+  g.fs.rm(STOP)
+  await polls(g, other)
+  assert.ok(g.state.reads > 0)
+  g.advance(25 * 60 * 60_000)
+  const before = g.state.reads
+  await polls(g, other)
+  assert.equal(g.state.reads, before)
+})
+
+test('a clock that is off, here or on the server, makes no tap late and no late tap good', async () => {
+  for (const ahead of [-3 * 60 * 60_000, -180_000, -1_000, 0, 1_000, 180_000, 3 * 60 * 60_000]) {
+    for (const [age, good] of [[0, true], [60_000, true], [88_000, true], [95_000, false], [200_000, false]] as const) {
+      const h = rig()
+      h.state.serverAhead = ahead
+      const card = h.intake()
+      await card.tick()
+      h.state.answer = h.answer()
+      h.advance(age)
+      await card.tick()
+      assert.deepEqual([h.copies.length, h.notices], good ? [1, []] : [0, [TAP_EXPIRED_RETIRED]], `the server is ${ahead} ms ahead, the tap ${age} ms old`)
+    }
+    // a tap from before the screen it would act on stood, by the one clock that says both
+    const h = rig()
+    h.state.serverAhead = ahead
+    const card = h.intake()
+    await card.tick()
+    h.state.answer = h.answer()
+    h.advance(30_000)
+    changeStop(h, { validFrom: Date.UTC(2026, 0, 2) + 15_000 })
+    await card.tick()
+    assert.deepEqual([h.copies, h.notices], [[], [TAP_EXPIRED_RETIRED]], `the server is ${ahead} ms ahead`)
+  }
 })
 
 test('round 6 N2: a receipt that round 5 left waiting for a fresh card gets none; the owner is told where to finish, once', async () => {

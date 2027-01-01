@@ -967,9 +967,61 @@ proc hoai_shown {raw} {
   set rows [lrange $rows $from end]
   if {$gate eq "account"} { set read [hoai_account_read $rows] } else { set read [hoai_confirm_read $rows] }
   if {![llength $read] && !$foot} {
-    set gate [expr {[hoai_is_live [join $rows "\n"]] ? "live" : ""}]
+    set gate [expr {[hoai_is_live [join $rows "\n"]] || [hoai_box_below] ? "live" : ""}]
   }
   return [list $gate $rows]
+}
+# Does a whole message box (rule, prompt, any draft, rule) stand below the last heading of an account screen on the grid
+# hoai_shown has just read, with no row under it that looks like a question? That box is a chat, and the heading a quote
+# in it, whatever else stands under the box: the same rule as lib/account-screen.mjs sessionUp.
+proc hoai_box_below {} {
+  upvar #0 hoai_paint_grid grid
+  set at {}
+  foreach k [array names grid L*] { lappend at [string range $k 1 end] }
+  set rows {}
+  foreach r [lsort -integer $at] {
+    set row [string trimright $grid(L$r)]
+    if {[string first "This session belongs to another account" $row] >= 0 || [string first "Copy this session to " $row] >= 0} { set rows {} }
+    lappend rows $row
+  }
+  for {set end [expr {[llength $rows] - 1}]} {$end >= 0} {incr end -1} {
+    set bottom [string trim [lindex $rows $end]]
+    if {[regexp {^\u2500{10,}$} $bottom]} { break }
+    if {[hoai_question_row [lindex $rows $end]]} { return 0 }
+  }
+  for {set top [expr {$end - 1}]} {$top >= 0} {incr top -1} {
+    set row [string trim [lindex $rows $top]]
+    if {$row eq $bottom || ([regexp {^\u2500+ \S.* \u2500+$} $row] && [string length $row] <= [string length $bottom])} {
+      return [regexp {^[\u276f>](?:[ \u00a0]|$)} [string trim [lindex $rows [expr {$top + 1}]]]]
+    }
+  }
+  return 0
+}
+# Does a row UNDER the message box look like one of a question? Row for row the same answer as lib/account-screen.mjs
+# questionRow: words of a known screen, or the first part of one of its rows, a marker, a numbered choice, a line or a frame,
+# a key that answers, a sentence that asks, or anything at the very first column, where Claude Code draws nothing there.
+set hoai_question_words {This session belongs|Started as another|Copy this session|Logged in as|Exit Claude Code|Change login|Copy to \S+ and continue|don't ask again for|Continuing this conversation in a new account|Go Back|Do you want to (?:proceed|make this edit|create|allow|continue)|Trust this (?:folder|repository|directory|plugin)|Quick safety check|Accessing workspace|Resuming the full session|Select (?:model|login method)|Choose the text style|WARNING: (?:Loading development|Claude Code running)|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Ee]sc|[Tt]ab|[Ss]pace|[Aa]rrow keys?) to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)(?![A-Za-z0-9_])|\u2191/?\u2193? to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)(?![A-Za-z0-9_])}
+set hoai_question_signs {^\S|\u276f|^\s*>|^\s*(?:[\u25cf\u23fa] )?[0-9]{1,2}[.)]\s|[\u2500\u2501\u2594]{8}|^\s*[\u256d\u256e\u2570\u256f\u2502\u250c\u2514\u251c]|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Rr]eturn|[YyNn]) to [a-z]|[Pp]ress (?:[Ee]nter|any key)|[(\[][Yy]/[Nn][)\]]|^\s*[A-Z][^?]*\s[^?]*\?\s*$|Paste code here|\[hoai\]}
+set hoai_question_rows {
+  "This session belongs to another account" "Started as another account" "Started as" "Logged in as" "Exit Claude Code" "Change login" "Copy to"
+  "Copy this session to" "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account."
+  "Continue" "Continue, and don't ask again for" "Go Back" "enter to confirm \u00b7 esc to exit" "enter to confirm \u00b7 esc to cancel" "Enter to confirm"
+  "Do you want to proceed?" "Trust this folder?" "Trust this repository?" "Select model" "Accessing workspace:"
+  "Quick safety check" "WARNING:" "Resuming the full session" "Select login method" "Choose the text style"
+}
+proc hoai_question_row {row} {
+  global hoai_question_words hoai_question_signs hoai_question_rows
+  if {[regexp {[\u0000-\u0008\u000b-\u001f\u007f]} $row] || $row eq "\ufffd"} { return 1 }
+  regsub -all {\s+} [string trim $row] " " text
+  regsub -all {Not logged in(?! as)|Continuing automatically at [^\u00b7?]+ \u00b7 esc to cancel} $text "" text
+  if {$text eq ""} { return 0 }
+  if {[regexp -- $hoai_question_signs $row] || [regexp -- $hoai_question_words $text]} { return 1 }
+  regsub {^[\u25cf\u23fa\u23bf] ?} $text "" words
+  if {$words eq ""} { return 0 }
+  if {[regexp {^(?:(?:Started as|Logged in as):? \S+|Copy this session to \S+|Continue, and don't ask again for \S+(?: \S+(?: \S+)?)?)$} $words]} { return 1 }
+  if {[regexp {^Copy to \S+( .*)?$} $words -> rest] && [string first $rest " and continue"] == 0 || [regexp {^Copy to \S+$} $words]} { return 1 }
+  foreach known $hoai_question_rows { if {[string first $words $known] == 0} { return 1 } }
+  return 0
 }
 # Is the session live, with the account screen (or a quote of it) read from `raw`, whose newest part is
 # `new`? By the live footer below its last heading; with no heading left on the screen and no other

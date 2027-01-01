@@ -14,12 +14,12 @@ import { keyOf } from './helpers/tmux-key.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
-import { canOfferAccountCopy, plainComposer, planAccountScreen, recoveredChat } from '../lib/account-screen.mjs'
+import { accountQuestionOn, accountScreenInfo, canOfferAccountCopy, plainComposer, planAccountScreen, recoveredChat } from '../lib/account-screen.mjs'
 import {
   buildGoalSetInjectionSteps, buildInjectionSteps, buildInterruptSteps, buildSetEffortInjectionSteps, buildSetModelInjectionSteps,
   guardedTmux, type TmuxTarget,
 } from '../lib/compact-inject.ts'
-import { LIVE_354, LOGIN_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, RECORDED_LOGIN, looks354, recordedLooks, recordedStart, shown } from './helpers/account-screens.ts'
+import { LIVE_354, LOGIN_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, QUESTION_UNDER_BOX, RECORDED_LOGIN, UNDER_BOX, chatUnder, looks354, questionLookalikes, recordedLooks, recordedStart, shown } from './helpers/account-screens.ts'
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
 /** The index of the last row that matches, or -1 (the typecheck's library has no findLastIndex). */
@@ -172,8 +172,7 @@ test('B1 refusals stay: a box that is not whole at the bottom is not a composer'
     'clipped top rule': rows.map((row, i) => (i === bottom - 2 ? row.slice(1) : row)),
     'no top rule': rows.filter((_, i) => i !== bottom - 2),
     'a row under the footer': [...rows, 'unrecognized'],
-    'a third footer row': [...rows, '  ? for shortcuts', '  ? for shortcuts'],
-    'an unknown footer': [...rows.slice(0, -1), '  enter to confirm'],
+    'a footer that asks': [...rows.slice(0, -1), '  enter to confirm'],
     'a control byte': rows.map((row, i) => (i === 0 ? `\x1b[2J${row}` : row)),
     'two prompt rows': rows.flatMap((row, i) => (i === bottom - 1 ? [row, '❯ '] : [row])),
     'a cut after the prompt': rows.slice(0, bottom),
@@ -491,16 +490,12 @@ test('round 6 P4 and P5: hoai\'s launch line over the bottom rule is that rule o
   }
 })
 
-test('round 6 P6: two footer rows under a box are read only when the first says "paste again to expand"', async () => {
+test('two footer rows under any recorded box are read as one is', () => {
   for (const { name, pane } of EMPTY) {
     const rows = pane.split('\n').map((row) => row.trimEnd())
     const box = rows.slice(0, lastRow(rows, (row) => /^(?:─{8,}|\[hoai\] launch: .*─+)$/.test(row)) + 1)
-    assert.equal(plainComposer([...box, '  paste again to expand', LIVE_FOOTERS[0]].join('\n')), '', `${name}, the control`)
-    for (const first of ['  ? for shortcuts', '  ⏸ manual mode on', LIVE_FOOTERS[0]!, LIVE_FOOTERS[1]!]) {
-      const two = [...box, first, LIVE_FOOTERS[0]].join('\n')
-      assert.equal(plainComposer(two), null, `${name}, ${first}`)
-      assert.equal(recoveredChat(two), false, `${name}, ${first}`)
-      await noKeys(two, `${name}, ${first}`)
+    for (const first of ['  paste again to expand', '  ? for shortcuts', '  ⏸ manual mode on', LIVE_FOOTERS[0]!, LIVE_FOOTERS[1]!]) {
+      assert.equal(plainComposer([...box, first, LIVE_FOOTERS[0]].join('\n')), '', `${name}, ${first}`)
     }
   }
 })
@@ -596,23 +591,81 @@ test('rvplug533 1: a running turn redraws its spinner between the two reads, and
   })) assert.deepEqual((await press(second)).sent, [], what)
 })
 
-test('rvplug533 1: a footer is only the recorded words: any other row under a 2.1.354 box still stops every control', async () => {
-  for (const name of ['in a turn', 'soon after the start, the whole footer and the effort']) {
-    const { rows, bottom } = rowsUnder(LIVE_354[name]!.pane)
-    const box = rows.slice(0, bottom + 1)
-    const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
-    const effort = `${' '.repeat(80)}◐ medium · /effort`
-    assert.equal(plainComposer([...box, `${mode} · esc to interrupt · ← for agents`, effort].join('\n')), '', 'the control')
-    for (const under of [
-      [`${mode} · esc to cancel`], [`${mode} · enter to confirm`], [`${mode} · esc to interrupt · y to approve`], [`${mode} · esc…`, 'more'], [`${mode.slice(0, 16)}…`], [`${mode} · yes…`],
-      [effort], [mode, effort, effort], [effort, mode], [mode, `${' '.repeat(80)}◐ medium · /model`], [mode, '  ❯ medium · /effort'], [mode, '  1. medium · /effort'], [mode, '  medium · /effort'],
-      ['  ? for shortcuts', mode, effort], [mode, '', effort, '', mode],
-    ]) {
-      const bad = [...box, ...under].join('\n')
-      assert.equal(plainComposer(bad), null, JSON.stringify(under))
-      assert.equal(recoveredChat(bad), false, JSON.stringify(under))
-      await noKeys(bad, JSON.stringify(under))
+test('the message box is the proof of a chat: every control goes out whole whatever stands under it that is no question', async () => {
+  for (const [what, under] of Object.entries(UNDER_BOX)) {
+    for (const above of [[], ...Object.values(TRANSCRIPTS)]) {
+      const pane = chatUnder(under, above)
+      assert.equal(plainComposer(pane), '', what)
+      assert.equal(recoveredChat(pane), true, what)
+      assert.equal(accountQuestionOn(pane), false, what)
+      assert.equal(accountScreenInfo(pane), null, `${what}: no possible account question`)
     }
+    for (const [control, steps] of Object.entries(controls())) assert.deepEqual(await drive(steps, chatUnder(under), control.startsWith('set_')), KEYS[control], `${what}, ${control}`)
+    // a draft is still the owner's
+    assert.equal(plainComposer(withDraft(chatUnder(under), 'wait')), 'wait', what)
+  }
+})
+
+test('a row under the box that looks like a question still stops every control, alone and under every row that passes', async () => {
+  const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  const bad = [...QUESTION_UNDER_BOX, [`${mode} · esc to cancel`], [`${mode} · esc to interrupt · y to approve`], [`${mode} · esc…`, 'more'], [mode, '  ❯ medium · /effort'], [mode, '  1. medium · /effort']]
+  for (const rows of bad) {
+    for (const under of [rows, [mode, ...rows], ['  opus-5 | main | 42% context', ...rows, mode]]) {
+      const pane = chatUnder(under)
+      assert.equal(plainComposer(pane), null, JSON.stringify(under))
+      assert.equal(recoveredChat(pane), false, JSON.stringify(under))
+      await noKeys(pane, JSON.stringify(under))
+    }
+  }
+})
+
+test('printed look alikes of the question in a chat are no card, no key and no possible question, whatever stands under the box', () => {
+  const looks = questionLookalikes()
+  assert.ok(looks.length * Object.keys(UNDER_BOX).length >= 90)
+  for (const rows of looks) {
+    for (const [what, under] of Object.entries(UNDER_BOX)) {
+      for (const pane of [chatUnder(under, [...rows, '']), `${chatUnder(under, [...rows, ''])}\nhoai-pane-width:120`]) {
+        for (const login of ['owner-b@example.com', LOGIN_354]) {
+          assert.equal(canOfferAccountCopy(pane, login), false, `${what}: ${rows[0]}`)
+          assert.equal(planAccountScreen(pane, { login, ownerApproved: true }).act, 'none', `${what}: ${rows[0]}`)
+        }
+        assert.equal(accountQuestionOn(pane), false, `${what}: ${rows[0]}`)
+        assert.equal(accountScreenInfo(pane), null, `${what}: ${rows[0]}`)
+      }
+    }
+  }
+})
+
+test('the real question under an old message box is still the question: it is no chat, whatever row Claude Code left between them', () => {
+  for (const look of [...looks354(), ...recordedLooks()]) {
+    for (const under of [[], ...Object.values(UNDER_BOX)]) {
+      const pane = chatUnder([...under, ...look.split('\n')])
+      assert.equal(recoveredChat(pane), false)
+      assert.equal(accountQuestionOn(pane), true)
+      assert.notEqual(accountScreenInfo(pane), null)
+    }
+  }
+})
+
+test('a status line that is drawn again between the two reads does not stop the key; a changed mode does', async () => {
+  const pane = (clock: string, mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)') => chatUnder([`  opus-5 | main | ${clock}`, mode])
+  const press = async (first: string, second: string, model: boolean) => {
+    const sent: string[] = []
+    let reads = 0
+    const [step] = model ? buildSetModelInjectionSteps(TARGET, 'sonnet')! : buildInjectionSteps(TARGET, 'compact')
+    await guardedTmux(step!.argv, async (argv) => {
+      if (argv.includes('capture-pane')) return ++reads === 1 ? first : second
+      sent.push(keyOf(argv))
+      return ''
+    }, model ? { approvedPane: pane('14:02:09') } : step!.expected).catch(() => {})
+    return sent
+  }
+  for (const model of [false, true]) {
+    const typed = model ? ['/model sonnet'] : ['/compact']
+    assert.deepEqual(await press(pane('14:02:10'), pane('14:02:11'), model), typed)
+    assert.deepEqual(await press(pane('14:02:10'), pane('14:02:11', '  ⏵⏵ accept edits on (shift+tab to cycle)'), model), [])
+    assert.deepEqual(await press(pane('14:02:10'), `${pane('14:02:11')}\n  Do you want to proceed?`, model), [])
+    assert.deepEqual(await press(pane('14:02:10'), withDraft(pane('14:02:11'), 'wait'), model), [])
   }
 })
 

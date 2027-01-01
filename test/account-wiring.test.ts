@@ -13,6 +13,7 @@ import ts from 'typescript'
 
 import { createAccountSessionTracker } from '../lib/agent-state.ts'
 import { ACCOUNT_STOP_FILE_NAME, ACCOUNT_STOP_TEND_MS, accountStopPending, startAsksOwner } from '../lib/watcher-account.mjs'
+import { planSteer, steerTurnState } from '../lib/steer.ts'
 import { memoryFs } from './helpers/memory-fs.ts'
 
 const server = () => readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
@@ -64,6 +65,54 @@ test('round 5 V2: runTmux refuses every tmux key while an account stop is pendin
   assert.deepEqual(ran.map((argv) => argv[3]), ['capture-pane', 'send-keys', 'send-keys'])
   fs.writeFile('/home/ava/.bgos-agent/912/launch-status', '2026-08-25 10:00:04 outcome=gate-refused:account answered=[] compact=on\n')
   await assert.rejects(runTmux(key), /account decision pending/, 'a start that left the question up, before its stop is written down')
+  // That line is about the claude that start began. One that began later, by hand, is another one.
+  const line = '/home/ava/.bgos-agent/912/launch-status'
+  const began = (claudeStartedAtMs: number, claudePid = 42) => fs.writeFile('/home/ava/.bgos-plugin-state/912/claude-stamp.json', JSON.stringify({ schemaVersion: 1, assistantId: '912', claudePid, claudeStartedAtMs }))
+  const T = Date.UTC(2026, 7, 25, 10)
+  fs.touch(line, T)
+  for (const [startedAt, pid, waits] of [[T - 40_000, 42, true], [T, 42, true], [T + 60_000, 42, false], [T + 60_000, 43, true]] as const) {
+    began(startedAt, pid)
+    if (waits) await assert.rejects(runTmux(key), /account decision pending/, `began ${(startedAt - T) / 1000} s from the line, stamped ${pid}`)
+    else assert.equal(await runTmux(key), 'ok', 'a claude that began after that line')
+  }
+  claude = null
+  began(T + 60_000)
+  await assert.rejects(runTmux(key), /account decision pending/, 'a claude nobody can name')
+})
+
+test('steer knows the question: while it stands the plan presses nothing, as with any other dialog', () => {
+  const source = ts.transpileModule(serverFunction('function planSteerFor(input: {'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+  for (const waits of [true, false]) {
+    const names = {
+      compactTarget: {}, USER_ID: '7', readSlashSender: () => '7', isOwnerSender: () => true, isFreshSteer: () => true, planSteer, steerTurnState, hookTurnSignal: () => 'hooks',
+      lastHookEventAtMs: 1, hookEndedSessionId: null, hookTurnLive: true, hookTurn: { carried: new Map() }, pendingPermissions: new Map(), turnChat: { live: () => false }, accountQuestionWaits: () => waits,
+    }
+    const plan = new Function(...Object.keys(names), `${source}\nreturn planSteerFor`)(...Object.values(names)) as (input: object) => { plan: object }
+    const { plan: made } = plan({ chatId: '12', messageId: 5, payload: {}, sentDate: 1, backlog: false, text: '/steer stop that' })
+    assert.deepEqual(made, waits ? { interrupt: false, reason: 'dialog_open' } : { interrupt: true, reason: 'turn_live' })
+  }
+})
+
+test('the card reads its row with the server\'s own time beside it', async () => {
+  const source = ts.transpileModule(serverFunction('async function bgosGet('), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+  const names = {
+    API_BASE: 'https://example.test', AUTH: {}, HTTP_TIMEOUT_MS: 1, NOT_MODIFIED: {}, authHeaders: () => ({}), errorBodyText: (text: string) => text, bgosEtagCache: { ifNoneMatch: () => null, record: () => {} },
+    bgosCall: async (_call: object, consume: (response: Response) => unknown) => consume(new Response('{"messages":[]}', { headers: date ? { date } : {} })),
+  }
+  let date: string | null = 'Sat, 02 Jan 2027 03:04:05 GMT'
+  const get = new Function(...Object.keys(names), `${source}\nreturn bgosGet`)(...Object.values(names)) as (path: string, opts: object) => Promise<unknown>
+  const seen: number[] = []
+  const onServerTime = (ms: number) => seen.push(ms)
+  assert.deepEqual(await get('chats/12/messages', { conditional: false, onServerTime }), { messages: [] })
+  date = null
+  await get('chats/12/messages', { conditional: false, onServerTime })
+  date = 'yesterday'
+  await get('chats/12/messages', { conditional: false, onServerTime })
+  assert.deepEqual(seen, [Date.UTC(2027, 0, 2, 3, 4, 5)], 'no time that cannot be read is handed on')
+  const text = server()
+  const read = text.slice(text.indexOf('readMessage: async (chat, id) => {'), text.indexOf('copy: async (key, approval) => {'))
+  assert.match(read, /onServerTime: \(ms\) => \{ readAt = ms \}/)
+  assert.match(read, /return row && \{ \.\.\.row, readAt \}/)
 })
 
 test('rvplug533: the daemon looks again at a stop that stands, before its card, and hands a refused notice back to the card', () => {

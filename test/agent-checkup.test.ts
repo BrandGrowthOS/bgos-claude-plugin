@@ -440,6 +440,9 @@ test('C10: a session that stands on the question since its start is no stuck scr
   const pass = checkupPass(obs({ launchStatus, messagesDeliveredAtMs: NOW - 15 * MIN }))
   assert.deepEqual(causes(pass.findings), ['C10'])
   assert.equal(plannedRestart(pass.actions), false)
+  // nor does a claude that began before that line change it; one that began after it is another one
+  assert.deepEqual(causes(checkupPass(obs({ launchStatus, claudeStartedAtMs: NOW - 21 * MIN })).findings), ['C10'])
+  assert.deepEqual(causes(checkupPass(obs({ launchStatus, claudeStartedAtMs: NOW - 19 * MIN })).findings), [])
 })
 
 test('C9: rate_limit in the transcript is usage_limit, with the reset time', () => {

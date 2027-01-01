@@ -10,10 +10,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { ACCOUNT_HEAD, COPY_HEAD, recoveredChat } from '../lib/account-screen.mjs'
-import { CHAT, GT_UNDER_REPLY, LIVE_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, UNDER_A_REPLY, looks354, recordedStart, shown } from './helpers/account-screens.ts'
+import { ACCOUNT_HEAD, COPY_HEAD, accountScreenInfo, questionRow, recoveredChat } from '../lib/account-screen.mjs'
+import { limitScreen } from './helpers/limit-screens.ts'
+import { CHAT, GT_UNDER_REPLY, LIVE_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, QUESTION_UNDER_BOX, UNDER_A_REPLY, UNDER_BOX, chatUnder, looks354, underBoxRows, recordedStart, shown } from './helpers/account-screens.ts'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
+const powershell = ['pwsh', 'powershell.exe'].find((cmd) => spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore' }).status === 0)
 const bytes = () => readFileSync(new URL('../bin/win32-account-screen.ps1', import.meta.url))
 const source = () => bytes().toString('utf8')
 /** The script without its comment lines. */
@@ -89,7 +91,7 @@ test('the watch prints a screen only while an account heading is on it, in the w
 
 test('with no heading up, the watch says only whether a session is up, by the two signs the rules use: the footer row and the message box', () => {
   const script = code()
-  assert.match(script, /\} elseif \(\$null -ne \$tail\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
+  assert.match(script, /\} elseif \(\$null -ne \$tail -and \[HoaiAccountConsole\]::ClearChat\(\$whole\)\) \{\n\s+\$line = 'HOAI-SCREEN-CLEAR LIVE'/)
   assert.match(script, /bypass permissions on/)
   assert.ok(script.includes('\\u2500{10,}'))
   assert.match(script, /top \+ 1 < i && TopsBox\(rows\[top\]\.Trim\(\), row\)/)
@@ -108,14 +110,34 @@ test('the console judges fragments after the latest live row on both watch and p
   const script = code()
   const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
   assert.match(state, /::AfterLastLiveRow\(\$text\)/)
-  assert.match(state, /-not \[HoaiAccountConsole\]::FooterRows\(\$tail\)\) \{\n\s+\$line = 'HOAI-SCREEN-PARTIAL'/)
   const check = script.indexOf('$state.sessionGeneration -cne $binding.sessionGeneration')
   assert.ok(check > 0 && check < script.indexOf('::Press('))
-  assert.match(state, /::ClearChat\(\$whole\)[^]*HOAI-SCREEN-PARTIAL/)
+  assert.match(state, /-not \[HoaiAccountConsole\]::SessionUp\(\$whole, \$tail\)\) \{\n\s+\$line = 'HOAI-SCREEN-PARTIAL'/)
   assert.match(script, /\$stop\.frame -cne \$binding\.frame[^]*::Snapshot\(\) -cne \$text[^]*::Press\(/)
   assert.match(script, /\$stop\.validFrom -ne \$binding\.validFrom/)
   assert.match(state, /HOAI-SCREEN-PARTIAL/)
   assert.match(script, /Get-ScreenState \$text[^]*Get-ScreenState \$text/)
+})
+
+test('a press with no binding, or one that is not the stop and the session of now, ends before any key; the right one goes on', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const script = source()
+  const check = script.slice(script.indexOf('# The daemon can switch conversation while'), script.indexOf('# The state reads above can take time.'))
+  assert.ok(check.length > 200 && script.indexOf(check) < script.indexOf('::Press(0x26'))
+  const dir = scratchDir('hoai-binding-')
+  const [statePath, stopPath, file] = ['state.json', 'stop.json', 'check.ps1'].map((name) => join(dir, name)) as [string, string, string]
+  writeFileSync(file, `param([string]$ClaudePid)\n${check}\nexit 0\n`)
+  const session = { sessionId: 's', sessionGeneration: 'g' }
+  const stop = { key: 'k', ...session, frame: 'f', validFrom: 5, actionable: true }
+  writeFileSync(statePath, JSON.stringify({ claudePid: 7, ...session }))
+  writeFileSync(stopPath, JSON.stringify(stop))
+  const binding = { statePath, stopPath, key: 'k', ...session, frame: 'f', validFrom: 5 }
+  const run = (value: string | undefined) => {
+    const env: Record<string, string | undefined> = { ...process.env, HOAI_ACCOUNT_BINDING: value }
+    if (value === undefined) delete env.HOAI_ACCOUNT_BINDING
+    return spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', file, '7'], { encoding: 'utf8', env }).status
+  }
+  assert.equal(run(JSON.stringify(binding)), 0)
+  for (const value of [undefined, '', ' ', '{}', 'null', '{', JSON.stringify({ ...binding, key: 'other' }), JSON.stringify({ ...binding, validFrom: 6 }), JSON.stringify({ ...binding, stopPath: join(dir, 'none') })]) assert.equal(run(value), 8, String(value))
 })
 
 test('no login can reach it: no parameter for one, and no address in it', () => {
@@ -147,7 +169,6 @@ test('the exits it documents are the ones the module reads', () => {
 // say what lib/account-screen.mjs recoveredChat says on every recorded pane and every refusal. Its C# is
 // compiled and run by PowerShell wherever one is installed (pwsh on a Mac or Linux, powershell.exe on
 // Windows); no console is touched, only the pure function.
-const powershell = ['pwsh', 'powershell.exe'].find((cmd) => spawnSync(cmd, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore' }).status === 0)
 test('round 5 B2: the console helper\'s ClearChat agrees with recoveredChat on the recorded live panes, with any transcript, and on every foreign row', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
   const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
   const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, import.meta.url), 'utf8')
@@ -209,10 +230,13 @@ const footerPanes = () => {
       ...['bypass-2.1.354-80x24', 'bypass-2.1.355-50x30', 'trust-2.1.352-60x30'].flatMap((name) => Object.values(recordedStart(name, 'gate-starts.json')).filter((pane) => /bypass permissions on/.test(pane))),
       ...[['  ⏸ manual mode on · esc to interrupt'], ['  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt', effort], [`${mode} · esc to inter…`]].map((under) => [...box, ...under].join('\n')),
       withTop(`${'─'.repeat(120 - 18)} 報告書 (Branch) ─`),
+      // any row under the box that is no question
+      ...Object.values(UNDER_BOX).map((under) => chatUnder(under)),
+      ...[['  ⏵⏵ bypass per…'], [effort], [effort, mode], [mode, `${' '.repeat(80)}◐ medium · /model`], ['  ? for shortcuts', mode, effort]].map((under) => [...box, ...under].join('\n')),
     ],
     other: [
-      ...[[`${mode} · esc to cancel`], [`${mode} · enter to confirm`], ['  ⏵⏵ bypass per…'], [`${mode} · yes…`], [effort], [mode, effort, effort], [effort, mode], [mode, `${' '.repeat(80)}◐ medium · /model`], [mode, '  ❯ medium · /effort'], ['  ? for shortcuts', mode, effort]]
-        .map((under) => [...box, ...under].join('\n')),
+      ...[[`${mode} · esc to cancel`], [`${mode} · enter to confirm`], [mode, '  ❯ medium · /effort']].map((under) => [...box, ...under].join('\n')),
+      ...QUESTION_UNDER_BOX.map((under) => chatUnder([mode, ...under])),
       ...[line.slice(1), `─${line}`, line.replace(/ ─$/, ''), line.replaceAll('─', '━')].map(withTop),
     ],
   }
@@ -232,6 +256,33 @@ test('rvplug533: the watch calls each recorded 2.1.354 live pane live, and the r
   const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
   const looks = looks354().map((look) => look.replace(/\n?hoai-pane-width:\d+\s*$/, ''))
   assert.deepEqual(askTwin([...live, ...looks], '  Get-ScreenState $text', state), [...live.map(() => 'HOAI-SCREEN-CLEAR LIVE'), ...looks.map(() => 'HOAI-SCREEN')])
+})
+
+test('the watch calls a screen with no heading what Node makes of it: live, a possible question, or neither', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const script = source()
+  const state = script.slice(script.indexOf('function Get-ScreenState'), script.indexOf("if ($Mode -eq 'watch')"))
+  const box = `${'─'.repeat(200)}\n❯\n${'─'.repeat(200)}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)`
+  const menus = ['week-picker-far', 'week-picker-near', 'week-picker-narrow', 'five-picker-near', 'five-auto', 'week-resumed'].map((name) => limitScreen(name).trimEnd())
+  const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  const panes = [
+    ...menus, ...menus.map((menu) => `${menu}\n${box}`), ...menus.map((menu) => `${chatUnder([])}\n${menu}`), ...Object.values(UNDER_BOX).map((under) => chatUnder(under)),
+    ...QUESTION_UNDER_BOX.filter(([row]) => !/This session belongs to another|Copy this session to/.test(row!)).map((under) => chatUnder([mode, ...under])), '', '$ ', ...PARTIAL_ROWS.filter((rows) => !/Copy this session to/.test(rows.join())).map((rows) => [...rows, '', chatUnder([mode])].join('\n')),
+    // the panes of the console test, which needs a real Windows console
+    '  ● Copying the session...', `${CHAT}\nThis session belongs to\nanother account`, `${CHAT}\n> Continue`, `This session belongs to another account\n${CHAT}`, `▔\n${CHAT}`, CHAT.replace('❯ ', '❯ typing\n  second line'),
+    `${CHAT}\n  opus-5 | main | 42% context`,
+  ]
+  const want = panes.map((pane) => (recoveredChat(pane) ? 'HOAI-SCREEN-CLEAR LIVE' : accountScreenInfo(pane) ? 'HOAI-SCREEN-PARTIAL' : 'HOAI-SCREEN-CLEAR'))
+  assert.equal(new Set(want).size, 3)
+  const got = askTwin(panes, '  Get-ScreenState $text', state)
+  assert.deepEqual(got.map((word, i) => `${word} ${panes[i]!.slice(-60)}`), want.map((word, i) => `${word} ${panes[i]!.slice(-60)}`))
+})
+
+test('the C# twin calls the same rows under a message box a question as Node does', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  const rows = underBoxRows()
+  const want = rows.map((row) => (questionRow(row) ? '1' : '0'))
+  assert.ok(want.includes('0') && want.includes('1'))
+  const got = askTwin(rows, "  if ([HoaiAccountConsole]::QuestionRow($text)) { '1' } else { '0' }")
+  assert.deepEqual(got.map((answer, i) => `${answer} ${rows[i]}`), want.map((answer, i) => `${answer} ${rows[i]}`))
 })
 
 /** The helper's own C# ClearChat on each pane, compiled and run by PowerShell: '1' or '0' per pane. */

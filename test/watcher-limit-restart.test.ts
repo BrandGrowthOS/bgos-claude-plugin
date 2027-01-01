@@ -32,6 +32,7 @@ import { oweWakeAfterRelaunch, parseLimitWakeRecord } from '../lib/limit-wake-re
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, freeLimitFor, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
 import { listAgents } from '../lib/agent-inventory.mjs'
 import { freeLimitResult } from '../lib/watcher-core.mjs'
+import { tendAccountStop } from '../lib/watcher-account.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { limitScreen } from './helpers/limit-screens.ts'
@@ -2784,6 +2785,65 @@ test('the question comes up while a restart is being got ready: it is not made, 
   assert.equal((await w.pass())['912'].reason, 'account_pending')
   assert.equal(w.watch('912').limitRestart, undefined)
   assert.equal(w.notice('912'), null)
+})
+
+test('the question was answered and the next login is at its limit too: one look ends the stop, and then one Enter or one restart goes out as if it had never stood', async () => {
+  for (const [name, screen, over] of [
+    ['a menu that can be pressed', () => limitScreen('week-picker-far'), 1], ['the marker elsewhere', pointerMoved, 1], ['a limit that ends by itself', () => limitScreen('five-auto'), 1],
+    // an empty window says nothing at one look: some minutes of them do
+    ['an empty window', () => '', 6],
+  ] as const) {
+    const run = async (stop: boolean) => {
+      const w = world(['912'], { screen: (_id, entered) => (entered ? '' : screen()) })
+      const row = { assistantId: '912', stateDir: dir('912') }
+      daemonSays(w, '912', { claudePid: 4242 })
+      if (stop) w.fs.writeFile(stopOf('912'), JSON.stringify(ASKING))
+      for (let look = 0; look < over; look++) {
+        if (stop) {
+          assert.equal((await w.pass())['912'].reason, 'account_pending', name)
+          assert.deepEqual([w.entered['912'], w.restarts.length], [undefined, 0])
+        }
+        await tendAccountStop(row, { ...w.ctx, claude: () => 4242 })
+        w.set(w.now() + MIN)
+        daemonSays(w, '912', { claudePid: 4242 })
+      }
+      assert.equal(w.fs.exists(stopOf('912')), false, name)
+      const said = []
+      for (let look = 0; look < 3; look++) {
+        said.push((await w.pass())['912'].outcome)
+        w.set(w.now() + 10 * MIN)
+        daemonSays(w, '912', { claudePid: 4242 })
+      }
+      return [...said, w.entered['912'] ?? 0, w.restarts.length]
+    }
+    const plain = await run(false)
+    assert.ok(plain.at(-2) === 1 || plain.at(-1) === 1, `${name}: something goes out on main's own way (${plain})`)
+    assert.deepEqual(await run(true), plain, name)
+  }
+})
+
+test('the question comes up right before the Enter for a limit: no key, and that Enter is given back, so it goes out at the next look after the answer', async () => {
+  const w = world(['912'])
+  daemonSays(w, '912', { claudePid: 4242 })
+  const exec = w.ctx.exec
+  let asked = false
+  w.ctx.exec = async (file: string, args: string[], opts: any) => {
+    const out = await exec(file, args, opts)
+    if (!asked && args.at(-1) === '#{cursor_x} #{cursor_y}') {
+      asked = true
+      w.fs.writeFile(stopOf('912'), JSON.stringify(ASKING))
+    }
+    return out
+  }
+  assert.equal((await w.pass())['912'].reason, 'account_pending')
+  assert.ok(asked)
+  assert.deepEqual([w.entered['912'], w.watch('912').lastEnterAt, w.fs.readFile(`${dir('912')}/limit-enter.json`)], [undefined, undefined, null], 'nothing is spent')
+  // Answered a minute later: main's own Enter, and not an hour later.
+  w.fs.rm(stopOf('912'))
+  w.set(w.now() + MIN)
+  daemonSays(w, '912', { claudePid: 4242 })
+  await w.pass()
+  assert.equal(w.entered['912'], 1)
 })
 
 test('a stop of a claude that ended holds nobody back: the agent is restarted as ever', async () => {

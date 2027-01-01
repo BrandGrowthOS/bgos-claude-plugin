@@ -26,14 +26,17 @@
 #                              asked right before the write, the process P still runs with
 #                              the start S, write one key event (down and up) of K: up, down
 #                              or enter. There is no parameter for another key or for any
-#                              text.
+#                              text. HOAI_ACCOUNT_BINDING (JSON) names the stop and the session the
+#                              owner's tap was for, and the two files that say what they are now;
+#                              without it, or when they differ, nothing is sent.
 #
 # Exit codes: 0 done (the key is written; the time is up; nobody reads the watch
 # any more), 2 no console (it could not be attached, or the agent is gone), 3 the
 # console did not take the key as a whole, 4 the screen could not be read,
 # 5 add-type failed, 7 the screen is not the approved one (nothing was sent),
 # 8 the claude is not the one any more: it ended, its start cannot be read, or its
-# pid has another start (nothing was sent), 9 live session before a key,
+# pid has another start, or the stop or session of the binding is not the one any more,
+# or there is no binding (nothing was sent), 9 live session before a key,
 # 64 no claude pid, or a press without a
 # key, a hash or the claude's start.
 param(
@@ -110,22 +113,38 @@ public static class HoaiAccountConsole {
   // footer. Preserve everything below it, even a single non-ASCII cell.
   public static string AfterLastLiveRow(string text) {
     string[] rows = text.Split('\n');
+    int after = UnderBox(rows);
+    for (int i = Math.Max(after, 0); i < rows.Length; i++) if (Bypass(rows[i])) after = i + 1;
+    return after < 0 ? null : String.Join("\n", rows, after, rows.Length - after);
+  }
+  // The row under the last whole message box (rule, prompt, any draft, rule), from 0; -1 when there is none.
+  static int UnderBox(string[] rows) {
     int after = -1, top = -1;
     for (int i = 0; i < rows.Length; i++) {
       string row = rows[i].Trim();
-      if (Bypass(row)) after = i + 1;
       if (Is(row, TitledRule)) top = i;
       if (!Is(row, @"^\u2500{10,}$")) continue;
       if (top >= 0 && top + 1 < i && TopsBox(rows[top].Trim(), row) && Is(rows[top + 1].Trim(), @"^[>\u276f](?: |$)")) after = i + 1;
       top = i;
     }
-    return after < 0 ? null : String.Join("\n", rows, after, rows.Length - after);
+    return after;
+  }
+  // As lib/account-screen.mjs sessionUp, on what AfterLastLiveRow found (`tail`): a chat is up with no question under it.
+  public static bool SessionUp(string text, string tail) {
+    bool footers = true;
+    foreach (string row in tail.Split('\n')) if (!ComposerFooter(row)) footers = false;
+    if (footers) return true;
+    string[] rows = text.Split('\n');
+    int after = UnderBox(rows);
+    if (after < 0) return false;
+    for (int i = after; i < rows.Length; i++) if (!ComposerFooter(rows[i]) && QuestionRow(rows[i])) return false;
+    return true;
   }
 
   // A stale box under a new drawing cannot retire an offer. The same rule as lib/account-screen.mjs
   // plainComposer in recovery (round 5): the message box at the BOTTOM (its top rule, the prompt and
-  // any draft rows, the same bottom rule or hoai's live launch line over it, at most two footer rows and
-  // the effort marker; since 2.1.354 the top rule may carry the chat's title),
+  // any draft rows, the same bottom rule or hoai's live launch line over it, and under it any row but one that
+  // looks like a question (QuestionRow); since 2.1.354 the top rule may carry the chat's title),
   // or a live footer alone under transcript; above it any transcript, but no row of another screen.
   const string ForeignWords = @"This session belongs|Started as another|Copy this session|Logged in as|Exit Claude Code|Change login|Copy to \S+ and continue|don't ask again for|Continuing this conversation in a new account|Go Back|Do you want to (?:proceed|make this edit|create|allow|continue)|Trust this (?:folder|repository|directory|plugin)|Quick safety check|Accessing workspace|Resuming the full session|Select (?:model|login method)|Choose the text style|WARNING: (?:Loading development|Claude Code running)|Not logged in|\b(?:[Ee]nter|[Ee]sc|[Tt]ab|[Ss]pace|\u2191/?\u2193?|[Aa]rrow keys?) to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)\b";
   static readonly string[] KnownRows = {
@@ -157,12 +176,28 @@ public static class HoaiAccountConsole {
     if (Is(row, @"^[\p{L}\p{N}]")) return true;
     if (Is(row, @"^\s+\u276f") || Is(row, @"^\s*[\u276f>]\s*\d{1,2}\.\s")) return true;
     if (Is(row, Transcript)) return false;
-    string words = System.Text.RegularExpressions.Regex.Replace(text, @"^[\u276f>] ?", "");
+    return KnownWords(text, System.Text.RegularExpressions.Regex.Replace(text, @"^[\u276f>] ?", ""));
+  }
+  // Words of a known screen, or the first part of one of its rows.
+  static bool KnownWords(string text, string words) {
     if (Is(text, ForeignWords) || Is(words, AddressRow)) return true;
     if (words.Length > 0) foreach (string known in KnownRows)
       if (known.StartsWith(words, StringComparison.Ordinal)) return true;
     return false;
   }
+  // As lib/account-screen.mjs questionRow: what a row UNDER the message box looks like when it belongs to a question.
+  // Any other row may stand there: a status line, a mode, a shell that runs, usage words.
+  const string Question = @"^\S|\u276f|^\s*>|^\s*(?:[\u25cf\u23fa] )?[0-9]{1,2}[.)]\s|[\u2500\u2501\u2594]{8}|^\s*[\u256d\u256e\u2570\u256f\u2502\u250c\u2514\u251c]|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Rr]eturn|[YyNn]) to [a-z]|[Pp]ress (?:[Ee]nter|any key)|[(\[][Yy]/[Nn][)\]]|^\s*[A-Z][^?]*\s[^?]*\?\s*$|Paste code here|\[hoai\]";
+  public static bool QuestionRow(string row) {
+    if (row == "\ufffd" || Is(row, @"[\x00-\x08\x0b-\x1f\x7f]")) return true;
+    string text = System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"\s+", " ");
+    text = System.Text.RegularExpressions.Regex.Replace(text, @"Not logged in(?! as)|Continuing automatically at [^\u00b7?]+ \u00b7 esc to cancel", "");
+    if (text.Length == 0) return false;
+    return Is(row, Question) || KnownWords(text, System.Text.RegularExpressions.Regex.Replace(text, @"^[\u25cf\u23fa\u23bf] ?", ""));
+  }
+  // The last row of a message box: its rule, hoai's launch line over it, or the bottom of a frame.
+  const string LaunchRule = @"^\[hoai\] launch: outcome=live [^\u2500\u2501]+?(\u2500+|\u2501+)$";
+  static bool ClosesBox(string row) { return Rule(row) || Is(row, LaunchRule); }
   // Whether any of the first `count` rows is foreign (ForeignRow).
   public static bool ForeignRows(System.Collections.Generic.List<string> rows, int count) {
     for (int i = 0; i < count; i++) if (ForeignRow(rows[i])) return true;
@@ -212,11 +247,6 @@ public static class HoaiAccountConsole {
     if (t.StartsWith("\u23f8 ", StringComparison.Ordinal)) return FooterOf(ManualFooters, "manual mode on", t.Substring(2));
     return Bypass(t) || FooterOf(EditsFooters, "accept edits on", Unmarked(t));
   }
-  // Whether nothing but footer rows stands in `tail` (what AfterLastLiveRow found under the live row).
-  public static bool FooterRows(string tail) {
-    foreach (string row in tail.Split('\n')) if (!ComposerFooter(row)) return false;
-    return true;
-  }
   public static bool ClearChat(string text) {
     System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>();
     foreach (string row in text.Split('\n')) rows.Add(row.TrimEnd());
@@ -230,16 +260,10 @@ public static class HoaiAccountConsole {
       if (transcript) return true;
     }
     int end = rows.Count;
-    System.Collections.Generic.List<string> footer = new System.Collections.Generic.List<string>();
-    while (end > 0 && ComposerFooter(rows[end - 1]) && rows.Count - end < 3) {
+    while (end > 0 && !ClosesBox(rows[end - 1])) {
       end--;
-      if (rows[end].Trim().Length > 0) footer.Insert(0, rows[end].Trim());
+      if (!ComposerFooter(rows[end]) && QuestionRow(rows[end])) return false;
     }
-    if (footer.Count == 0 && end < rows.Count) return false;
-    if (footer.Count > 0 && EffortRow(footer[footer.Count - 1])) footer.RemoveAt(footer.Count - 1);
-    if (footer.Count == 0 && end < rows.Count) return false;
-    foreach (string row in footer) if (EffortRow(row)) return false;
-    if (footer.Count > 2 || (footer.Count == 2 && footer[0] != "paste again to expand")) return false;
     if (end < 3) return false;
     string bottom = rows[end - 1];
     int p = end - 2;
@@ -248,7 +272,7 @@ public static class HoaiAccountConsole {
     int top = p - 1;
     if (!prompt.Success || top < 0) return false;
     if (p < end - 2 && prompt.Groups[1].Value.Length == 0) return false;
-    System.Text.RegularExpressions.Match launch = System.Text.RegularExpressions.Regex.Match(bottom, @"^\[hoai\] launch: outcome=live [^\u2500\u2501]+?(\u2500+|\u2501+)$");
+    System.Text.RegularExpressions.Match launch = System.Text.RegularExpressions.Regex.Match(bottom, LaunchRule);
     if (!TopsBox(rows[top], bottom) && !(launch.Success && Rule(rows[top]) && launch.Groups[1].Value[0] == rows[top][0] && bottom.Length == rows[top].Length)) return false;
     if (ForeignRows(rows, top)) return false;
     return true;
@@ -322,11 +346,9 @@ function Get-ScreenState([string]$text) {
   if ($null -ne $tail) { $text = $tail }
   if ($text.Contains('This session belongs to another account') -or $text.Contains('Started as another account') -or $text.Contains('Copy this session to ')) {
     $line = 'HOAI-SCREEN'
-  } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::FooterRows($tail)) {
+  } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::SessionUp($whole, $tail)) {
     $line = 'HOAI-SCREEN-PARTIAL'
-  } elseif ($null -ne $tail -and -not [HoaiAccountConsole]::ClearChat($whole)) {
-    $line = 'HOAI-SCREEN-PARTIAL'
-  } elseif ($null -ne $tail) {
+  } elseif ($null -ne $tail -and [HoaiAccountConsole]::ClearChat($whole)) {
     $line = 'HOAI-SCREEN-CLEAR LIVE'
   }
   return $line
@@ -373,18 +395,18 @@ if ($hash -cne $ExpectHash) {
 }
 # The daemon can switch conversation while this press helper starts.
 # Recheck the published session and stop locally after the screen read.
-if ($env:HOAI_ACCOUNT_BINDING) {
-  try {
-    $binding = $env:HOAI_ACCOUNT_BINDING | ConvertFrom-Json -ErrorAction Stop
-    $state = [IO.File]::ReadAllText($binding.statePath) | ConvertFrom-Json -ErrorAction Stop
-    $stop = [IO.File]::ReadAllText($binding.stopPath) | ConvertFrom-Json -ErrorAction Stop
-    if (-not $binding.sessionId -or -not $binding.sessionGeneration -or
-        $state.claudePid -ne $ClaudePid -or $state.sessionId -cne $binding.sessionId -or
-        $state.sessionGeneration -cne $binding.sessionGeneration -or $stop.key -cne $binding.key -or
-        $stop.sessionId -cne $binding.sessionId -or $stop.sessionGeneration -cne $binding.sessionGeneration -or
-        $stop.frame -cne $binding.frame -or $stop.validFrom -ne $binding.validFrom -or $stop.actionable -ne $true) { exit 8 }
-  } catch { exit 8 }
-}
+# A press that names no stop and no session is nobody's tap: no key.
+if (-not $env:HOAI_ACCOUNT_BINDING) { exit 8 }
+try {
+  $binding = $env:HOAI_ACCOUNT_BINDING | ConvertFrom-Json -ErrorAction Stop
+  $state = [IO.File]::ReadAllText($binding.statePath) | ConvertFrom-Json -ErrorAction Stop
+  $stop = [IO.File]::ReadAllText($binding.stopPath) | ConvertFrom-Json -ErrorAction Stop
+  if (-not $binding.sessionId -or -not $binding.sessionGeneration -or
+      $state.claudePid -ne $ClaudePid -or $state.sessionId -cne $binding.sessionId -or
+      $state.sessionGeneration -cne $binding.sessionGeneration -or $stop.key -cne $binding.key -or
+      $stop.sessionId -cne $binding.sessionId -or $stop.sessionGeneration -cne $binding.sessionGeneration -or
+      $stop.frame -cne $binding.frame -or $stop.validFrom -ne $binding.validFrom -or $stop.actionable -ne $true) { exit 8 }
+} catch { exit 8 }
 # The state reads above can take time. Reject even a one-cell change.
 if ([HoaiAccountConsole]::Snapshot() -cne $text) { exit 7 }
 $claude = [uint32]$ClaudePid

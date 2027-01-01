@@ -47,7 +47,7 @@
 //                      path from $TMUX. Zero supervisor changes needed.
 //   BGOS_REMOTE_COMPACT=off  hard opt-out, wins over everything.
 
-import { composerOf, isComposerFooter, plainComposer, TITLED_RULE_RE, topsBox } from './account-screen.mjs'
+import { composerOf, plainComposer, standsUnderBox, TITLED_RULE_RE, topsBox, withoutLooseRows } from './account-screen.mjs'
 import { GOAL_CONDITION_MAX } from './goal-status.ts'
 
 /** The runtime's own cap on a /goal condition, shared with the lane's mapper
@@ -249,7 +249,7 @@ export function buildProbeArgs(t: TmuxTarget): string[] {
 // its exact switch dialog). The other controls use a plain composer capture.
 type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?: boolean }
 
-export { isComposerFooter, TITLED_RULE_RE, topsBox }
+export { standsUnderBox, TITLED_RULE_RE, topsBox }
 
 function tmuxCommandIndex(argv: readonly string[]) {
   return argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
@@ -294,7 +294,7 @@ export async function guardedTmux(argv: string[], run: (args: string[]) => Promi
   const typed = expected && 'composer' in expected ? expected.composer : ''
   const composer = plainComposer(plain) ?? (typed && holdsWrapped(plain, typed) ? typed : null)
   if (expected && 'approvedPane' in expected) {
-    if (pane !== expected.approvedPane) throw new Error('model control pane changed')
+    if (withoutLooseRows(pane) !== withoutLooseRows(expected.approvedPane)) throw new Error('model control pane changed')
     if (composer === null) {
       // Model controls also have a verified five-row switch dialog.
       const { isModelSwitchDialog, isEffortSwitchDialog } = await import('./model-effort-pane.ts')
@@ -311,7 +311,7 @@ export async function guardedTmux(argv: string[], run: (args: string[]) => Promi
     }
   }
   const again = await run(capture)
-  if (again !== pane && (styled || !sameBox(pane, again))) throw new Error('tmux pane changed')
+  if (again !== pane && !(styled ? withoutLooseRows(again) === withoutLooseRows(pane) : sameBox(pane, again))) throw new Error('tmux pane changed')
   const guarded = untilQuestion(argv, command, styled ? again.replace(/\x1b\[[0-9;:]*m/g, '') : again)
   if (!guarded) return run(argv)
   if ((await run(guarded)).trim() === KEPT) throw new Error('account screen came up')
@@ -325,16 +325,20 @@ const KEPT = 'kept'
 /**
  * The same key, sent by tmux only while none of those headings stands on another row than in `seen`, the pane read last: its server looks
  * and sends in one step, and the question's first row is "Exit Claude Code", so an Enter or an Escape that met it would end the session.
- * A heading quoted in the chat stands where it was. Null for typed text (`-l`), which answers nothing, and for a target with more than a
- * name in it, which this command line does not carry.
+ * A heading quoted in the chat stands where it was. Typed text (`-l --`) goes out the same way: what its letters would choose on the
+ * question is not known. Null for a target with more than a name in it, which this command line does not carry, and for any other shape.
  */
 function untilQuestion(argv: string[], command: number, seen: string): string[] | null {
   const [, , target, ...keys] = argv.slice(command)
-  if (!/^[=%@$\w:.-]+$/.test(target!) || keys.length !== 1 || !/^[A-Za-z]+(?:-[A-Za-z])?$/.test(keys[0]!)) return null
+  if (!/^[=%@$\w:.-]+$/.test(target!)) return null
+  const text = keys.length === 3 && keys[0] === '-l' && keys[1] === '--' && !/[\r\n\0]/.test(keys[2]!)
+  if (!text && (keys.length !== 1 || !/^[A-Za-z]+(?:-[A-Za-z])?$/.test(keys[0]!))) return null
+  // In single quotes tmux changes nothing; a quote of the text itself stands in double ones.
+  const sent = text ? `-l -- ${keys[2]!.split("'").map((part) => `'${part}'`).join(`"'"`)}` : keys[0]
   const rows = seen.split(/\r?\n/)
   const at = QUESTION_HEADS.map((head) => rows.findIndex((row) => row.includes(head)) + 1)
   const same = `#{==:${QUESTION_HEADS.map((head) => `#{C:${head.trim()}}`).join(' ')},${at.join(' ')}}`
-  return [...argv.slice(0, command), 'if-shell', '-F', '-t', target!, same, `send-keys -t ${target} ${keys[0]}`, `display-message -p ${KEPT}`]
+  return [...argv.slice(0, command), 'if-shell', '-F', '-t', target!, same, `send-keys -t ${target} ${sent}`, `display-message -p ${KEPT}`]
 }
 
 export interface InjectionStep {

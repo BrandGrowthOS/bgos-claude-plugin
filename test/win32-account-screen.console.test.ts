@@ -89,9 +89,22 @@ function startFakeClaude(opts: { start?: 'account' | 'confirm' | 'chat'; lateMs?
   }
 }
 
+/** What a press is bound to: the stop and the session of this claude, as its daemon writes them down, and both still so. */
+function bound(claudePid: number): Record<string, string | undefined> {
+  const dir = scratchDir('hoai-account-binding-')
+  const [statePath, stopPath] = [join(dir, 'state.json'), join(dir, 'stop.json')]
+  const session = { sessionId: 's', sessionGeneration: 'g' }
+  const stop = { key: 'k', ...session, frame: 'f', validFrom: 5 }
+  writeFileSync(statePath, JSON.stringify({ claudePid, ...session }))
+  writeFileSync(stopPath, JSON.stringify({ ...stop, actionable: true }))
+  return { ...process.env, HOAI_ACCOUNT_BINDING: JSON.stringify({ statePath, stopPath, ...stop }) }
+}
+
 async function answer(pid: number, login: string | null, waitForMs = 40_000): Promise<any> {
   // the fake Claude is the console and the claude on it
-  const screen = consoleAccountScreen({ consolePid: pid, claudePid: pid, seconds: 150, helperDir: BIN_DIR })
+  const env = bound(pid)
+  const exec: any = async (_file: string, args: string[]) => run(args, env)
+  const screen = consoleAccountScreen({ consolePid: pid, claudePid: pid, seconds: 150, helperDir: BIN_DIR, exec })
   try {
     // the fake Claude is the one claude, and nobody else walks its console
     const free = { key() {}, seen() {}, release() {} }
@@ -102,9 +115,9 @@ async function answer(pid: number, login: string | null, waitForMs = 40_000): Pr
 }
 
 /** One helper run to its end. */
-function run(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function run(args: string[], env: Record<string, string | undefined> = process.env): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    const child = spawn('powershell.exe', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (chunk) => (stdout += chunk))
@@ -185,8 +198,10 @@ for (const [label, chat, said] of [
   ['copy in progress', '  \u25cf Copying the session...', 'HOAI-SCREEN-CLEAR'],
   ['a wrapped heading', CHAT + '\nThis session belongs to\nanother account', 'HOAI-SCREEN-PARTIAL'],
   ['one option', CHAT + '\n> Continue', 'HOAI-SCREEN-PARTIAL'],
-  ['mixed rows above a box', 'This session belongs to another account\n' + CHAT, 'HOAI-SCREEN-PARTIAL'],
-  ['first border cell above a box', '▔\n' + CHAT, 'HOAI-SCREEN-PARTIAL'],
+  // No live chat and no question under the box either, as lib/account-screen.mjs accountScreenInfo says.
+  ['mixed rows above a box', 'This session belongs to another account\n' + CHAT, 'HOAI-SCREEN-CLEAR'],
+  ['first border cell above a box', '▔\n' + CHAT, 'HOAI-SCREEN-CLEAR'],
+  ['a status line under the box', CHAT + '\n  opus-5 | main | 42% context', 'HOAI-SCREEN-CLEAR LIVE'],
   ['multiline draft', CHAT.replace('❯ ', '❯ typing\n  second line'), 'HOAI-SCREEN-CLEAR LIVE'],
 ] as const) {
   test(`the watch reports ${label} with one plain line, ${said}, and ends when its time is up`, { skip, timeout: 120_000 }, async () => {
@@ -231,8 +246,8 @@ test('a key goes only to the claude the walk began with: a start that is not its
       const hash = /^HOAI-SCREEN ([0-9a-f]{64}) /.exec(lines.find((row) => row.startsWith('HOAI-SCREEN ')) ?? '')?.[1] ?? ''
       return { said: lines[0] ?? '', start: /^HOAI-CLAUDE ([1-9][0-9]{0,17})$/.exec(lines[0] ?? '')?.[1] ?? '', hash, out }
     }
-    const press = (claudePid: number, claudeStart: string, expectHash: string) =>
-      run(win32AccountHelperArgs({ helperDir: BIN_DIR, consolePid: owner.pid, claudePid, mode: 'press', key: 'down', expectHash, claudeStart })!)
+    const press = (claudePid: number, claudeStart: string, expectHash: string, env?: Record<string, string | undefined>) =>
+      run(win32AccountHelperArgs({ helperDir: BIN_DIR, consolePid: owner.pid, claudePid, mode: 'press', key: 'down', expectHash, claudeStart })!, env ?? bound(claudePid))
     const theirs = await look(other.pid)
     assert.ok(theirs.start && theirs.hash, theirs.out.stdout + theirs.out.stderr)
     // its pid, with a start that is not its own: another process, as when the pid was given again
@@ -249,6 +264,12 @@ test('a key goes only to the claude the walk began with: a start that is not its
     // the claude that is there, by its own pid and start: its key
     const own = await look(owner.pid)
     assert.ok(own.start && own.hash, own.out.stdout + own.out.stderr)
+    // but not without what the tap was for
+    const { HOAI_ACCOUNT_BINDING: _, ...unbound } = process.env
+    assert.equal((await press(owner.pid, own.start, own.hash, unbound)).code, 8)
+    assert.equal((await press(owner.pid, own.start, own.hash, bound(other.pid))).code, 8)
+    await sleep(1_500)
+    assert.deepEqual(owner.keys(), [])
     const sent = await press(owner.pid, own.start, own.hash)
     assert.equal(sent.code, 0, sent.stdout + sent.stderr)
     await sleep(1_500)

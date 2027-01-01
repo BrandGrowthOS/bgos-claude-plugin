@@ -28,6 +28,7 @@ import {
   readComposer,
 } from '../lib/model-effort-pane.ts'
 import { PANE_STATE_FORMAT } from '../lib/compact-inject.ts'
+import { QUESTION_UNDER_BOX, UNDER_BOX, chatUnder } from './helpers/account-screens.ts'
 
 const RULE = '─'.repeat(60)
 const DIM = '\u001b[2m'
@@ -57,6 +58,16 @@ test('rvplug533 2: a box whose top line carries the chat\'s title is read as any
   }
   // the title is never the bottom line
   assert.equal(readComposer(screen(RULE, `❯\u00a0${INV} ${UNINV}`, TITLED)), 'unknown')
+})
+
+test('the message box is read whatever stands under it that is no question, and not at all over one that is', () => {
+  const box = (under: string[], draft = '') => chatUnder([]).replace(/^❯[^\S\n]*$/m, `❯\u00a0${draft}${INV} ${UNINV}`) + '\n' + under.join('\n')
+  for (const [what, under] of Object.entries(UNDER_BOX)) {
+    assert.equal(readComposer(box(under)), 'empty', what)
+    assert.equal(readComposer(box(under, 'wait')), 'draft', what)
+  }
+  // (an escape sequence is no row here: a styled capture is full of them)
+  for (const under of QUESTION_UNDER_BOX.filter(([row]) => !row!.includes('\x1b'))) assert.equal(readComposer(box(['  opus-5 | main', ...under])), 'unknown', JSON.stringify(under))
 })
 
 test('pane state: alive, dead, in a mode, and garbage', () => {

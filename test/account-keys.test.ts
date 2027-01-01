@@ -18,10 +18,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { FIRST_LOOK_LIMIT_MS, KEY_WAIT_MS, LOOK_LIMIT_MS, MAX_ARROWS, consoleAccountScreen, consoleLease, processStart, shimClaudePid, tmuxAccountScreen, walkAccountScreen, watchConsoleAccount, win32AccountHelperArgs, win32ShimClaude } from '../lib/account-keys.mjs'
+import { FIRST_LOOK_LIMIT_MS, KEY_WAIT_MS, LOOK_LIMIT_MS, MAX_ARROWS, consoleAccountScreen, consoleLease, processParent, processStart, shimClaudePid, tmuxAccountScreen, walkAccountScreen, watchConsoleAccount, win32AccountHelperArgs, win32ShimClaude } from '../lib/account-keys.mjs'
 import { CHAT, LOGIN_B, LOGIN_C, accountOptions, accountScreen, confirmScreen, pretendClaude, pretendClock } from './helpers/account-screens'
 import type { Key } from './helpers/account-screens'
-import { tmuxKey } from './helpers/tmux-key'
+import { PANE_PID, tmuxKey } from './helpers/tmux-key'
 
 const LOOK_MS = 400
 
@@ -1056,7 +1056,7 @@ test('the watch says when a session is up under no account heading, with no word
 // -- tmux ------------------------------------------------------------------------------------------
 
 /** The claude a tmux screen is for, and its start, the same at every ask. */
-const TMUX_CLAUDE = { claudePid: CLAUDE_PID, startOf: async () => '777123' }
+const TMUX_CLAUDE = { claudePid: CLAUDE_PID, startOf: async () => '777123', parentOf: async (pid: number) => (pid === CLAUDE_PID ? PANE_PID : 1) }
 
 /** What a fake tmux answers to a key or to the question where the cursor is; a key that went out is kept in `sent`. */
 function answer(args: string[], pane: string, sent: string[]) {
@@ -1103,7 +1103,7 @@ test('tmux: a key goes only to the claude the screen was opened for, by its pid 
   const starts = new Map<number, string>([[CLAUDE_PID, '777123']])
   const asked: number[] = []
   const startOf = async (pid: number) => (asked.push(pid), starts.get(pid) ?? null)
-  const screen = tmuxAccountScreen({ tmux: '/usr/bin/tmux', sockets: ['hoai-42'], exec, sleep: async () => {}, claudePid: CLAUDE_PID, startOf })
+  const screen = tmuxAccountScreen({ tmux: '/usr/bin/tmux', sockets: ['hoai-42'], exec, sleep: async () => {}, ...TMUX_CLAUDE, startOf })
   const seen: any = await screen.look()
   assert.equal(await screen.press('enter', seen.hash, CLAUDE_PID), 'sent')
   // it ended and another process has its pid: alive by pid, not the same claude
@@ -1121,6 +1121,40 @@ test('tmux: a key goes only to the claude the screen was opened for, by its pid 
   const unnamed = tmuxAccountScreen({ tmux: '/usr/bin/tmux', sockets: ['hoai-42'], exec, sleep: async () => {} } as any)
   assert.equal(await unnamed.press('enter', (await unnamed.look() as any).hash, CLAUDE_PID), 'not_sent')
   assert.deepEqual(sent, ['Enter'])
+})
+
+test('tmux: the window must hold the claude that gets the key: its own process, or one of its parents, is the one the pane runs', async () => {
+  const press = async (panePid: string | null, parents: Record<number, number | null>, parentOf = async (pid: number) => parents[pid] ?? null) => {
+    const sent: string[] = []
+    const exec: any = async (_file: string, args: string[]) => {
+      if (args.includes('capture-pane')) return { code: 0, stdout: accountScreen({ at: 2 }), stderr: '' }
+      if (args.at(-1) === '#{pane_pid}') return panePid === null ? { code: 1, stdout: '', stderr: 'no such window' } : { code: 0, stdout: `${panePid}\n`, stderr: '' }
+      return answer(args, accountScreen({ at: 2 }), sent)
+    }
+    const screen = tmuxAccountScreen({ tmux: '/usr/bin/tmux', sockets: ['hoai-42'], exec, sleep: async () => {}, claudePid: CLAUDE_PID, startOf: async () => '777123', parentOf })
+    const seen: any = await screen.look()
+    return [await screen.press('enter', seen.hash, CLAUDE_PID), sent.length]
+  }
+  assert.deepEqual(await press(String(CLAUDE_PID), {}), ['sent', 1], 'the pane runs it itself')
+  assert.deepEqual(await press('50', { [CLAUDE_PID]: 52, 52: 51, 51: 50, 50: 1 }), ['sent', 1], 'hoai, the gate and run.sh stand between')
+  for (const [what, panePid, parents] of [
+    ['another session has the window', '60', { [CLAUDE_PID]: 52, 52: 51, 51: 50, 50: 1 }], ['it has no parent any more', '50', { [CLAUDE_PID]: 1 }], ['a parent nobody can read', '50', { [CLAUDE_PID]: null }],
+    ['parents in a ring', '50', { [CLAUDE_PID]: 52, 52: CLAUDE_PID }], ['tmux does not say', null, { [CLAUDE_PID]: 50 }], ['tmux says no number', 'x', { [CLAUDE_PID]: 50 }], ['the first process of all', '1', { [CLAUDE_PID]: 1 }],
+  ] as Array<[string, string | null, Record<number, number | null>]>) assert.deepEqual(await press(panePid, parents), ['not_sent', 0], what)
+  assert.deepEqual(await press('50', {}, async () => { throw new Error('no ps') }), ['not_sent', 0])
+})
+
+test('the parent of a process: Linux reads it from /proc/<pid>/stat, macOS asks ps for that one column; nothing to read is no parent', async () => {
+  const stat = '4321 (claude (a) b) S 77 4321 4321 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 777123 1000 50\n'
+  assert.equal(await processParent(4321, { platform: 'linux', readFile: () => stat }), 77)
+  for (const readFile of [() => null, () => { throw new Error('ENOENT') }, () => '4321 claude S']) assert.equal(await processParent(4321, { platform: 'linux', readFile: readFile as any }), null)
+  const asked: Array<[string, string[]]> = []
+  const exec: any = async (file: string, args: string[]) => (asked.push([file, args]), { code: 0, stdout: '   77\n' })
+  assert.equal(await processParent(4321, { platform: 'darwin', exec }), 77)
+  assert.deepEqual(asked, [['/bin/ps', ['-o', 'ppid=', '-p', '4321']]], 'no command line and no environment is ever listed')
+  for (const out of [{ code: 1, stdout: '' }, { code: 0, stdout: '' }, { code: 0, stdout: '77\n78\n' }]) assert.equal(await processParent(4321, { platform: 'darwin', exec: async () => out }), null)
+  assert.equal(await processParent(0, { platform: 'linux', readFile: () => stat }), null)
+  if (process.platform !== 'win32') assert.equal(await processParent(process.pid), process.ppid)
 })
 
 test('a process is known by its pid and its start: Linux reads field 22 of /proc/<pid>/stat, macOS asks ps; nothing to read is no start', async () => {
@@ -1166,7 +1200,7 @@ test('tmux: a claude that has ended but is not reaped yet (a zombie) gets no key
     }
     const readFile = () => `${CLAUDE_PID} (claude) ${state} 1 7 7 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 777123 1000 50\n`
     const startOf = (pid: number) => processStart(pid, { platform, readFile, exec })
-    const open = () => tmuxAccountScreen({ tmux: '/usr/bin/tmux', sockets: ['hoai-42'], exec, sleep: async () => {}, claudePid: CLAUDE_PID, startOf })
+    const open = () => tmuxAccountScreen({ tmux: '/usr/bin/tmux', sockets: ['hoai-42'], exec, sleep: async () => {}, ...TMUX_CLAUDE, startOf })
     const screen = open()
     const seen: any = await screen.look()
     assert.equal(await screen.press('enter', seen.hash, CLAUDE_PID), 'sent', platform)
@@ -1269,7 +1303,7 @@ test('the real process start on this computer: the same for a running process ev
 test('tmux: no server on any socket is the end of the looks; a send that fails may have gone out', async () => {
   const dead: any = async () => ({ code: 1, stdout: '', stderr: 'no server running' })
   assert.deepEqual(await tmuxAccountScreen({ tmux: 'tmux', sockets: ['a', 'b'], exec: dead, sleep: async () => {} }).look(), { ended: 'no_tmux' })
-  const half: any = async (_f: string, args: string[]) => (args.includes('capture-pane') ? { code: 0, stdout: accountScreen(), stderr: '' } : args.includes('if-shell') ? { code: null, stdout: '', stderr: '', timedOut: true } : { code: 0, stdout: '0 9\n', stderr: '' })
+  const half: any = async (_f: string, args: string[]) => (args.includes('capture-pane') ? { code: 0, stdout: accountScreen(), stderr: '' } : args.includes('if-shell') ? { code: null, stdout: '', stderr: '', timedOut: true } : { code: 0, stdout: args.at(-1) === '#{pane_pid}' ? `${PANE_PID}\n` : '0 9\n', stderr: '' })
   const screen = tmuxAccountScreen({ tmux: 'tmux', sockets: ['a'], exec: half, sleep: async () => {}, ...TMUX_CLAUDE })
   const seen: any = await screen.look()
   assert.equal(await screen.press('down', seen.hash, CLAUDE_PID), 'unknown')
@@ -1334,6 +1368,30 @@ test('round 4 a marker change while waiting for confirmation invalidates the wal
   assert.equal(result.why, 'screen_changed')
 })
 
+test('while an arrow is on its way only the marker may change: any other row of the menu that is new ends the walk, and no key follows', async () => {
+  for (const [what, change] of Object.entries({
+    'a row above the menu': (pane: string) => pane.replace('Next step', 'Last step'),
+    'a new row above the menu': (pane: string) => `  It is shared with a team.\n${pane}`,
+  })) {
+    assert.notEqual(change(accountScreen()), accountScreen(), what)
+    let sent = 0
+    const { result, claude } = await walk({
+      press: (key, claude) => {
+        claude.key(key)
+        if (++sent === 1) {
+          const drawn = claude.screen
+          claude.screen = () => change(drawn())
+        }
+        return 'sent'
+      },
+    })
+    assert.deepEqual(claude.keys, ['down'], what)
+    assert.equal(result.why, 'screen_changed', what)
+  }
+  // the control: nothing but the marker moves, and the walk goes on
+  assert.equal((await walk({})).result.outcome, 'answered')
+})
+
 test('on a real tmux: the key goes out on the question that was read, and not one goes out when its marker moved, it went away or a dialog came up under it between the last read and the key', { skip: spawnSync('tmux', ['-V']).status !== 0 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hoai-key-'))
   const socket = join(dir, 's')
@@ -1370,7 +1428,7 @@ let last; setInterval(() => { const t = readFileSync(${JSON.stringify(shown)}, '
         const out = tmux(...args.slice(2))
         return { code: out.status, stdout: out.stdout, stderr: out.stderr }
       }
-      const screen = tmuxAccountScreen({ tmux: 'tmux', sockets: ['k'], exec, sleep: async () => {}, ...TMUX_CLAUDE })
+      const screen = tmuxAccountScreen({ tmux: 'tmux', sockets: ['k'], exec, sleep: async () => {}, ...TMUX_CLAUDE, parentOf: async () => Number(tmux('display-message', '-p', '-t', '=k:', '#{pane_pid}').stdout) })
       const seen: any = await screen.look()
       assert.ok(seen.text, name)
       assert.equal(await screen.press('enter', seen.hash, CLAUDE_PID), want, name)
