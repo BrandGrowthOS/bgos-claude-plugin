@@ -2,6 +2,30 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.91
+
+Keep working now leaves an agent in peace while its mission is only waiting. When every open goal waits on you or on somebody else, nothing asks the agent "are you done yet" after every turn. Before, one such mission was asked 25 times in 44 minutes, and others 144 to 268 times a day. For this, Keep working writes one short rule behind your Done when line in the agent's terminal: stop when every open goal waits on somebody. The goal then ends by itself, and the mission card says what is still to do. Keep working stays on, and the agent carries on by itself as soon as one goal no longer waits. You can also start it anyway: turn Keep working off and on. The turn count goes on after such a wait. It starts again after a restart of the plugin, and when another mission ran in between. This needs Claude Code 2.1.354 or newer. With an older one, a goal that is already running goes on until your turn limit or three same checks stop it.
+
+Keep working now really stops after three checks that found the same thing. Before, it almost never did, because the checker says the same thing in new words every time. An agent that does something new between the checks is not stopped for answers that merely sound alike, so one that briefs others one by one, or interviews you with question cards, keeps going. Looking the same way again, sending the same message again, or telling you once more that it waits, is not something new. When a goal is ticked or a count moves, for example from 10 to 25 minutes transcribed or from 1/20 to 2/20 pages, the three start again. An agent that waits for a job of its own to finish gets ten more checks.
+
+When you or your agent types /goal clear, the goal stays cleared. Before, it was typed back a minute later. It starts again when you turn Keep working off and on, give it more turns, or give the mission another Done when line. A restart does not bring it back. If Claude Code itself drops a goal, for example because its login ran out, Keep working still sets it again as before.
+
+After Keep working stopped a mission, the goal could be typed back at once by a message that was already on its way. It now stays stopped until you start it again.
+
+Keep working now keeps out of the way when somebody uses the agent's own terminal. If a half typed line stands there, also a shell line that begins with "!", it waits until that line is sent or deleted. Before, a Pause sent that half typed line to the agent. While a permission question or a menu is open there, it waits too, so it does not answer a question for you. As soon as the line or the question is gone, it goes on by itself. It types only into the agent's own window, also when you look at another one, it deletes nothing but its own words, and it never presses Enter a second time on a guess.
+
+While such a line or question is open, a Pause cannot stop the goal yet. The mission card says what your pause is waiting for, and says "Paused now." once it really is. If it takes long, the agent also tells you once in the chat: after four minutes for a half typed line or a terminal it cannot read, for example because its window is too small, after an hour for a question. If you turn Keep working off meanwhile, or type /goal clear yourself, nothing is started afterwards.
+
+When a goal ended and came back within a moment, the two lines Keep working types for that could run into each other, and the agent then worked on a goal nobody had set. It now types one line at a time.
+
+A goal you paused within its first seconds no longer brings a message that it did not start. Where the agent cannot tell, it now says just that: "I could not confirm that it started."
+
+A goal of more than about 780 characters cannot be started: Claude Code takes such a long line for a pasted text. The agent now tells you so at once. Before, you heard it only after four minutes.
+
+An agent whose plugin restarted in the middle of a goal, or that got its goal in a brand new session, shows its checks on the card, and stops by the same rules. Before, it could keep going with nobody counting. The turns on the card are also right again when a goal is paused or starts to wait in the middle of a turn: some were counted twice, which could reach your turn limit too early.
+
+If the connection to HOAI was away when a goal stopped waiting, or when you pressed Pause or Resume, the agent now catches up as soon as it is back.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.

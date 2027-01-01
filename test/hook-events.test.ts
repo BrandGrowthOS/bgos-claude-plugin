@@ -710,6 +710,21 @@ test('goal_poll is emitted on Stop and on SessionStart, and on nothing else', ()
   )
 })
 
+test('the wake of a Stop says when something of this session still runs in the background', () => {
+  // An agent that waits for its own job is not one that found nothing to do,
+  // and only the Stop payload tells the two apart (lib/goal-cap.ts).
+  const pollOf = (tasks: unknown) =>
+    feed(emptyTurn(), base('Stop', { background_tasks: tasks, session_crons: [] })).effects.find((e) => e.kind === 'goal_poll')
+  assert.deepEqual(pollOf([]), { kind: 'goal_poll' })
+  assert.deepEqual(pollOf(undefined), { kind: 'goal_poll' })
+  const job = { id: 'bg1', description: 'the test suite' }
+  assert.deepEqual(pollOf([job]), { kind: 'goal_poll', background: true })
+  assert.deepEqual(pollOf([{ ...job, status: 'running' }]), { kind: 'goal_poll', background: true })
+  for (const status of ['completed', 'failed', 'killed', 'stopped']) {
+    assert.deepEqual(pollOf([{ ...job, status }]), { kind: 'goal_poll' }, status)
+  }
+})
+
 // ── Stage 7: what the call did ───────────────────────────────────────────────
 
 test('a Bash row carries what the command printed and its exit code', () => {

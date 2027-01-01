@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 
 import {
   GOAL_CONDITION_MAX,
+  goalSetPrompts,
   INJECTABLE_LITERALS,
   resolveTmuxTarget,
   buildProbeArgs,
@@ -209,6 +210,14 @@ test('the separator comes before the literal, so a condition starting with a das
   assert.equal(literal, sep + 1, 'the separator must come immediately before the literal')
 })
 
+test('a condition that ends in a backslash or a semicolon is typed with a space behind it', () => {
+  // Claude Code begins another row at a backslash and Enter, and tmux takes a last semicolon for its own.
+  const typed = (condition: string) => buildGoalSetInjectionSteps(GOAL_TARGET, condition)![0]!.argv.at(-1)
+  assert.equal(typed('it is in C:\\shop\\'), '/goal it is in C:\\shop\\ ')
+  assert.equal(typed('it is live;'), '/goal it is live; ')
+  assert.equal(typed('it is live'), '/goal it is live')
+})
+
 test('the condition validator refuses everything that could smuggle a second command', () => {
   // Returns null, never throws: this is reached from a socket handler's path,
   // and a throw there takes the channel down.
@@ -231,11 +240,19 @@ test('the condition validator refuses everything that could smuggle a second com
       `a condition ${JSON.stringify(bad.slice(0, 20))} must be refused`,
     )
   }
-  // The runtime's own cap is 4000 characters, and exactly 4000 is legal.
-  const atCap = 'y'.repeat(GOAL_CONDITION_MAX)
-  const steps = buildGoalSetInjectionSteps(GOAL_TARGET, atCap)
-  assert.ok(steps, 'a condition at the runtime cap must still be injectable')
-  assert.equal(steps[0]!.argv.at(-1), `/goal ${atCap}`)
+  // Claude Code takes more than 800 characters in one go for a paste, and sends it as a message and not as a goal.
+  const longest = 'y'.repeat(790 - '/goal '.length)
+  assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, longest)![0]!.argv.at(-1), `/goal ${longest}`)
+  assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, `${longest}y`), null)
+})
+
+test('the words of the daemon own stand right behind the condition, and count for its length', () => {
+  const rest = ', or stop when it waits'
+  assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, ' it is live; ', rest)![0]!.argv.at(-1), `/goal it is live;${rest}`)
+  assert.deepEqual(goalSetPrompts('it is live', rest), [`/goal it is live${rest}`, `Goal set: it is live${rest}`])
+  assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, 'y'.repeat(790 - '/goal '.length - rest.length), rest)![0]!.argv.at(-1)!.length, 790)
+  assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, 'y'.repeat(791 - '/goal '.length - rest.length), rest), null)
+  assert.equal(buildGoalSetInjectionSteps(GOAL_TARGET, '  ', rest), null)
 })
 
 test('the validator answers null rather than throwing on a non string', () => {

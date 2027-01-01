@@ -506,7 +506,7 @@ test('the arm is recorded as pending BEFORE the keystrokes, and released at the 
 
   const serialised = armBody.indexOf('goalPendingArm !== null')
   const record = armBody.indexOf('goalPendingArm = {')
-  const keystrokes = armBody.indexOf('runGoalInjection(steps')
+  const keystrokes = armBody.indexOf('await runGoalInjection((pane) =>')
   assert.ok(
     serialised > 0,
     'a second arm for the same mission while one is in flight must type nothing',

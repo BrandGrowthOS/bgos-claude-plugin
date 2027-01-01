@@ -52,6 +52,8 @@ export class GoalTail {
   private readonly readMaxBytes: number
   private path: string | null = null
   private cursor: number | null = null
+  /** The last read left out rows that no read before it had seen. */
+  skipped = false
 
   constructor(provenPath: () => string | null, opts: GoalTailOptions = {}) {
     this.provenPath = provenPath
@@ -70,6 +72,7 @@ export class GoalTail {
    * be read. Never throws.
    */
   read(): string {
+    this.skipped = false
     const path = this.provenPath()
     if (typeof path !== 'string' || path === '') return ''
     if (path !== this.path) {
@@ -88,6 +91,7 @@ export class GoalTail {
         if (size <= this.cursor) return ''
 
         const from = Math.max(this.cursor, size - this.readMaxBytes)
+        this.skipped = from > this.cursor
         const buf = Buffer.alloc(size - from)
         const read = readSync(fd, buf, 0, buf.length, from)
         const chunk = buf.subarray(0, read).toString('utf8')

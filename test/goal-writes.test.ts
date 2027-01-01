@@ -51,6 +51,8 @@ import {
   buildGoalMissionCreateBody,
   goalCommandForMissionFrame,
   goalConditionFor,
+  goalConditionOfCreate,
+  goalMissionResolutionFor,
   goalOpenMissionOf,
   goalPendingStopFor,
   goalSentinelActionFor,
@@ -65,6 +67,7 @@ import {
   type GoalReportRecord,
   type GoalTypedArm,
 } from '../lib/goal-writes.ts'
+import { goalRestWords } from '../lib/goal-status.ts'
 
 const CONDITION = 'the file gate.txt exists and contains the word done'
 const REASON = 'gate.txt is still empty, write the word done into it'
@@ -153,6 +156,15 @@ test('a not met check reports the turns and NO working time, because none was co
     check: 1,
   })
   assert.deepEqual(write.body.feedEntry, { kind: 'checked', text: `Not yet: ${REASON}` })
+})
+
+test('a goal that rests says why in the words of its judge, and one without a reason is still on the card', () => {
+  const rests = (reason: string) => goalWriteFor({ ...check({ reason }), kind: 'goal_rests' } as GoalEffect, { turnCap: 5, turnsBefore: 2, selfCleared: false })
+  const [told, silent] = [rests('Every open goal waits on the owner. The price list is still to be published.'), rests('')]
+  assert.ok(told.route === 'progress' && silent.route === 'progress')
+  assert.equal(told.body.feedEntry?.text, 'Every open goal waits on the owner. The price list is still to be published.')
+  assert.equal(told.body.verdict?.verdict, 'not_yet', 'it is not done')
+  assert.match(silent.body.feedEntry!.text, /^Not yet:/)
 })
 
 test('the turns a raised cap already spent are carried, never restarted at one', () => {
@@ -1033,4 +1045,116 @@ test('the refusal tracks the joined prefix and nothing else about the text', () 
   const words = 'the fleet is on one version'
   assert.equal(buildGoalMissionCreateBody(words, '4403').ok, true)
   assert.equal(buildGoalMissionCreateBody(`clear/goal ${words}`, '4403').ok, false)
+})
+
+// ── A goal nobody should be typing ───────────────────────────────────────────
+//
+// Mutations: drop the all waiting check -> the first two red; ignore
+// heldBack -> the third red.
+
+const WAITS = { on: 'owner' as const, who: 'the owner', why: 'a yes' }
+const goals = (...marks: Array<'waits' | 'open' | 'done'>): MissionSnapshot['miniGoals'] =>
+  marks.map((mark, i) => ({
+    id: i + 1, name: `goal ${i + 1}`, doneWhen: 'it is done', done: mark === 'done', doneAt: null, evidence: null,
+    ...(mark === 'waits' ? { waiting: WAITS } : {}),
+  }))
+const updated = (over: Partial<MissionSnapshot>, rest: Partial<Parameters<typeof goalCommandForMissionFrame>[0]> = {}) =>
+  goalCommandForMissionFrame({ frame: 'mission_updated', mission: mission(over), selfAuthored: false, armed: null, ...rest })
+
+test('a Keep working mission whose every open goal waits on somebody is not armed', () => {
+  const idle = { miniGoals: goals('done', 'waits', 'waits') }
+  for (const frame of ['mission_created', 'mission_updated', 'mission_resumed'] as const) {
+    assert.deepEqual(updated(idle, { frame }), { kind: 'none' }, frame)
+    assert.deepEqual(updated(idle, { frame, armed: armed({ live: false, turns: 6 }) }), { kind: 'none' }, `${frame}, cleared before`)
+  }
+  assert.equal(updated({ miniGoals: goals('done', 'waits', 'open') }).kind, 'arm', 'one goal can be worked on')
+  assert.equal(updated(idle, { goAnyway: true }).kind, 'arm', 'the owner said go')
+})
+
+test('the running goal of such a mission is left to end by its own words, and comes back with its turns', () => {
+  const idle = { miniGoals: goals('waits', 'waits') }
+  assert.deepEqual(updated(idle, { armed: armed({ turns: 6 }) }), { kind: 'none' })
+  assert.deepEqual(
+    updated(idle, { reporting: armed({ turns: 6 }) }),
+    { kind: 'none' },
+    'also when this daemon started after it was typed',
+  )
+  assert.deepEqual(updated(idle, { armed: armed({ turns: 6 }), goAnyway: true }), { kind: 'none' }, 'the owner said go, so it runs')
+  assert.deepEqual(
+    updated(idle, { armed: armed({ live: false }), pending: { missionId: 77, condition: CONDITION } }),
+    { kind: 'none' },
+    'a line still in the air is left to land first',
+  )
+  assert.deepEqual(updated({ miniGoals: goals('waits', 'open') }, { armed: armed({ live: false, turns: 6 }) }), {
+    kind: 'arm', missionId: 77, condition: CONDITION, turnCap: 20, turnsBefore: 6,
+  })
+})
+
+test('a goal that is held back is not armed by any frame', () => {
+  for (const frame of ['mission_created', 'mission_updated', 'mission_resumed'] as const) {
+    assert.deepEqual(updated({}, { frame, heldBack: true }), { kind: 'none' }, frame)
+    assert.deepEqual(updated({}, { frame, heldBack: true, armed: armed({ live: false }) }), { kind: 'none' }, frame)
+    assert.equal(updated({}, { frame, heldBack: false }).kind, 'arm', frame)
+  }
+})
+
+// ── The full line, and the signs in it ───────────────────────────────────────
+
+test('a start answers the line with its full words, and goes to the mission its ending names', () => {
+  const full = (id: number) => `${CONDITION}${goalRestWords(id)}`
+  const first = typedArm({ seq: 1, rest: 77 })
+  const second = typedArm({ missionId: 78, seq: 2, rest: 78 })
+  const bare = typedArm({ missionId: 79, seq: 3 })
+  const typed = [first, second, bare]
+  assert.deepEqual([full(77), full(78), CONDITION, full(80)].map((words) => goalTypedLineFor(typed, words)), [first, second, bare, null])
+
+  const open = [77, 78].map((id) => goalOpenMissionOf(mission({ id, doneWhen: CONDITION }), null)!)
+  const bind = (over: object) => goalSentinelBindingFor({ condition: CONDITION, chatId: null, armed: null, typed: [], open, ...over })
+  assert.deepEqual(bind({ rest: 78, typed }), { kind: 'typed', arm: second, line: second })
+  const armedRecord = { missionId: 77, condition: CONDITION }
+  assert.deepEqual(bind({ rest: 78, armed: armedRecord }), { kind: 'open', missionId: 78 })
+  assert.deepEqual(bind({ rest: 78, typed: [{ ...first, answered: true }] }), { kind: 'open', missionId: 78 })
+  assert.deepEqual(bind({ rest: 80 }), { kind: 'resolve' })
+  assert.deepEqual(bind({ armed: armedRecord }), { kind: 'armed', line: null }, 'the bare words are of whoever has them')
+
+  const pending = pendingArm({ rest: 77, stopped: 'paused' } as Partial<GoalPendingArm>)
+  assert.deepEqual(goalSentinelActionFor({ condition: CONDITION, rest: 77, pending } as any), { kind: 'stop', stopped: 'paused' })
+  assert.deepEqual(goalSentinelActionFor({ condition: CONDITION, pending }), { kind: 'attach' }, 'another goal does not inherit its stop')
+})
+
+test('a goal is typed without the signs no screen shows, and two flags stand apart', () => {
+  for (const [written, typed] of [
+    ['Prices are live \u2714\ufe0f, and sent', 'Prices are live \u2714, and sent'],
+    ['We \u2764\ufe0fthis list', 'We \u2764this list'],
+    ['Step 1\ufe0f\u20e3 is done', 'Step 1 is done'],
+    ['Live in \u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}\u{1f1ea}\u{1f1f8} today', 'Live in \u{1f1e9}\u{1f1ea} \u{1f1eb}\u{1f1f7} \u{1f1ea}\u{1f1f8} today'],
+    ['Live in \u{1f1e9}\u{1f1ea}, \u{1f1eb}\u{1f1f7}', 'Live in \u{1f1e9}\u{1f1ea}, \u{1f1eb}\u{1f1f7}'],
+    ['The list\u200b is live in all\u200b shops', 'The list is live in all shops'],
+    ['\ufeffThe \u2060list \u200b is\u200c live\u200d', 'The list is live'],
+    ['All 12 pages, \u00e9t\u00e9 \u{1f44d}\u{1f3fd}', 'All 12 pages, \u00e9t\u00e9 \u{1f44d}\u{1f3fd}'],
+    ['\u200b', 'The title'],
+  ] as const) {
+    const made = mission({ doneWhen: written, title: 'The title' } as Partial<MissionSnapshot>)
+    assert.equal(goalConditionFor(made), typed)
+    if (typed === 'The title') continue
+    assert.equal(goalConditionOfCreate(written), typed, 'the same words a create is stamped with')
+    for (const words of [written, typed]) {
+      const open = [goalOpenMissionOf(made, null)!]
+      assert.deepEqual(goalSentinelBindingFor({ condition: words, chatId: null, armed: null, typed: [], open }), { kind: 'open', missionId: made.id })
+      assert.equal(goalMissionResolutionFor({ condition: words }, { kind: 'missions', missions: [made] }).kind, 'adopt')
+      assert.equal(goalMissionResolutionFor({ condition: words }, { kind: 'ambiguous', choices: [{ id: 5, title: written }] }).kind, 'adopt')
+    }
+  }
+})
+
+test('the server is asked for the mission a goal names, not for another one with the same words', () => {
+  const open = (id: number, over = {}) => mission({ id, title: 'Price list', ...over })
+  const kinds = (missions: ReturnType<typeof open>[], rest?: number) => [
+    goalMissionResolutionFor({ condition: 'Price list', rest }, { kind: 'missions', missions }),
+    goalMissionResolutionFor({ condition: 'Price list', rest }, { kind: 'missions', missions: missions.map((m) => ({ ...m, title: 'Shop', doneWhen: 'Price list' })) }),
+    goalMissionResolutionFor({ condition: 'Price list', rest }, { kind: 'ambiguous', choices: missions }),
+  ].map((answer) => (answer.kind === 'adopt' ? answer.missionId : answer.kind))
+  assert.deepEqual(kinds([open(41), open(42)], 42), [42, 42, 42])
+  assert.deepEqual(kinds([open(41), open(43)], 42), ['none', 'none', 'none'])
+  assert.deepEqual(kinds([open(41), open(42)]), [41, 41, 41])
 })

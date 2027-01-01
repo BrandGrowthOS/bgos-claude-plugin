@@ -74,7 +74,8 @@
  *   nothing while the runtime carried on looping.
  */
 
-import { GOAL_CONDITION_MAX, GOAL_FEED_TEXT_MAX, type GoalEffect } from './goal-status.ts'
+import { allGoalsWaiting } from './goal-hold.ts'
+import { GOAL_CONDITION_MAX, GOAL_FEED_TEXT_MAX, goalTyped, type GoalEffect, type GoalWords } from './goal-status.ts'
 import type { MissionFrame } from './mission-events.ts'
 import { inMissionOrder, missionPlaceFields } from './mission-order.mjs'
 import {
@@ -139,11 +140,13 @@ export function goalWriteFor(effect: GoalEffect, context: GoalWriteContext): Goa
       )
     }
 
+    case 'goal_rests':
     case 'goal_check': {
       const check = context.turnsBefore + effect.check
       return asProgress(
         buildMissionProgressBody({
-          feedEntry: { kind: 'checked', text: notYetLine(effect.reason) },
+          // Why a goal rests the judge writes for its owner, with what is left to do.
+          feedEntry: { kind: 'checked', text: effect.kind === 'goal_rests' && effect.reason !== '' ? cut(effect.reason, GOAL_FEED_TEXT_MAX) : notYetLine(effect.reason) },
           verdict: { verdict: 'not_yet', reason: effect.reason, by: 'checker', check },
           // No workingMs: a not met check reports no elapsed time, and there
           // is nowhere honest to get one from.
@@ -205,6 +208,12 @@ function oneLine(raw: unknown): string {
   return String(raw ?? '').replace(/\s+/g, ' ').trim()
 }
 
+/** The same as a goal: as it can be typed and found again on the screen. Signs that are not drawn are left out, with the
+ *  box of a keycap, and two flags get the space between them that tmux shows there anyway. */
+export function goalLine(raw: unknown): string {
+  return oneLine(String(raw ?? '').replace(/[\p{Default_Ignorable_Code_Point}\u20e3]/gu, '').replace(/(\p{RI}{2})(?=\p{RI})/gu, '$1 '))
+}
+
 // ── The owner's own mission frames ───────────────────────────────────────────
 
 /** What the OWNER'S Keep working armed, as the frame reader needs to see it. */
@@ -240,9 +249,8 @@ export type GoalReportRecord = GoalArmRecord
  * server.ts and guarded in test/mission-ws-wiring.test.ts, because a record
  * that is never released is a mission that can never arm again.
  */
-export interface GoalPendingArm {
+export interface GoalPendingArm extends GoalWords {
   missionId: number
-  condition: string
   /** The owner's stop, arriving while this arm was in flight and settled when
    *  its sentinel lands. `paused` keeps the goal for a Resume to put back;
    *  `cleared` is a mission that is closed, so nothing is kept. */
@@ -276,8 +284,8 @@ const NONE: GoalCommand = { kind: 'none' }
  * wrote beats no goal at all. Null means there is nothing to arm with.
  */
 export function goalConditionFor(mission: MissionSnapshot): string | null {
-  const doneWhen = oneLine(mission.doneWhen)
-  const condition = doneWhen !== '' ? doneWhen : oneLine(mission.title)
+  const doneWhen = goalLine(mission.doneWhen)
+  const condition = doneWhen !== '' ? doneWhen : goalLine(mission.title)
   if (condition === '') return null
   return cut(condition, GOAL_CONDITION_MAX)
 }
@@ -290,7 +298,7 @@ export function goalConditionFor(mission: MissionSnapshot): string | null {
  * those are the owner's edits in the app, and they change the condition away from the stamp.
  */
 export function goalConditionOfCreate(title: unknown): string | null {
-  const condition = oneLine(title)
+  const condition = goalLine(title)
   return condition === '' ? null : cut(condition, GOAL_CONDITION_MAX)
 }
 
@@ -320,6 +328,14 @@ const capOf = (mission: MissionSnapshot): number | null => {
  *   a cap the owner RAISED
  *     arm it again and carry the turns already spent, which is what makes
  *     "Give it 10 more turns" mean ten more rather than a whole new budget.
+ *   held back: somebody typed /goal clear, or this daemon just stopped it
+ *     nothing about arming, until the owner turns Keep working on again or the
+ *     mission changes (lib/goal-hold.ts).
+ *   every open goal of the mission waits on somebody
+ *     nothing to arm, and a running goal is cleared and REMEMBERED: the agent
+ *     has nothing to do, and every check would only find that again. The frame
+ *     that says a goal waits no longer arms it, with its turns carried. The
+ *     owner can still say go (`goAnyway`).
  *   paused
  *     clear the goal and REMEMBER it, because Resume has to arm the same one.
  *   resumed with the switch OFF, on a goal this lane is reporting on
@@ -361,6 +377,10 @@ export function goalCommandForMissionFrame(input: {
    * Omitted, every mission is taken to be open.
    */
   stillOpen?: (missionId: number) => boolean
+  /** This mission's goal is held back (lib/goal-hold.ts goalHeldBack). */
+  heldBack?: boolean
+  /** The owner said go though every open goal waits (goalMissionNoteAfter). */
+  goAnyway?: boolean
 }): GoalCommand {
   const { frame, mission, selfAuthored, armed } = input
   const reporting = input.reporting ?? null
@@ -402,11 +422,14 @@ export function goalCommandForMissionFrame(input: {
         return {
           kind: 'arm',
           missionId: mission.id,
-          condition: held.condition,
+          condition: goalLine(held.condition),
           turnCap: held.turnCap,
           turnsBefore: held.turns,
         }
       }
+      if (input.heldBack === true) return NONE
+      // One that runs ends by its own words (lib/goal-status.ts goalRestWords).
+      if (allGoalsWaiting(mission) && input.goAnyway !== true) return NONE
       const condition = goalConditionFor(mission)
       if (condition === null) return NONE
       const turnCap = capOf(mission)
@@ -415,7 +438,7 @@ export function goalCommandForMissionFrame(input: {
       }
       const raised =
         turnCap !== null && (held.turnCap === null || turnCap > held.turnCap)
-      const same = held.condition === condition
+      const same = goalLine(held.condition) === condition
       if (held.live && same && !raised) return NONE
       return {
         kind: 'arm',
@@ -438,6 +461,22 @@ export function goalCommandForMissionFrame(input: {
     default:
       return NONE
   }
+}
+
+/** A goal line that is not typed yet: does its mission, as a frame has it now, still ask for it, word for word and with
+ *  the same turn limit. Any frame can say so, a tick too, which sets no goal by itself. One that was typed is not asked
+ *  about here; its sentinel settles it. */
+export function goalLineStillAsked(input: {
+  mission: MissionSnapshot
+  line: { condition: string; turnCap: number | null; keepWorking: boolean }
+  heldBack: boolean
+  goAnyway: boolean
+}): boolean {
+  const { mission, line } = input
+  // A goal a person typed, put back by their Resume: its mission has the switch off and asks for none.
+  if (!line.keepWorking) return mission.status === 'active' && mission.keepWorking !== true
+  const asks = goalCommandForMissionFrame({ ...input, frame: 'mission_updated', selfAuthored: false, armed: null })
+  return asks.kind === 'arm' && asks.condition === line.condition && asks.turnCap === line.turnCap
 }
 
 /**
@@ -520,19 +559,16 @@ export type GoalSentinelAction =
  * stopped is NOT taken back on. Everything else attaches, which is every
  * ordinary arm and every goal a person typed in their own terminal.
  *
- * Matched on the condition, because that is all a sentinel carries and it is
+ * Matched on the full line, because that is all a sentinel carries and it is
  * what says which arm this answers: a newer goal that superseded the stopped
  * one must not inherit its stop.
  */
-export function goalSentinelActionFor(input: {
-  condition: string
-  pending: GoalPendingArm | null
-}): GoalSentinelAction {
+export function goalSentinelActionFor(input: GoalWords & { pending: GoalPendingArm | null }): GoalSentinelAction {
   const pending = input.pending
   if (pending === null) return { kind: 'attach' }
   const stopped = pending.stopped ?? null
   if (stopped === null) return { kind: 'attach' }
-  if (pending.condition !== input.condition) return { kind: 'attach' }
+  if (goalTyped(pending) !== goalTyped(input)) return { kind: 'attach' }
   return { kind: 'stop', stopped }
 }
 
@@ -542,9 +578,8 @@ export function goalSentinelActionFor(input: {
  *  record so its own sentinel, arriving late, still finds the mission it was
  *  typed for. One entry per line: the runtime answers each typed line with
  *  one set sentinel, in the order they were typed. */
-export interface GoalTypedArm {
+export interface GoalTypedArm extends GoalWords {
   missionId: number
-  condition: string
   turnCap: number | null
   keepWorking: boolean
   turnsBefore: number
@@ -570,17 +605,17 @@ function withheldWhy(arm: GoalTypedArm): 'closed' | 'paused' | null {
 }
 
 /**
- * The line a set sentinel with these words answers: the OLDEST line this lane
- * typed with them that no sentinel has answered yet, because the runtime
+ * The line a set sentinel with this full line answers: the OLDEST one this lane
+ * typed so that no sentinel has answered yet, because the runtime
  * answers lines in the order they were typed. Null when none is in the air.
  */
 export function goalTypedLineFor(
   typed: ReadonlyArray<GoalTypedArm>,
-  condition: string,
+  words: string,
   /** Prefer this mission's line, when the caller knows whose line the sentinel answers (the pending record). */
   missionId: number | null = null,
 ): GoalTypedArm | null {
-  const inAir = (arm: GoalTypedArm) => arm.answered !== true && arm.condition === condition
+  const inAir = (arm: GoalTypedArm) => arm.answered !== true && goalTyped(arm) === words
   const own = missionId === null ? undefined : typed.find((arm) => inAir(arm) && arm.missionId === missionId)
   return own ?? typed.find(inAir) ?? null
 }
@@ -697,7 +732,7 @@ export function goalOpenMissionOf(
   return {
     id: mission.id,
     ...missionPlaceFields(mission),
-    title: cut(oneLine(mission.title), GOAL_CONDITION_MAX),
+    title: titleAsCondition(mission.title),
     condition: goalConditionFor(mission),
     chatId,
   }
@@ -722,14 +757,13 @@ export type GoalSentinelBinding =
  * Which mission a set sentinel's goal belongs to, from what this daemon knows
  * without asking the server.
  */
-export function goalSentinelBindingFor(input: {
-  condition: string
+export function goalSentinelBindingFor(input: GoalWords & {
   chatId: string | null
   armed: { missionId: number; condition: string } | null
   typed: ReadonlyArray<GoalTypedArm>
   open: ReadonlyArray<GoalOpenMission>
 }): GoalSentinelBinding {
-  const { condition, armed } = input
+  const { condition, rest, armed } = input
   // A goal set by the sync itself never creates a mission: the line this
   // sentinel answers names its mission by id. This is the sentinel that
   // arrives after a newer arm replaced the record, which before 1 Dec matched
@@ -739,7 +773,7 @@ export function goalSentinelBindingFor(input: {
   // created a mission, which could replace the owner's live one, and a paused
   // one was handed the goal (the arm record still named it once the
   // confirmation gave up, or the line answered after a newer arm).
-  const line = goalTypedLineFor(input.typed, condition)
+  const line = goalTypedLineFor(input.typed, goalTyped(input))
   if (line !== null) {
     const why = withheldWhy(line)
     if (why !== null) {
@@ -752,14 +786,16 @@ export function goalSentinelBindingFor(input: {
     }
     return { kind: 'typed', arm: line, line }
   }
-  if (armed !== null && armed.condition === condition) return { kind: 'armed', line: null }
+  // Its ending names the mission, and another one with the same words has another goal.
+  const names = (missionId: number) => rest === undefined || rest === missionId
+  if (armed !== null && armed.condition === condition && names(armed.missionId)) return { kind: 'armed', line: null }
   // A replay of words a line of this lane already answered: the mission it was typed for, while it is open
   // (a closed mission's answered lines are dropped).
-  const replay = newestAnswered(input.typed, condition)
+  const replay = newestAnswered(input.typed.filter((arm) => names(arm.missionId)), condition)
   if (replay !== null) return { kind: 'typed', arm: replay, line: null }
   // An open mission in this chat whose goal or title IS these words: a goal
   // typed again, or one a restarted daemon reads back from the transcript.
-  const named = openMissionNaming(condition, input.chatId, input.open)
+  const named = openMissionNaming(goalLine(condition), input.chatId, input.open.filter((open) => names(open.id)))
   if (named !== null) return { kind: 'open', missionId: named }
   return { kind: 'resolve' }
 }
@@ -792,7 +828,7 @@ function openMissionNaming(
 
 /** A mission title as a goal condition reads it: one line, cut to the runtime's cap. */
 function titleAsCondition(title: unknown): string {
-  return cut(oneLine(title), GOAL_CONDITION_MAX)
+  return cut(goalLine(title), GOAL_CONDITION_MAX)
 }
 
 /** What the chat's active mission read answered, as the resolver needs it. */
@@ -814,13 +850,15 @@ export type GoalMissionResolution =
  * names it, a derived mission of its own, or nothing.
  */
 export function goalMissionResolutionFor(
-  condition: string,
+  { condition: words, rest }: GoalWords,
   read: GoalActiveRead,
 ): GoalMissionResolution {
+  const condition = goalLine(words)
+  const names = ({ id }: { id: number }) => rest === undefined || rest === id
   if (read.kind === 'missions') {
     const named =
-      read.missions.find((m) => goalConditionFor(m) === condition) ??
-      read.missions.find((m) => titleAsCondition(m.title) === condition)
+      read.missions.find((m) => names(m) && goalConditionFor(m) === condition) ??
+      read.missions.find((m) => names(m) && titleAsCondition(m.title) === condition)
     if (named !== undefined) return { kind: 'adopt', missionId: named.id, mission: named }
     // A create beside several open missions is the copy the loop was made of.
     if (read.missions.length > 1) return { kind: 'none', why: SEVERAL_OPEN }
@@ -828,7 +866,7 @@ export function goalMissionResolutionFor(
   }
   if (read.kind === 'ambiguous') {
     const named = inMissionOrder(read.choices, (choice) => choice.id)
-      .find((choice) => titleAsCondition(choice.title) === condition)
+      .find((choice) => names(choice) && titleAsCondition(choice.title) === condition)
     if (named !== undefined) return { kind: 'adopt', missionId: named.id, mission: null }
     return { kind: 'none', why: SEVERAL_OPEN }
   }

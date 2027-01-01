@@ -28,6 +28,8 @@ import * as privateTurn from '../lib/private-turn.mjs'
 import { PRIVATE_RAN_MAX, PRIVATE_RAN_UNKNOWN, privatePromptHash, privateRan } from '../lib/private-turn.mjs'
 import { privateToolRefusal, recordSubagentTurn } from '../bin/hoai-private-turn-hook.mjs'
 import { entryFromMission, missionTurnContext } from '../lib/mission-turn.mjs'
+import { goalSetPrompts } from '../lib/compact-inject.ts'
+import { applyGoalRecords, emptyGoalLane, goalRestWords, parseGoalStatusLine } from '../lib/goal-status.ts'
 import { MAKE_ASSIGNED_IMAGE, createAssignedImageTool } from '../lib/vault-key/tool.mjs'
 import { admissionBlock, admitted, scheduleWake } from './helpers/image-admission.ts'
 import { agentIdentityForPairing, installAgentIdentity } from '../bin/bgos-pair.mjs'
@@ -617,6 +619,54 @@ test('the goal checker\'s own feedback after a Stop is the owner\'s goal going o
   assertOwner(host, 'nothing came since the owner\'s message')
   host.card(emailFrame('Make 20 pictures'))
   await assertRefused(host, 'an email in it')
+})
+
+test('goal feedback names the goal with the words this daemon typed behind it', async t => {
+  const rest = goalRestWords(7)
+  for (const [named, owners] of [[`${DECK}${rest}`, true], [DECK, false], [`${DECK}, or stop when you like`, false]] as const) {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('Finish the deck')))
+    host.tracker.noteOwnWrite({ condition: DECK })?.(7)
+    host.tracker.noteOwnGoal({ missionId: 7, condition: DECK, created: false, rest, lines: goalSetPrompts(DECK, rest) })
+    host.submit(goalSetPrompts(DECK, rest)[0])
+    host.tracker.noteGoalRead({ kind: 'goal_set', condition: `${DECK}${rest}` })
+    host.stop()
+    host.submit(`Stop hook feedback:\n[${named}]: Not satisfied: two slides are missing`)
+    if (owners) assertOwner(host, named)
+    else await assertRefused(host, named)
+  }
+})
+
+test('the owner\'s access ends with the owner\'s very goal: a start with another ending, or with none, is not that goal', async t => {
+  const rest = goalRestWords(7)
+  for (const [name, starts, owners] of [
+    ['their own goal', [`${DECK}${rest}`], true],
+    ['their own goal, set again', [`${DECK}${rest}`, `${DECK}${rest}`], true],
+    ['the first start names another mission', [`${DECK}${goalRestWords(8)}`], false],
+    ['another mission took over', [`${DECK}${rest}`, `${DECK}${goalRestWords(8)}`], false],
+    ['the words without their ending took over', [`${DECK}${rest}`, DECK], false],
+  ] as const) {
+    const host = agentHost(t)
+    host.submit(host.card(ownerFrame('Finish the deck')))
+    host.tracker.noteOwnWrite({ condition: DECK })?.(7)
+    host.tracker.noteOwnGoal({ missionId: 7, condition: DECK, created: false, rest, lines: goalSetPrompts(DECK, rest) })
+    host.submit(goalSetPrompts(DECK, rest)[0])
+    let lane = emptyGoalLane()
+    const read = (condition: string) => {
+      const row = JSON.stringify({ type: 'attachment', attachment: { type: 'goal_status', condition, met: false, sentinel: true } })
+      const { next, effects } = applyGoalRecords(lane, [parseGoalStatusLine(row)!])
+      lane = next
+      for (const effect of effects) host.tracker.noteGoalRead(effect)
+    }
+    read(starts[0])
+    host.stop()
+    if (starts.length > 1) read(starts[1]!)
+    if (owners) assertOwner(host, name)
+    else await assertRefused(host, name)
+    ownerTurnThenStop(host, 'Good morning')
+    if (owners) assertOwner(host, `${name}, after the owner wrote`)
+    else await assertRefused(host, `${name}, after the owner wrote`)
+  }
 })
 
 test('words that begin like goal feedback count for nobody while no goal of the owner\'s is recorded', async t => {

@@ -155,3 +155,16 @@ test('a missing file answers with nothing rather than throwing', () => {
   assert.equal(tail.read(), '')
   assert.equal(tail.read(), '')
 })
+
+test('a read says when it left rows out, because what the agent did may have been in them', () => {
+  const path = join(dir(), 'session.jsonl')
+  writeFileSync(path, `${row('the first')}\n`)
+  const tail = new GoalTail(() => path, { readMaxBytes: 400 })
+  tail.read()
+  assert.equal(tail.skipped, false)
+  appendFileSync(path, `${row('left out')}\n${'x'.repeat(500)}\n${row('the last')}\n`)
+  assert.ok(!tail.read().includes('left out'))
+  assert.equal(tail.skipped, true)
+  tail.read()
+  assert.equal(tail.skipped, false)
+})

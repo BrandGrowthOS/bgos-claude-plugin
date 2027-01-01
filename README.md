@@ -1336,12 +1336,126 @@ half is unaffected.
 the switch (by default there is none, and the daemon declares
 `mission_goal_uncapped` so the backend leaves it that way); the daemon holds it,
 and holds one more rule of its own that needs no cap: three checks in a row that
-found the same thing. Either one clears the native goal and tells the
-server the loop stopped itself, and the mission turns to Needs you carrying the
-reason with a button that gives it ten more turns and starts the same goal
-again. The turns already spent are carried across that, so the card counts on
-rather than starting over. The CLI has its own competing pause and retry loop
-with its own words; the daemon's stop wins and is the only one the owner sees.
+found the same thing, in whatever words. Either one clears the native goal and
+tells the server the loop stopped itself, and the mission turns to Needs you
+carrying the reason with a button that gives it ten more turns and starts the
+same goal again. The turns already spent are carried across that, so the card
+counts on rather than starting over. The CLI has its own competing pause and
+retry loop with its own words; the daemon's stop wins and is the only one the
+owner sees.
+
+**What counts as the same thing.** The checker writes its finding anew every
+time, so the same finding hardly ever comes in the same words. The daemon
+compares what three findings are about (`lib/goal-finding.ts`). In other words
+than before, they are a stall only when the agent did nothing new between those
+checks: it made no tool call that it had not already made for this goal. An
+agent that waits looks the same way again and again; one that works does
+something else each time, and is never stopped for findings that merely read
+alike. A message counts by whom it goes to and what it says: to another agent,
+in a meeting, or a question card for the owner. So briefing eight agents one by
+one, or an interview, is work, and the same message to the same agent again is
+not. A `reply` is how a waiting agent says that it waits, each time in new
+words, so it is work only in a chat the agent had not written in for this goal.
+When the agent did look again, a finding that changed in a word that matters
+("lint passed", then "the tests passed") is progress too. So are a ticked goal
+and a count that moved ("3 of 10", then "5 of 10"), whatever the agent did. A
+number of checks or reminders is no such count. A time is one only where the
+finding names the work it measures ("25 minutes are transcribed", "25 minutes of
+the film"); any other time is taken for one that went by. While a job of the
+agent's own still runs in the background, ten more checks are allowed, not
+endless ones, because a dev server never ends. The very same sentence three times in a row
+stops the goal as it always did. The word lists behind this are English: in
+another language, findings in new words stop only an agent that did nothing at
+all.
+
+Three things this rule does not see. An agent that nudges another agent, or sends
+its owner one more question card, in new words every time counts as working, and
+only a turn cap stops it. An agent that interviews its owner with plain replies
+counts as waiting: question cards count, replies do not. And an agent that runs
+one unchanged command for batch after batch counts as looking again, so it is
+stopped at the third check unless its findings name a number that moves, or a
+mini goal is ticked.
+
+**A mission that only waits is left in peace.** While every open goal of a
+mission is marked as waiting on somebody, there is nothing to check, so the
+native goal is not set. One that is running ends by its own words: behind the
+Done when line the daemon types `, or stop when mission #N still has open mini
+goals and every one of them is marked as waiting on somebody`, and Claude Code's
+own judge ends the goal by that at the next stop. Nothing is typed for it. The
+lane takes such an end as resting, not as done: the card says what is still to
+do, and the switch stays on. The goal comes back by itself, with its turns
+carried, as soon as one goal no longer waits. Only a restart of the plugin, or
+another mission that ran in between, starts that count anew. The owner can also
+start it anyway: by turning Keep working off and on, or with more turns. Once the
+turn limit is reached, only more turns start it again.
+
+The words are left out where the goal could end by them for another reason or
+where the end could not be told from done: when every goal waits already and the
+owner starts it anyway, when the Done when line has a "stop" of its own, when the
+line would get too long to type, and before Claude Code 2.1.354. Such a goal, and
+one typed by an older plugin, goes on while everything waits, until its turn
+limit or three same checks stop it. If the judge ends a goal by these words while
+one goal does not wait, it is set again without them, and goes on like those.
+
+**A typed `/goal clear` is final.** Whoever types it, the owner or the agent on
+their behalf, the daemon does not set that goal again until the owner turns Keep
+working off and on (or gives it more turns), or the mission gets another Done
+when line. Resume alone does not bring it back. This is kept on disk, together
+with the lines the daemon typed itself, so after a restart it still knows whose
+clear it was. What the owner did while the plugin was away counts more than what
+the daemon wanted before: it asks the server, and never clears a goal on an old
+reason. A goal that Claude Code itself gave up on, because the login ran out,
+the context was full or the credit was spent, is not held: it is set again as
+before.
+
+**One line at a time, and no key on a guess.** A goal line starts only when the
+one before it is typed to its end, so a clear and a goal never become one line.
+All of it goes to one pane: the daemon finds the pane that runs this very agent,
+keeps its id, and looks again before every key that it is still the same one.
+Once it is found, another window in front does not matter. After a start of the
+daemon it has to be in front once. In a pane that died, or that another program
+has taken over, nothing is typed.
+
+It types the words only when it sees an empty composer with the arrow in front
+(`lib/goal-typing.ts`). It waits as long as anything else is there: a line
+somebody has begun, a shell line behind the `!`, a permission question, a menu,
+or a screen it does not know. Then it presses Enter once, and only when exactly
+its own words stand there, each space and each sign, with the cursor behind
+them. Claude Code then gives the keys to the composer, also with a question
+above it, so that Enter sends the line and does not answer the question. There
+is no second Enter: when its line still stands there after the first one, the
+daemon leaves it alone and says so, because a screen can be late and a question
+can be open behind it. Only when tmux itself refused the key does it press again.
+
+The daemon deletes only its own words, whole, as it sees them there, and only
+before their Enter: when a question opened in between, or when the line is no
+longer wanted. That holds after a restart of the plugin too. Whatever somebody
+changed or added stays. Words that never show up, as in a terminal that hangs or
+a window too small for the line, are typed once, and again only when the composer
+was seen with something else and is empty since: ten times at most.
+
+A goal of more than about 780 characters is not typed at all, because Claude Code
+takes such a line for a pasted text and not for a goal. The owner is told at once.
+
+As soon as the line or the question is gone, the goal line goes by itself. Until
+then a Pause cannot stop the goal. The card says so after a moment ("Your pause
+waits: a question or a menu is open in my terminal"), and says "Paused now."
+only when the goal no longer runs. A mission that was set aside or marked done
+has a closed card, so there it is said in the chat. The chat of the mission also
+hears of a half typed line after four minutes, of a question after an hour, and
+of a terminal that cannot be read after four minutes, once each. That last one
+is a terminal that is scrolled back, hangs, is too small or stands behind another
+one before the first line is typed, or one in the screen reader mode of Claude
+Code, which draws no box: Keep working cannot type there. A line that is not
+typed yet follows what happens meanwhile: a goal whose switch is turned
+off is not started, another Done when line is typed instead of the old one, and
+what the person does in that terminal themselves, a goal of their own or a
+`/goal clear`, stands. `/compact` from the app is typed at once and is not part
+of this. A goal line that waits behind a clear in a running turn is typed once.
+If neither is read within four minutes after that turn, or within about an hour
+when the turn lasts longer or its end is not heard of, the owner is told that
+the agent could not confirm that the goal started, unless they stopped it
+meanwhile, and the next change of the mission types it again.
 
 **Pause now means something here.** Pause clears the native goal and remembers
 it, Resume arms the same one again, and Set aside clears and forgets. That is

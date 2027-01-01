@@ -101,8 +101,10 @@ test('the control lock is part of every other injection\'s busy check', () => {
   assert.match(server, /otherInjectionBusy: \(\): boolean => compactInFlight \|\| goalInjectionsInFlight > 0 \|\| steerGate\.busy/)
   const compact = server.slice(server.indexOf('async function compactAsOwner'))
   assert.match(compact.slice(0, 1500), /compactInFlight \|\| modelEffortControl\.busy/)
-  const goal = server.slice(server.indexOf('async function runGoalInjection'))
-  assert.match(goal.slice(0, 1200), /modelEffortControl\.busy/)
+  const goal = server.slice(server.indexOf('async function typeGoalLine'), server.indexOf('async function runGoalInjection('))
+  const typed = goal.indexOf('pressGoalKeys(words!.argv)')
+  assert.ok(typed > 0)
+  assert.match(goal.slice(0, typed), /if \(modelEffortControl\.busy\) await modelEffortControl\.whenIdle\(\)/)
 })
 
 test('incoming deliveries wait while a model or effort command is being typed', () => {
