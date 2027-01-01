@@ -2083,6 +2083,41 @@ restart_after_update() { # $1 assistant id
 # =============================================================================
 # update
 # =============================================================================
+# This script's own copy: BGOS_PLUGIN_DIR may name a checkout from before it.
+RELEASE_TARGET_JS="$BIN_DIR/hoai-release-target.mjs"
+
+# Where an update may go: the commit of the release the marketplace publishes,
+# the same target the daemon's updater and the watcher take, never the head of
+# origin/main. Sets RELEASE_STATE (move, current, not-fast-forward or unknown),
+# RELEASE_TAG, RELEASE_COMMIT and RELEASE_SAY (why it is unknown). Moves nothing.
+read_release_target() {
+  local rt out=""
+  RELEASE_STATE="unknown"; RELEASE_TAG=""; RELEASE_COMMIT=""
+  RELEASE_SAY="$RELEASE_TARGET_JS runs on bun or node, and neither answered"
+  for rt in bun node; do
+    command -v "$rt" >/dev/null 2>&1 || continue
+    out="$("$rt" "$RELEASE_TARGET_JS" --plugin-dir "$PLUGIN_DIR" 2>/dev/null)" || continue
+    [ -n "$out" ] && break
+  done
+  [ -n "$out" ] || return 0
+  RELEASE_STATE="$(sed -n 's/^state=//p' <<<"$out")"
+  RELEASE_TAG="$(sed -n 's/^release=//p' <<<"$out")"
+  RELEASE_COMMIT="$(sed -n 's/^commit=//p' <<<"$out")"
+  RELEASE_SAY="$(sed -n 's/^say=//p' <<<"$out")"
+}
+
+# Undo a move that did not work out, the way lib/update-executor.mjs does:
+# `git checkout --detach` of the commit it started from, never a reset or a
+# clean. Then the dependencies and the wrapper of that commit. Always dies.
+roll_back_update() { # $1 commit $2 version $3 what failed
+  git -C "$PLUGIN_DIR" checkout --quiet --detach "$1" \
+    || die "$3, and the plugin checkout could not go back to $2; run: git -C \"$PLUGIN_DIR\" checkout --detach $1"
+  ( cd "$PLUGIN_DIR" && bun install --no-summary >/dev/null 2>&1 ) \
+    || warn "bun install reported an issue for $2"
+  ( install_daemon_wrapper ) || true
+  die "$3; the plugin checkout is back at $2"
+}
+
 cmd_update() {
   command -v git >/dev/null 2>&1 || die "git not found, install it first"
   command -v bun >/dev/null 2>&1 || die "bun not found, install from https://bun.sh"
@@ -2093,7 +2128,7 @@ cmd_update() {
     valid_id "$ASSISTANT_ID" || die "--assistant must be a positive integer"
   fi
 
-  local BEFORE AFTER branch dirty
+  local BEFORE AFTER dirty
   BEFORE="$(bun -e '
     const pkg = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
     process.stdout.write(pkg.version);
@@ -2108,34 +2143,48 @@ cmd_update() {
   [ -z "$dirty" ] \
     || die "the plugin checkout has local changes, not overwriting; resolve them in $PLUGIN_DIR or reinstall"
 
-  branch="$(git -C "$PLUGIN_DIR" rev-parse --abbrev-ref HEAD)" \
-    || die "could not determine the plugin checkout branch"
-  if [ -z "$branch" ] || [ "$branch" = "HEAD" ]; then branch="main"; fi
-
   if [ "${HOAI_UPDATE_REEXEC:-}" != "1" ]; then
-    info "Fetching origin/$branch"
-    git -C "$PLUGIN_DIR" fetch --depth 1 origin "$branch" \
-      || die "could not fetch origin/$branch; the plugin checkout was not changed"
-    git -C "$PLUGIN_DIR" reset --hard "origin/$branch" \
-      || die "could not update the plugin checkout to origin/$branch"
-    # THE RESET JUST REPLACED THIS SCRIPT. The rest of this function is the OLD
-    # code the shell already read, so everything below (the hook registration
-    # that 0.67.2 added, the restart) would run as it was before the pull and a
-    # fix shipped in the update would take a second update to apply (seen on
-    # KC's Mac, 2026-10-12: the first `bgos-agent update` to 0.67.2 registered
-    # nothing). Hand over to the new file for the rest of the update; the
-    # environment says the pull is done so it does not fetch again.
-    if [ -f "$SELF" ]; then
-      local reexec=(update)
-      [ -n "${ASSISTANT_ID:-}" ] && reexec+=(--assistant "$ASSISTANT_ID")
-      info "Continuing with the updated script"
-      HOAI_UPDATE_REEXEC=1 HOAI_UPDATE_FROM_VERSION="$BEFORE" exec "$SELF" "${reexec[@]}"
-    fi
+    local base
+    base="$(git -C "$PLUGIN_DIR" rev-parse HEAD)" \
+      || die "could not read the plugin checkout's commit"
+    info "Reading the published release"
+    read_release_target
+    case "$RELEASE_STATE" in
+      current)
+        info "The published release $RELEASE_TAG is not newer than this checkout, so it stays where it is" ;;
+      not-fast-forward)
+        die "the plugin checkout cannot fast-forward to the published release $RELEASE_TAG (it has commits of its own); resolve them in $PLUGIN_DIR or reinstall" ;;
+      move)
+        info "Moving to the published release $RELEASE_TAG"
+        git -C "$PLUGIN_DIR" merge --quiet --ff-only --no-edit "$RELEASE_COMMIT" \
+          || roll_back_update "$base" "$BEFORE" "could not move the plugin checkout to $RELEASE_TAG"
+        # THE MOVE JUST REPLACED THIS SCRIPT. The rest of this function is the OLD
+        # code the shell already read, so everything below (the hook registration
+        # that 0.67.2 added, the restart) would run as it was before the pull and a
+        # fix shipped in the update would take a second update to apply (seen on a
+        # real host, 2026-10-12: the first `bgos-agent update` to 0.67.2 registered
+        # nothing). Hand over to the new file for the rest of the update; the
+        # environment says the move is done so it does not look again. This OLD
+        # script waits for it, because it is the one known to work: when the new
+        # one fails, this one goes back to the commit it started from.
+        local reexec=(update)
+        [ -n "${ASSISTANT_ID:-}" ] && reexec+=(--assistant "$ASSISTANT_ID")
+        info "Continuing with the updated script"
+        HOAI_UPDATE_REEXEC=1 HOAI_UPDATE_FROM_VERSION="$BEFORE" "$SELF" "${reexec[@]}" \
+          || roll_back_update "$base" "$BEFORE" "the update to $RELEASE_TAG did not complete"
+        return 0 ;;
+      *)
+        die "$RELEASE_SAY; the plugin checkout was not changed" ;;
+    esac
   fi
 
   info "Installing plugin deps (bun install)"
-  ( cd "$PLUGIN_DIR" && bun install --no-summary >/dev/null 2>&1 ) \
-    || warn "bun install reported an issue (continuing)"
+  if ! ( cd "$PLUGIN_DIR" && bun install --no-summary >/dev/null 2>&1 ); then
+    # Right after a move this release has never run here: stop before any agent
+    # restarts onto it, and the script that moved the checkout goes back.
+    [ "${HOAI_UPDATE_REEXEC:-}" != "1" ] || die "bun install failed for the new release; no agent was restarted"
+    warn "bun install reported an issue (continuing)"
+  fi
   install_daemon_wrapper
 
   AFTER="$(bun -e '
@@ -2387,7 +2436,7 @@ ${B}Commands${Z}
   attach    --assistant <id>          watch (and type into) the agent's tmux session
   uninstall --assistant <id>          remove the supervisor + state (keeps plugin + workspace)
   is-installed --assistant <id>       exit 0 if the always-on supervisor is installed (for scripts)
-  update    [--assistant <id>]         update the plugin and restart installed agents
+  update    [--assistant <id>]         update the plugin to the published release and restart installed agents
   link                                symlink this script to ~/.local/bin
   help
 
