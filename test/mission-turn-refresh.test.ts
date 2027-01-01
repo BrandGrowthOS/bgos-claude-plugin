@@ -48,6 +48,7 @@ function daemon(read: (path: string) => Promise<any>, overrides: any = {}) {
     privateTurns: { noteStopWords: () => {} },
     // rememberMissionSelfWrite also tells the working tracker (held marks end on a tick).
     missionWorking: { noteMission: () => {} },
+    noteGoalJoin: () => {},
     ...overrides,
   }
   return new Function(...Object.keys(deps), block + `
@@ -1070,4 +1071,16 @@ test('confirmed legacy reads with an inverted timestamp cannot replace newer hel
   assert.deepEqual(d.state(), before)
   assert.equal(turn.missionTurnNeedsAsk(d.state(), '12'), false)
   assert.equal(turn.missionTurnStopDecision({ answer: await d.answer({ chatId: '12' }) }).block, false)
+})
+
+test('the goal lane is given every open mission the server names at a join, as it stands now', () => {
+  const given: any[] = []
+  const d = daemon(async () => null, { noteGoalJoin: (m: any) => { given.push([m.id, m.status, m.keepWorking, m.turnCap, m.goalsOmitted, m.miniGoals.length]) } })
+  d.replay({ assistant_id: 7, missions: [
+    mission(101, { ownerOrder: 1, keepWorking: true, turnCap: 10 }),
+    mission(102, { ownerOrder: 2, status: 'paused', keepWorking: true, miniGoals: [], goalsOmitted: true }),
+    mission(103, { ownerOrder: 3, status: 'completed' }),
+  ] })
+  d.replay({ assistant_id: 8, missions: [mission(104, { ownerOrder: 1 })] })
+  assert.deepEqual(given, [[101, 'active', true, 10, false, 1], [102, 'paused', true, null, true, 0]])
 })

@@ -165,7 +165,8 @@ const TOKEN_RE = /\u001b\[([0-9;]*)m|\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007\u
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b./g
 
-function plain(line: string): string {
+/** A captured line without its styling. */
+export function plain(line: string): string {
   return line.replace(ANSI_RE, '')
 }
 

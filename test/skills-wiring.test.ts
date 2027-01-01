@@ -273,8 +273,11 @@ test('every channel card that reaches the session, run as server.ts has it, clos
 })
 
 test('a /goal typed into the pane closes every teach window: its words are not what the owner approved', () => {
-  const goal = server.slice(server.indexOf('async function runGoalInjection('))
-  assert.match(goal.slice(0, 600), /goalInjectionsInFlight\+\+\n\s*\/\/[^\n]*\n\s*teachWindows\.closeAll\(\)\n\s*try \{/)
+  const goal = server.slice(server.indexOf('async function typeGoalLine('), server.indexOf('async function runGoalInjection('))
+  const typed = goal.indexOf('pressGoalKeys(words!.argv)')
+  assert.ok(typed > 0)
+  assert.equal(server.split('pressGoalKeys(words!.argv)').length, 2, 'its words are typed in one place')
+  assert.match(goal.slice(0, typed), /\n( +)teachWindows\.closeAll\(\)\n(?:\1[^\n]*\n)*\1if \(await $/, 'and nothing leaves in between')
 })
 
 test('the Approve card tells the agent to write SKILL.md first, only when that tap opens a window', () => {

@@ -39,6 +39,7 @@ import { PRIVATE_GOAL_CLEAR_LINE, PRIVATE_TURN_MAX_AGE_MS, PRIVATE_TURN_REFUSAL,
 import { AskTracker, askAnswerFromRow, askAnsweredByOwner, buildAskAnsweredEvent, type PendingAsk } from '../lib/ask-tracker.ts'
 import { INJECTABLE_LITERALS, goalSetPrompts, goalSetText } from '../lib/compact-inject.ts'
 import { goalCommandForMissionFrame, goalConditionFor, goalConditionOfCreate } from '../lib/goal-writes.ts'
+import { goalRestWords } from '../lib/goal-status.ts'
 import { buildMissionCreateBody } from '../lib/missions.ts'
 import {
   GATED, OWN_CHAT, OWNER, RECIPIENT, SIDE_CHAT,
@@ -219,6 +220,15 @@ function frameArms(host: Host, frame: 'mission_created' | 'mission_updated' | 'm
   })
   return { recorded, notice: `Goal set: ${condition}` }
 }
+
+test("the daemon's own words behind a goal keep the owner's turn with it, and no other words do", async (t) => {
+  const rest = goalRestWords(MISSION_ID)
+  for (const [words, given, keeps] of [[rest, rest, true], [rest, undefined, false], [' and clear them', rest, false]] as const) {
+    const { host } = await ownerTurn(t)
+    stampCreate(host)!(MISSION_ID)
+    assert.equal(host.tracker.noteOwnGoal({ missionId: MISSION_ID, condition: CONDITION, lines: goalSetPrompts(CONDITION, words), rest: given }), keeps, words)
+  }
+})
 
 /** Up to the owner's turn: a peer turn makes the agent create the mission (create_mission acts for the owner there). */
 async function peerCreatesTheMission(host: Host) {
@@ -712,8 +722,9 @@ test('control: a tap by someone other than the owner ends the owner\'s turn', as
 test('server.ts records the goal line before typing it, and only announceCompleteAsks names an ask as the owner\'s', () => {
   const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
   const arm = source.slice(source.indexOf('async function armNativeGoal('), source.indexOf('async function confirmGoalArmed('))
-  const noted = arm.search(/\n  const ownLine = privateTurns\.noteOwnGoal\(\{\n    missionId: command\.missionId, condition: command\.condition, created: ownCreate, lines: goalSetPrompts\(command\.condition\),\n  \}\)\n/)
-  assert.ok(noted > 0, 'armNativeGoal records every form of goalSetPrompts(condition), for this mission and its condition, through the stamp')
+  const noted = arm.search(/\n  const ownLine = privateTurns\.noteOwnGoal\(\{\n    missionId: command\.missionId, condition: command\.condition, created: ownCreate, rest, lines: goalSetPrompts\(command\.condition, rest\),\n  \}\)\n/)
+  assert.ok(noted > 0, 'armNativeGoal records every form of goalSetPrompts(condition, rest), for this mission and its condition, through the stamp')
+  assert.match(arm, /\n  const rest = goalRestFor\(command, keepWorking\)\n/, 'and the words behind it are the fixed ones of this daemon')
   assert.doesNotMatch(arm, /selfAuthored|noteOwnPrompt/, 'who wrote the frame is no gate: only where the condition was written')
   assert.match(source, /void armNativeGoal\(command, missionChatId\(event\.mission\), event\.mission\.keepWorking === true,\n      event\.frame === 'mission_created' && event\.mission\.createdByAssistant === true\)/,
     'an unsettled create stamp stands only for the agent\'s own mission_created frame')
@@ -726,10 +737,10 @@ test('server.ts records the goal line before typing it, and only announceComplet
   assert.match(create, /} finally {\n        \/\/ [^\n]*\n        settleOwnCreate\(null\)\n      }/, 'and dropped when no mission came back')
   assert.equal(source.split('noteOwnMissionCreate(').length - 1, 2, 'noteOwnMissionCreate: its definition and create_mission only')
   assert.equal(source.split('noteOwnWrite(').length - 1, 1, 'nothing else stamps a condition as written in the owner\'s turn')
-  assert.ok(noted < arm.indexOf("runGoalInjection(steps, 'set the goal')"), 'recorded BEFORE the keystrokes')
+  assert.ok(noted < arm.indexOf("await runGoalInjection((pane) => buildGoalSetInjectionSteps(pane, command.condition, rest)!, 'set the goal'"), 'recorded BEFORE the keystrokes')
   const clear = source.slice(source.indexOf('function clearNativeGoal('), source.indexOf('async function armNativeGoal('))
   const clearNoted = clear.search(/\n  privateTurns\.noteOwnGoalClear\(\)\n/)
-  assert.ok(clearNoted > 0 && clearNoted < clear.indexOf("buildInjectionSteps(compactTarget, 'goalClear')"), 'clearNativeGoal records its line before typing it')
+  assert.ok(clearNoted > 0 && clearNoted < clear.indexOf("buildInjectionSteps(pane, 'goalClear')"), 'clearNativeGoal records its line before typing it')
   const announce = source.slice(source.indexOf('function announceCompleteAsks('), source.indexOf('async function settleAskGroup('))
   // rvtapstream2 G1: judged on the tracker's memory (askTracker.answeredByOwner), never on the group as the file holds it.
   assert.match(announce, /\n    const ownerAnswered = askTracker\.answeredByOwner\(ask\.askId, USER_ID\)\n/)

@@ -191,6 +191,7 @@ import { SessionTranscriptBinder, claudeProjectCwd } from './lib/session-binding
 import { AgentSessionLibrary } from './lib/session-library.js'
 import {
   resolveTmuxTarget,
+  buildClearTypedArgs,
   buildProbeArgs,
   buildGoalSetInjectionSteps,
   buildInjectionSteps,
@@ -203,7 +204,7 @@ import { evaluateCompactionOutcome } from './lib/compact-confirm.js'
 import { holdChannelCardsWhileBusy, ModelEffortControl } from './lib/model-effort-control.js'
 import { ModelEffortPickerHandler, pickerChatAllowed, rpcLogOp, rpcLogTag, type SessionSettingsBody } from './lib/model-effort-rpc.js'
 import { SessionSettingsLiveReporter } from './lib/model-effort-live-report.js'
-import { parseHelpCatalog } from './lib/model-effort-catalog.js'
+import { atLeast, parseHelpCatalog } from './lib/model-effort-catalog.js'
 import { processAncestry } from './lib/model-effort-pane.js'
 import { modelControlDir, readObservation, readOptIn, refreshBridgeCopy } from './lib/model-control-store.mjs'
 import {
@@ -402,18 +403,41 @@ import { recordPeerRefusal } from './lib/peer-refusal-counter.mjs'
 import { pinChannelProtocolRevision } from './lib/channel-transport.js'
 import {
   applyGoalRecords,
+  goalEndsInRest, goalRestWords, goalTyped,
   emptyGoalLane,
   extractGoalRecords,
   GOAL_FEED_TEXT_MAX,
-  type GoalEffect,
+  type GoalClearNote,
+  type GoalEffect, type GoalWords,
   type GoalLaneState,
 } from './lib/goal-status.js'
 import { GoalTail } from './lib/goal-tail.js'
-import { decideGoalStop } from './lib/goal-cap.js'
+import { decideGoalStop, goalQuietAfter, type GoalQuiet, type GoalStop } from './lib/goal-cap.js'
+import {
+  GOAL_HOLDS_MAX,
+  allGoalsWaiting,
+  goalHeldBack,
+  goalHoldFilePath,
+  goalHoldsAfterFrame,
+  goalHoldsWith,
+  goalHoldsWithout,
+  goalLinesAfterClear,
+  goalLinesAfterEnd,
+  goalLinesAfterSet,
+  goalLinesWith,
+  goalMissionNoteAfter,
+  openGoalHoldStore,
+  type GoalHold,
+  type GoalMissionNote,
+  type GoalOwnLine,
+} from './lib/goal-hold.js'
+import { openGoalTerminal, type GoalTerminal } from './lib/goal-typing.js'
 import {
   buildGoalMissionCreateBody,
   goalCommandForMissionFrame,
+  goalLineStillAsked,
   goalConditionFor,
+  goalLine,
   goalConditionOfCreate,
   goalMissionResolutionFor,
   goalOpenMissionOf,
@@ -3123,7 +3147,7 @@ async function pressSteerEscape(): Promise<void> {
   }
 }
 
-/** /goal typing in flight (runGoalInjection): an Escape then would eat it. */
+/** /goal typing in flight (typeGoalLine): an Escape then would eat it. */
 let goalInjectionsInFlight = 0
 
 const steerGate = new SteerGate({
@@ -12775,6 +12799,7 @@ function runHookEffects(effects: Effect[]): void {
         // triggers is usually one verdict behind. A SessionStart gets the
         // same free beat, which costs one file read on a cursor that has
         // nothing new to give.
+        noteGoalWake(effect.background === true)
         void pollGoalStatus()
         setTimeout(() => void pollGoalStatus(), GOAL_POLL_BEAT_MS).unref?.()
         break
@@ -15426,8 +15451,8 @@ function noteMissionTurnSnapshot(mission: unknown, envelopeChatId?: string | nul
   }
 }
 
-/** Replay only informs the turn list. It cannot arm a goal, announce a change
- * or close a mission missing from a bounded reply. */
+/** Replay informs the turn list and the goal lane (noteGoalJoin). It cannot announce a change or close a mission
+ * missing from a bounded reply. */
 function noteMissionTurnReplay(payload: unknown): void {
   if (!channelArmed || !lockHeld || updateDrainMode || !payload || typeof payload !== 'object') return
   const state = payload as {
@@ -15471,7 +15496,10 @@ function noteMissionTurnReplay(payload: unknown): void {
       }
     }
   }
-  for (const snapshot of snapshots) noteMissionTurnSnapshot(snapshot)
+  for (const snapshot of snapshots) {
+    noteMissionTurnSnapshot(snapshot)
+    noteGoalJoin(snapshot)
+  }
   // Even an unchanged revision or an empty replay can change just the note.
   if (missionTurnState && (previous.size !== missionTurnTruncatedChats.size ||
       [...previous].some(([id, counts]) => {
@@ -15692,7 +15720,19 @@ const GOAL_ARM_CONFIRM_POLL_MS = 5_000
 const GOAL_ARM_REFUSED_TEXT =
   'I could not start the keep going goal for this mission: its done when line is not one plain line I can type into my own terminal. Rewrite it as one short sentence and start the mission again.'
 const GOAL_ARM_UNCONFIRMED_TEXT =
-  'I typed the keep going goal into my terminal but it never started, so nothing is checking my work on its own. Tell me here and I will carry on.'
+  'I typed the keep going goal into my terminal. I could not confirm that it started, so maybe nothing is checking my work on its own. Tell me here and I will carry on.'
+/** What a goal line can wait for in the terminal, and how the owner is told: how long it stands before the chat says so,
+ *  why, and until when. The card of a stop says it at once. */
+const GOAL_WAITS = {
+  draft: { tellMs: GOAL_ARM_CONFIRM_TIMEOUT_MS, why: 'there is a half typed line in my terminal', until: 'somebody sends or deletes that line' },
+  // The owner has the question on a card of its own as a rule, so this is said late.
+  question: { tellMs: 60 * 60_000, why: 'a question or a menu is open in my terminal', until: 'somebody answers or closes it' },
+  unread: { tellMs: GOAL_ARM_CONFIRM_TIMEOUT_MS, why: 'I cannot read my terminal, it may be scrolled back, too small or behind another one', until: 'that is over' },
+} as const
+type GoalWait = keyof typeof GOAL_WAITS
+const GOAL_CANNOT_SET_TEXT = 'I cannot start the keep going goal.'
+const GOAL_CANNOT_CLEAR_TEXT = 'I cannot stop this goal, so I am still working on it.'
+const GOAL_KEYS_FAIL_TEXT = 'My terminal does not take my keys.'
 
 const goalTail = new GoalTail(() => sessionBinder.provenTranscriptPath())
 
@@ -15710,15 +15750,37 @@ let goalKeepWorking = false
 let goalTurnsBefore = 0
 /** Every check counted for this mission so far, across re arms. */
 let goalTurnsUsed = 0
-/** The not met reasons since the current set, oldest first (the stall rule). */
+/** The not met findings since the current set or the last ticked goal, whole
+ *  and oldest first (the stall rule). */
 let goalReasons: string[] = []
+/** What the agent did before the newest checks (lib/goal-cap.ts goalQuietAfter). */
+let goalQuiet: GoalQuiet = { checks: 0, idle: 0, excused: 0 }
+/** Something of this session still ran in the background at the last Stop. */
+let goalBackground = false
 /** One stop per armed goal, or a capped goal would report itself for ever. */
 let goalStopped = false
-/** Clears THIS daemon typed whose sentinel has not come back yet. A counter
- *  and not a flag: a pause and a resume can both be in flight, and a clear
- *  this daemon asked for is never narrated to the owner, because whatever
- *  asked for it already told them why in its own words. */
+/** Clears THIS daemon typed whose sentinel has not come back yet, counted from
+ *  the lines below (setGoalLines). A counter and not a flag: a pause and a
+ *  resume can both be in flight, and a clear this daemon asked for is never
+ *  narrated to the owner, because whatever asked for it already told them why
+ *  in its own words. */
 let goalSelfClears = 0
+/** Checks since the last of them was typed. A clear is read before the next
+ *  check, so after this many it never was: the goal would run on unseen. */
+let goalChecksSinceClear = 0
+const GOAL_CLEAR_LOST_CHECKS = 3
+/** The longest a goal line is taken to wait behind one turn: the end of a turn is not always heard of (Escape). */
+const GOAL_QUEUED_MAX_MS = 60 * 60_000
+/** Nobody has set a goal since that clear was typed. */
+let goalClearStands = false
+/** The goals no frame may type back, the lines typed and not answered yet, and
+ *  what the last frame of each open mission said (lib/goal-hold.ts). */
+const goalHoldStore = openGoalHoldStore(goalHoldFilePath(homedir(), ASSISTANT_ID))
+/** The missions a frame has described since this daemon started, each with the server's time of the newest one. */
+const goalMissionsSeen = new Map<number, number>()
+/** The goal is on a mission no frame has described yet: its switch and its cap
+ *  are taken from the first one. */
+let goalSwitchUnread = false
 /** What the owner's Keep working asked for, remembered across a pause so
  *  Resume arms the SAME goal rather than a new one. */
 let goalArm: {
@@ -15744,7 +15806,7 @@ let goalHeld: { missionId: number; condition: string } | null = null
  *  minutes) re armed: a SECOND /goal typed into the person's composer and a
  *  second confirmation watcher behind it, again on the next frame. Released
  *  by the set sentinel, and by the confirmation giving up. */
-let goalPendingArm: GoalPendingArm | null = null
+let goalPendingArm: (GoalPendingArm & { line: GoalOwnLine; /** Its mission's turns so far. */ turns: number; /** The goal it replaces is this mission's too. */ again: boolean }) | null = null
 /** The `/goal` lines this daemon TYPED, one entry per line, newest last,
  *  kept after a newer arm replaces `goalArm`: a set sentinel arriving late
  *  still binds to the mission its line was typed for and never creates one
@@ -15765,6 +15827,74 @@ const GOAL_OPEN_MISSIONS_MAX = 64
  *  flight leaves it alone, because the next Stop, beat or sweep comes soon. */
 let goalPollFlight: Promise<void> | null = null
 
+/** Do the turns of the goal that runs belong to the mission whose line is on its way, also once a Pause took its card away. */
+const goalTurnsGoOn = (): boolean =>
+  goalPendingArm !== null && (goalMissionId === null ? goalPendingArm.again : goalMissionId === goalPendingArm.missionId)
+
+/** A Stop or a session start: what the next checks are read against. */
+function noteGoalWake(background: boolean): void {
+  goalBackground = background
+}
+
+const goalNoteOf = (missionId: number): GoalMissionNote | undefined =>
+  goalHoldStore.current().notes.find((note) => note.id === missionId)
+
+function setGoalLines(lines: GoalOwnLine[]): void {
+  goalHoldStore.move({ lines })
+  goalSelfClears = lines.filter((line) => line.kind === 'clear').length
+}
+
+/** The mission a goal attached to has its own switch and cap: a goal this
+ *  daemon did not type just now is held to them all the same. */
+function takeGoalSwitch(missionId: number): void {
+  // Where nothing can be typed no stop can be carried out, and the goal is only reported.
+  if (compactTarget === null) return
+  const note = goalMissionsSeen.has(missionId) ? goalNoteOf(missionId) : undefined
+  goalKeepWorking = note?.keepWorking === true
+  goalTurnCap = note?.keepWorking === true ? note.turnCap : null
+  goalSwitchUnread = note === undefined
+}
+
+/** A hold on this mission's goal, in the words its frames name it by. */
+function goalHoldFor(missionId: number | null, condition: string, why: GoalHold['why']): GoalHold {
+  if (missionId === null) return { missionId, condition: goalLine(condition), why }
+  return {
+    missionId,
+    condition: goalLine(goalOpenMissions.get(missionId)?.condition ?? condition),
+    turnCap: goalNoteOf(missionId)?.turnCap,
+    why,
+  }
+}
+
+/** The goal of these words may be set again: somebody set it, or nobody cleared it after all. */
+function releaseClearedGoal(condition: string): void {
+  goalHoldStore.move({ holds: goalHoldsWithout(goalHoldStore.current().holds, { missionId: null, condition: goalLine(condition), why: 'cleared' }) })
+}
+
+/**
+ * The runtime let go of a goal. One this daemon did not clear and the CLI did
+ * not give up on was cleared with a typed `/goal clear`, and that is final:
+ * held from this moment, before the feed line's own frame can type it back.
+ * True when the clear was this daemon's own.
+ */
+function noteGoalClear({ condition, by }: GoalClearNote): boolean {
+  if (by === 'cli') {
+    releaseClearedGoal(condition)
+    log('goal lane: the CLI gave up on the goal itself, so it may be set again')
+    return false
+  }
+  const { own, lines } = goalLinesAfterClear(goalHoldStore.current().lines)
+  setGoalLines(lines)
+  if (own) return true
+  const missionId =
+    goalHeld?.condition === condition
+      ? goalHeld.missionId
+      : ([...goalOpenMissions.values()].find((open) => open.condition === condition)?.id ?? null)
+  goalHoldStore.move({ holds: goalHoldsWith(goalHoldStore.current().holds, goalHoldFor(missionId, condition, 'cleared')) })
+  log(`goal lane: the goal of mission ${missionId === null ? '(not known yet)' : `#${missionId}`} was cleared by hand; it stays cleared`)
+  return false
+}
+
 /** What the lane is REPORTING on, as lib/goal-writes.ts needs to see it. */
 function goalReportRecord(): GoalReportRecord | null {
   if (goalHeld === null) return null
@@ -15773,10 +15903,7 @@ function goalReportRecord(): GoalReportRecord | null {
     condition: goalHeld.condition,
     turnCap: goalTurnCap,
     turns: goalTurnsUsed,
-    live:
-      goalSelfClears === 0 &&
-      goalLane.condition === goalHeld.condition &&
-      !goalLane.closed,
+    live: goalRuns(goalHeld.condition),
   }
 }
 
@@ -15788,36 +15915,254 @@ function goalArmRecord(): GoalArmRecord | null {
     condition: goalArm.condition,
     turnCap: goalArm.turnCap,
     turns: goalTurnsUsed,
-    live:
-      goalSelfClears === 0 &&
-      goalLane.condition === goalArm.condition &&
-      !goalLane.closed,
+    live: goalRuns(goalArm.condition),
   }
 }
 
-/** Run one injection sequence. Never throws: a tmux that went away is a lane
- *  that stops working, never a daemon that stops. */
-async function runGoalInjection(steps: InjectionStep[], label: string): Promise<boolean> {
-  // Counted so a /steer does not press Escape between the typed text and its
-  // Enter (lib/steer.ts SteerGate).
-  goalInjectionsInFlight++
-  // Typed words a teach Approve did not cover: no write after them reads taught (lib/skill-origins.ts).
-  teachWindows.closeAll()
+/** Is a goal of these words running, with no clear of ours on its way to it. */
+const goalRuns = (condition: string): boolean =>
+  goalSelfClears === 0 && goalLane.condition === condition && !goalLane.closed
+
+/** Done when the lines typed so far are: the words of one and its Enters come before the words of the next, or the
+ *  two are one line ("/goal clear/goal ...", a goal nobody asked for). */
+let goalTyping: Promise<void> = Promise.resolve()
+/** Lines not typed to their end yet, the first one first. */
+let goalLinesDue: GoalLine[] = []
+const GOAL_DRAFT_POLL_MS = 1_000
+/** So many looks in a row that say nothing: no answer, our words not drawn yet, or our Enter not seen yet. */
+const GOAL_QUIET_LOOKS = 10
+/** The words of a line go into an empty composer so many times in all, when a question keeps coming in between. */
+const GOAL_WORDS_MAX = 10
+/** So many keys of a line may be refused by tmux. */
+const GOAL_KEYS_MAX = 10
+/** What holds the goal lines up now, since when, and in which words the chat was told. */
+let goalHeldUp: { by: GoalWait; seen: Partial<Record<GoalWait, { since: number; told: string }>> } | null = null
+/** The goal line that is not typed yet. A frame of its mission that asks for something else takes it back and decides
+ *  as if it had never been, and a goal that somebody else set takes it back too. */
+let goalSetDue: { arm: Omit<GoalTypedArm, 'turnsBefore'>; takeBack: () => void } | null = null
+
+/** What a line is typed for. */
+interface GoalLine {
+  /** Where the owner is told of a long wait, and what cannot be done until then. */
+  chatId: string | null
+  cannot: string
+  /** Asked until the line is sent: people change their minds, and act themselves. */
+  stillWanted: () => boolean
+  /** Its Enter is pressed next. `waited`: maybe in another turn than the one it was asked for in. */
+  begin: (waited: boolean) => void
+  /** `refused`: that Enter did not arrive. Else nobody can say that it did. */
+  unsent: (refused: boolean) => void
+}
+
+/** A card that reads as paused or stopped, whose goal still runs. */
+interface GoalStopCard {
+  missionId: number
+  stop: 'pause' | 'stop'
+  chatId: string | null
+  /** The goal it stops. */
+  condition: string
+  /** What it was told of the wait, each once. */
+  said: GoalWait[]
+  /** Its clear is typed: it waits for the running turn only, whatever holds the next line up. */
+  typed: boolean
+}
+/** Those cards. Beside the lines and not on them: a stop pressed while another clear waits is stopped by that one. */
+let goalStopsDue: GoalStopCard[] = []
+
+const goalTmux = async (argv: string[]): Promise<string> =>
+  (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout
+let goalTerminal: GoalTerminal | null = null
+
+/** One line onto the card of a mission. False when it takes none, as a closed one does. */
+async function writeGoalCardLine(missionId: number, text: string): Promise<boolean> {
+  const path = buildMissionProgressPath(ASSISTANT_ID, missionId)
+  if (!path.ok) return false
   try {
-    // A model or effort change holds the composer until it is confirmed.
-    if (modelEffortControl.busy) await modelEffortControl.whenIdle()
-    // A steer that already decided to press goes first (see handleRemoteCompact).
-    await steerGate.pressDone()
-    for (const step of steps) {
-      if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
-    }
+    await bgosPatch(path.path, { feedEntry: { kind: 'checked', text } })
     return true
+  } catch (err) {
+    log(`goal lane: the card of mission #${missionId} took no line: ${err}`)
+    return false
+  }
+}
+
+/** Its owner pressed Resume meanwhile: the card does not read as paused any more. */
+const goalStopIsOff = (card: GoalStopCard): boolean => card.stop === 'pause' && goalNoteOf(card.missionId)?.paused === false
+
+/** The next line waits: say so on every card that reads as stopped, and in the chat when it takes long. Each kind of
+ *  wait has its own clock: questions come and go over a half typed line that stands. */
+async function tellGoalHeldUp(by: GoalWait): Promise<void> {
+  const { why, until, tellMs } = GOAL_WAITS[by]
+  goalHeldUp = { by, seen: goalHeldUp?.seen ?? {} }
+  const held = goalHeldUp.seen[by] ??= { since: Date.now(), told: '' }
+  const standsFor = Date.now() - held.since
+  const tell = async (chatId: string | null, cannot: string): Promise<void> => {
+    const text = `${why[0]!.toUpperCase()}${why.slice(1)}. Until ${until} ${cannot}`
+    if (held.told === text) return
+    held.told = text
+    log(`goal lane: the next goal line waits: ${why}`)
+    if (chatId === null) return
+    await sendConnectionNotice(chatId, text).catch((err) => log(`goal lane: notice of a wait failed: ${err}`))
+  }
+  // Not at the first look: a menu that closes again at once is not worth a line.
+  for (const card of standsFor >= GOAL_DRAFT_POLL_MS ? goalStopsDue : []) {
+    if (card.typed || card.said.includes(by) || goalStopIsOff(card)) continue
+    card.said.push(by)
+    const onCard = await writeGoalCardLine(card.missionId, `${card.stop === 'pause' ? 'Your pause' : 'My stop'} waits: ${why}. I ${card.stop} as soon as ${until}.`)
+    if (!onCard) await tell(card.chatId, GOAL_CANNOT_CLEAR_TEXT)
+  }
+  // Of a line nobody wants any more the owner does not hear, but of one behind it: that waits just as long.
+  const line = standsFor >= tellMs ? goalLinesDue.find((due) => due.stillWanted()) : undefined
+  if (line !== undefined) await tell(line.chatId, line.cannot)
+}
+
+/** A goal has ended, as the transcript says it: the cards that said that their stop waits say that it is done. A clear
+ *  that is only typed may still be lost. */
+function goalStopsOver(condition: string): void {
+  const over = goalStopsDue.filter((card) => card.condition === condition)
+  goalStopsDue = goalStopsDue.filter((card) => card.condition !== condition)
+  for (const card of over) {
+    if (card.said.length > 0 && !goalStopIsOff(card)) void writeGoalCardLine(card.missionId, card.stop === 'pause' ? 'Paused now.' : 'Stopped now.')
+  }
+}
+
+/** Keys for the terminal. False only when tmux says that it did not take them: an answer that comes too late says nothing. */
+async function pressGoalKeys(argv: string[]): Promise<boolean> {
+  try {
+    await goalTmux(argv)
+    return true
+  } catch (err) {
+    log(`goal lane: a key was not taken: ${err}`)
+    const { killed, code } = err as { killed?: boolean; code?: unknown }
+    return killed === true || code == null
+  }
+}
+
+/**
+ * One line, from the first look to its Enter. False when it was not typed: nobody wants it any more, or tmux takes no keys.
+ *
+ * No key is pressed on a guess. The words go into a composer that is seen empty. Then one Enter, when exactly these words
+ * stand there: while text stands in the composer Claude Code gives it the keys, also with a question open. A second Enter
+ * only when tmux refused the first: a screen that is late shows our words while the composer behind it is empty, and a
+ * question open there takes any Enter for a yes. Words of ours that may not be sent are deleted, once, when they are seen
+ * whole and have had no Enter. Whatever else is there stays, and the owner is told.
+ */
+async function typeGoalLine(terminal: GoalTerminal, stepsAt: (pane: TmuxTarget) => InjectionStep[], line: GoalLine): Promise<boolean> {
+  const since = Date.now()
+  const text = stepsAt(compactTarget!)[0]!.argv.at(-1)!
+  let typed = 0
+  let refused = 0
+  let quiet = 0
+  /** Something else was on the screen since the words were typed: an empty composer means now that they are gone. */
+  let moved = false
+  let sent = false
+  /** Counted so a /steer does not press Escape inside the line (lib/steer.ts SteerGate). */
+  let busy = false
+  const setBusy = (now: boolean): void => {
+    if (busy !== now) goalInjectionsInFlight += now ? 1 : -1
+    busy = now
+  }
+  try {
+    for (let pause = 0; ;) {
+      if (pause > 0) await sleepMs(pause)
+      pause = GOAL_DRAFT_POLL_MS
+      const { left } = goalHoldStore.current()
+      const sees = await terminal.look(sent ? text : left)
+      const [words, enter] = stepsAt(terminal.pane ?? compactTarget!)
+      const ours = sees === 'ours' || sees === 'ours asked'
+      if (sent && !ours && sees !== 'unseen') return true
+
+      if (ours && !sent) {
+        void pollGoalStatus() // a turn may have ended since the words were typed
+        if (sees === 'ours' && left === text && line.stillWanted()) {
+          line.begin(Date.now() - since >= GOAL_DRAFT_POLL_MS)
+          // Before the Enter: from here on no key of ours deletes anything.
+          goalHoldStore.move({ left: null })
+          sent = await pressGoalKeys(enter!.argv)
+          quiet = 0
+          if (sent) pause = enter!.delayMsBefore
+          else {
+            goalHoldStore.move({ left: text })
+            line.unsent(true)
+            if (++refused === GOAL_KEYS_MAX) return false
+          }
+        } else if (await pressGoalKeys(buildClearTypedArgs(terminal.pane!, left!))) goalHoldStore.move({ left: null })
+        continue
+      }
+
+      if (left !== null && sees !== 'free' && sees !== 'unseen') moved = true
+      if (left !== null && sees === 'free' && (typed === 0 || moved)) goalHoldStore.move({ left: null })
+      const stands = sent || goalHoldStore.current().left !== null
+      if (!stands && !line.stillWanted()) return false
+      if (sees === 'free' && !stands && typed < GOAL_WORDS_MAX) {
+        const draft = goalHeldUp?.by === 'draft'
+        goalHeldUp = null
+        // One more look after a line of a person: what they sent is in the transcript by then, and it may be a /goal.
+        if (draft) continue
+        void pollGoalStatus() // what the transcript says by now
+        if (!line.stillWanted()) return false
+        if (!busy) {
+          setBusy(true)
+          // A model or effort change holds the composer until it is confirmed, and a steer that already decided to press
+          // goes first (see handleRemoteCompact). Then the composer is looked at again.
+          if (modelEffortControl.busy) await modelEffortControl.whenIdle()
+          await steerGate.pressDone()
+          pause = 0
+          continue
+        }
+        // Typed words a teach Approve did not cover: no write after them reads taught (lib/skill-origins.ts).
+        teachWindows.closeAll()
+        goalHoldStore.move({ left: text })
+        moved = false
+        quiet = 0
+        if (await pressGoalKeys(words!.argv)) {
+          typed++
+          pause = enter!.delayMsBefore
+        } else {
+          goalHoldStore.move({ left: null })
+          if (++refused === GOAL_KEYS_MAX) return false
+        }
+        continue
+      }
+
+      quiet = sees === 'unseen' || sees === 'free' || ours ? quiet + 1 : 0
+      if (quiet > 0 && quiet < GOAL_QUIET_LOOKS) {
+        if (typed > 0) pause = enter!.delayMsBefore
+        continue
+      }
+      setBusy(false)
+      if (sent) {
+        if (!line.stillWanted()) return true
+        line.unsent(false)
+      }
+      await tellGoalHeldUp(sees === 'question' || sees === 'ours asked' ? 'question' : sees === 'draft' || ours ? 'draft' : 'unread')
+    }
+  } finally {
+    setBusy(false)
+  }
+}
+
+/** Type one line, after the ones before it. Never throws: a tmux that went
+ *  away is a lane that stops working, never a daemon that stops. */
+async function runGoalInjection(stepsAt: (pane: TmuxTarget) => InjectionStep[], label: string, line: GoalLine): Promise<boolean> {
+  if (compactTarget === null) return false
+  const terminal = goalTerminal ??= openGoalTerminal(compactTarget, goalTmux, () => processAncestry(process.pid, goalTmux))
+  goalLinesDue.push(line)
+  const before = goalTyping
+  let next = (): void => {}
+  goalTyping = new Promise((resolve) => { next = resolve })
+  await before
+  try {
+    const done = await typeGoalLine(terminal, stepsAt, line)
+    if (!done) log(`goal lane: did not ${label}`)
+    return done
   } catch (err) {
     log(`goal lane: could not ${label}: ${err}`)
     return false
   } finally {
-    goalInjectionsInFlight--
+    goalLinesDue = goalLinesDue.filter((due) => due !== line)
+    if (goalLinesDue.length === 0) goalHeldUp = null
+    next()
   }
 }
 
@@ -15830,14 +16175,74 @@ async function runGoalInjection(steps: InjectionStep[], label: string): Promise<
  * stop clears the native goal rather than merely stopping its own counting:
  * the runtime's loop must not resume behind the owner's back.
  */
-function clearNativeGoal(why: string): void {
+function clearNativeGoal(
+  why: string,
+  { stop = false, chatId = goalHeldChat(), card }: { stop?: boolean; chatId?: string | null; card?: Pick<GoalStopCard, 'missionId' | 'stop'> } = {},
+): void {
   if (!compactTarget) return
-  if (goalLane.condition === null || goalLane.closed) return
-  goalSelfClears += 1
+  const { condition, closed } = goalLane
+  if (condition === null || closed) return
   // The line is this daemon's own keystrokes: the owner's turn it lands in keeps its private access (the goal line rule).
   privateTurns.noteOwnGoalClear()
-  void runGoalInjection(buildInjectionSteps(compactTarget, 'goalClear'), `clear the goal (${why})`)
+  const line: GoalOwnLine = { kind: 'clear', condition, ...(stop ? { stop } : {}), due: true }
+  goalChecksSinceClear = 0
+  goalClearStands = true
+  if (card !== undefined) goalStopsDue = [...goalStopsDue.filter((due) => due.missionId !== card.missionId), { ...card, chatId, condition, said: [], typed: false }]
+  const markTyped = (typed: boolean): void => {
+    for (const due of goalStopsDue) if (due.condition === condition) due.typed = typed
+  }
+  markTyped(false)
+  setGoalLines(goalLinesWith(goalHoldStore.current().lines, line))
+  void runGoalInjection((pane) => buildInjectionSteps(pane, 'goalClear'), `clear the goal (${why})`, {
+    chatId,
+    cannot: GOAL_CANNOT_CLEAR_TEXT,
+    stillWanted: () => goalLane.condition === condition && !goalLane.closed,
+    begin: (waited) => {
+      delete line.due
+      markTyped(true)
+      if (waited) privateTurns.noteOwnGoalClear()
+    },
+    unsent: () => markTyped(false),
+  }).then((typed) => {
+    // Never typed, so no sentinel will answer it.
+    if (typed) return
+    setGoalLines(goalHoldStore.current().lines.filter((other) => other !== line))
+    const lost = goalStopsDue.find((due) => due.missionId === card?.missionId)
+    if (lost === undefined) return
+    goalStopsDue = goalStopsDue.filter((due) => due !== lost)
+    if (goalStopIsOff(lost)) return
+    const text = `${GOAL_KEYS_FAIL_TEXT} ${GOAL_CANNOT_CLEAR_TEXT}`
+    void writeGoalCardLine(lost.missionId, text).then((onCard) => {
+      if (!onCard && lost.chatId !== null) return sendConnectionNotice(lost.chatId, text)
+    }).catch((err) => log(`goal lane: notice of a stop that failed: ${err}`))
+  })
 }
+
+const goalHeldChat = (): string | null =>
+  goalHeld === null ? null : (goalOpenMissions.get(goalHeld.missionId)?.chatId ?? null)
+
+/** Its owner stopped the goal that is being set, so they do not wait for it. */
+function goalOffMeanwhile(missionId: number): boolean {
+  const note = goalNoteOf(missionId)
+  return note?.paused === true || (goalArm?.keepWorking === true && note?.keepWorking === false)
+}
+
+/** Does every open goal of a mission wait, as its last frame said. `misjudged`: its goal was ended for that and they do
+ *  not, so it is typed in the owner's words alone until they do. */
+const goalWaits = new Map<number, 'waits' | 'works' | 'misjudged'>()
+/** Before it Claude Code does not say that only the stop rule was met, and a goal that rests looks done. */
+const GOAL_REST_CLI_FLOOR = '2.1.354'
+
+/** What is typed behind the owner's words: goalRestWords, or nothing where the goal could end by it for another reason. */
+function goalRestFor({ missionId, condition }: { missionId: number; condition: string }, keepWorking: boolean): string {
+  const rest = goalRestWords(missionId)
+  return keepWorking && goalWaits.get(missionId) === 'works' && !/stop/i.test(condition)
+    && atLeast(mcp.getClientVersion()?.version, GOAL_REST_CLI_FLOOR) && buildGoalSetInjectionSteps(compactTarget!, condition, rest) !== null
+    ? rest : ''
+}
+
+/** The mission and the condition that cannot be typed, once the owner was told. */
+let goalRefused: string | null = null
 
 /** Type `/goal <condition>` into the composer, then watch for the set
  *  sentinel the way confirmCompaction watches for a compact boundary. */
@@ -15864,42 +16269,55 @@ async function armNativeGoal(
     log('goal lane: Keep working is on, but nothing here can type into the session')
     return
   }
-  const steps = buildGoalSetInjectionSteps(target, command.condition)
-  if (steps === null) {
+  if (buildGoalSetInjectionSteps(target, command.condition) === null) {
     log(`goal lane: refused to type the condition for mission #${command.missionId}`)
-    if (chatId !== null) {
+    // Each frame of the mission asks for it again.
+    const refused = `${command.missionId} ${command.condition}`
+    if (chatId !== null && goalRefused !== refused) {
+      goalRefused = refused
       await sendConnectionNotice(chatId, GOAL_ARM_REFUSED_TEXT).catch((err) =>
         log(`goal lane: refusal notice failed: ${err}`),
       )
     }
     return
   }
+  const rest = goalRestFor(command, keepWorking)
   // BEFORE the keystrokes, never after: a frame landing between the injection
   // and the set sentinel is the whole of this defect, and it is answered by
   // this record being there when it is read.
-  goalPendingArm = { missionId: command.missionId, condition: command.condition }
+  const goal: GoalWords = { condition: command.condition, ...(rest === '' ? {} : { rest: command.missionId }) }
+  const line: GoalOwnLine = { kind: 'set', ...goal, due: true }
+  // From now on this full line has our ending, or is the owner's own to the last word.
+  const others = goalHoldStore.current().rests.filter((other) => goalTyped(other) !== goalTyped(goal))
+  goalHoldStore.move({ rests: rest === '' ? others : [...others, goal].slice(-GOAL_HOLDS_MAX) })
+  const before = {
+    arm: goalArm, held: goalHeld, turns: goalTurnsBefore, cap: goalTurnCap, keepWorking: goalKeepWorking, unread: goalSwitchUnread,
+  }
+  goalPendingArm = { missionId: command.missionId, ...goal, line, turns: command.turnsBefore, again: goalHeld?.missionId === command.missionId }
+  goalStopsDue = goalStopsDue.filter((card) => card.missionId !== command.missionId) // its card reads as going on now
   goalArm = {
     missionId: command.missionId,
     condition: command.condition,
     turnCap: command.turnCap,
     keepWorking,
   }
+  const arm = goalArm
   // Kept past a newer arm, so this line's own sentinel binds to this mission. One entry per LINE (0.91.9): a line
   // typed before the owner rewrote the Done when line still answers with the old words, and two lines with the
   // same words each keep their own entry until their own sentinels come back.
-  goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, { ...goalArm, turnsBefore: command.turnsBefore }, GOAL_TYPED_ARMS_MAX)
+  goalTypedArms = goalTypedArmsAfterArm(goalTypedArms, { ...goalArm, ...goal, turnsBefore: command.turnsBefore }, GOAL_TYPED_ARMS_MAX)
   // This line's entry, numbered: a frame landing while it is typed may copy the entry to mark it.
   const typedLine: GoalTypedArm | null = goalTypedArms[goalTypedArms.length - 1] ?? null
   // Both identities move together. A frame that lands between this and the
   // set sentinel would otherwise read an attachment to the PREVIOUS mission
   // and clear a goal that is already being replaced.
   goalHeld = { missionId: command.missionId, condition: command.condition }
+  const held = goalHeld
   goalTurnCap = command.turnCap
   goalKeepWorking = keepWorking
+  goalSwitchUnread = false
   goalTurnsBefore = command.turnsBefore
   goalTurnsUsed = command.turnsBefore
-  goalReasons = []
-  goalStopped = false
   log(
     `goal lane: arming the goal for mission #${command.missionId} ` +
       `(cap ${command.turnCap ?? 'none'}, ${command.turnsBefore} turns already used)`,
@@ -15912,18 +16330,75 @@ async function armNativeGoal(
   // owner turn still end it, and so does every line after a daemon restart, which forgets the stamps.
   // Both forms the CLI may hand the hook (goalSetPrompts): the line itself, or `Goal set: <condition>` mid turn.
   const ownLine = privateTurns.noteOwnGoal({
-    missionId: command.missionId, condition: command.condition, created: ownCreate, lines: goalSetPrompts(command.condition),
+    missionId: command.missionId, condition: command.condition, created: ownCreate, rest, lines: goalSetPrompts(command.condition, rest),
   })
   if (ownLine) log('private turn: the goal line typed now keeps the owner\'s turn it lands in')
-  if (!(await runGoalInjection(steps, 'set the goal'))) {
-    // Nothing was typed, so nothing is in flight and no watcher will come
-    // along to release the record. A tmux that went away must not lock this
-    // mission out of ever arming again. No sentinel will answer it either, so its typed entry goes too.
-    goalPendingArm = null
+  setGoalLines(goalLinesWith(goalHoldStore.current().lines, line))
+  // As if it was never asked for. No sentinel will answer it, so its typed entry goes too, and a tmux that went away
+  // must not lock this mission out of ever arming again. Once: by the second time a newer line can look the same.
+  let taken = false
+  const takeBack = (): void => {
+    if (taken) return
+    taken = true
+    if (goalSetDue === due) goalSetDue = null
+    setGoalLines(goalHoldStore.current().lines.filter((other) => other !== line))
     goalTypedArms = goalTypedArmsSettled(goalTypedArms, typedLine, 'used')
+    if (goalPendingArm?.line === line) goalPendingArm = null
+    if (goalHeld === held) goalHeld = before.held
+    if (goalArm !== arm) return
+    goalArm = before.arm
+    goalTurnsBefore = before.turns
+    // The goal that runs keeps its own limit and switch: raised to 10 and put back to 5, it stops at 5.
+    goalTurnCap = before.cap
+    goalKeepWorking = before.keepWorking
+    goalSwitchUnread = before.unread
+  }
+  const due = { arm, takeBack }
+  goalSetDue = due
+  const asked = (): boolean =>
+    // Not when a person cleared this very goal meanwhile, or its owner stopped it.
+    !taken && goalPendingArm?.line === line && goalPendingArm.stopped == null && !goalOffMeanwhile(command.missionId) &&
+    !goalHeldBack(goalHoldStore.current().holds, command.missionId)
+  /** The stop of a mission whose turns are spent by now, those that are read and wait for the card too. */
+  const spent = (): GoalStop | null => decideGoalStop({
+    armed: true, closed: false, keepWorking, turnCap: command.turnCap, reasons: [],
+    checks: (goalPendingArm?.turns ?? 0) + (goalTurnsGoOn()
+      ? goalEffectsWaiting.filter(({ kind }) => kind === 'goal_check' || kind === 'goal_rests').length : 0),
+  })
+  const wanted = (): boolean => asked() && spent() === null
+  if (!(await runGoalInjection((pane) => buildGoalSetInjectionSteps(pane, command.condition, rest)!, 'set the goal', {
+    chatId,
+    cannot: GOAL_CANNOT_SET_TEXT,
+    stillWanted: wanted,
+    begin: (waited) => {
+      goalSetDue = null
+      delete line.due
+      goalReasons = []
+      goalStopped = false
+      // By then the create that made the mission is settled.
+      if (waited) privateTurns.noteOwnGoal({
+        missionId: command.missionId, condition: command.condition, created: false, rest, lines: goalSetPrompts(command.condition, rest),
+      })
+    },
+    unsent: (refused) => {
+      if (!refused || !wanted()) return
+      goalSetDue = due
+      line.due = true
+    },
+  }))) {
+    const refused = wanted()
+    const stop = asked() ? spent() : null
+    // The check that spent the last turn may still be on its way to the card. Then it tells the stop itself.
+    if (stop !== null) await goalPollFlight?.catch(() => {})
+    const untold = asked()
+    takeBack()
+    if (stop !== null && untold) await reportGoalStop(command.missionId, stop)
+    if (refused && chatId !== null) {
+      await sendConnectionNotice(chatId, `${GOAL_KEYS_FAIL_TEXT} ${GOAL_CANNOT_SET_TEXT}`).catch((err) => log(`goal lane: notice of a goal that failed: ${err}`))
+    }
     return
   }
-  void confirmGoalArmed(command.condition, command.missionId, chatId)
+  void confirmGoalArmed(command.condition, command.missionId, chatId, line)
 }
 
 /** Watch the transcript for the set sentinel, and say so plainly when it
@@ -15933,9 +16408,11 @@ async function confirmGoalArmed(
   condition: string,
   missionId: number,
   chatId: string | null,
+  line: GoalOwnLine,
 ): Promise<void> {
   try {
-    const deadline = Date.now() + GOAL_ARM_CONFIRM_TIMEOUT_MS
+    const typedAt = Date.now()
+    let deadline = typedAt + GOAL_ARM_CONFIRM_TIMEOUT_MS
     while (Date.now() < deadline) {
       await sleepMs(GOAL_ARM_CONFIRM_POLL_MS)
       // Superseded: another mission armed its own goal, or this one was
@@ -15944,12 +16421,16 @@ async function confirmGoalArmed(
       if (goalArm === null || goalArm.missionId !== missionId) return
       if (goalArm.condition !== condition) return
       await pollGoalStatus()
-      if (goalLane.condition === condition && !goalLane.closed) {
-        log(`goal lane: the goal for mission #${missionId} is armed`)
-        return
+      // Its set was read (attachGoalToMission), or a newer line took over. A goal of the same words that runs will do
+      // too, but not while a clear is on its way to it (goalRuns): taken for this one it let every frame type it again.
+      if (goalPendingArm?.line !== line || goalRuns(condition)) return
+      // A clear from before this line is not read either: both wait behind the running turn.
+      if (hookTurnLive && goalSelfClears > 0 && goalChecksSinceClear < GOAL_CLEAR_LOST_CHECKS) {
+        deadline = Math.min(Date.now(), typedAt + GOAL_QUEUED_MAX_MS) + GOAL_ARM_CONFIRM_TIMEOUT_MS
       }
     }
     log(`goal lane: no set sentinel for mission #${missionId} before the timeout`)
+    if (goalOffMeanwhile(missionId)) return
     if (chatId !== null) await sendConnectionNotice(chatId, GOAL_ARM_UNCONFIRMED_TEXT)
   } catch (err) {
     log(`goal lane: arm confirmation error: ${err}`)
@@ -15957,14 +16438,23 @@ async function confirmGoalArmed(
     // The timeout, an error, and a supersede all land here. Released only if
     // the record is still THIS arm's: a newer arm owns it by then, and
     // clearing another one's would reopen the window it is holding shut.
-    if (
-      goalPendingArm !== null &&
-      goalPendingArm.missionId === missionId &&
-      goalPendingArm.condition === condition
-    ) {
-      goalPendingArm = null
-    }
+    if (goalPendingArm?.line === line) goalPendingArm = null
   }
+}
+
+/** A check after a clear that is not answered. Several mean the runtime never read that line. It is typed again only
+ *  for the very goal it was meant for: not when somebody set one since, and not when an earlier daemon typed it, whose
+ *  reason may be gone (goalMustRest looks at that). */
+function noteCheckAfterClear(condition: string): void {
+  const { lines } = goalHoldStore.current()
+  const last = lines.at(-1)
+  // One that still waits for its turn in the composer is not lost.
+  if (goalLinesDue.length > 0 || !lines.some((line) => line.kind === 'clear') || ++goalChecksSinceClear < GOAL_CLEAR_LOST_CHECKS) return
+  // With a set behind it both are lost, and the set's own watcher gives up on them (confirmGoalArmed).
+  if (last?.kind !== 'clear') return
+  log('goal lane: the clear typed before was never read')
+  if (goalClearStands && last.earlier !== true && last.condition === condition) clearNativeGoal('typed again')
+  else setGoalLines(lines.slice(0, -1))
 }
 
 /** What was read and is not written onto its mission yet, oldest first. */
@@ -15976,11 +16466,44 @@ function readGoalRecords(): void {
   const chunk = goalTail.read()
   if (chunk === '') return
   const records = extractGoalRecords(chunk, GOAL_FLOOR_MS)
+  // Rows were left out, and what the agent did may have been in them: it is not taken for idle.
+  if (goalTail.skipped) records.unshift({ kind: 'work', calls: [`unread ${Date.now()}`], at: Date.now() })
   if (records.length === 0) return
-  const { next, effects } = applyGoalRecords(goalLane, records)
+  // A goal whose set was never read is taken up from its next check: it ran before this daemon, or the first turn of a
+  // new transcript pushed the set out of the part GoalTail reads. While a line of ours is in the air only a check of that
+  // same goal counts: any other is of the goal the line is about to replace.
+  const missionId = goalHeld?.missionId ?? 0
+  const { next, effects, clears } = applyGoalRecords(goalLane, records, {
+    adopt: goalPendingArm === null || goalTyped(goalPendingArm), waits: goalWaits.get(missionId) === 'waits',
+    rests: goalHoldStore.current().rests,
+  })
   goalLane = next
-  for (const effect of effects) privateTurns.noteGoalRead(effect)
-  goalEffectsWaiting.push(...effects)
+  // Whose clear it was and what is held now, in the order it happened and at once: the next frame is decided on it,
+  // while the writes below may still wait for the server.
+  effects.forEach((effect, i) => {
+    const notes = clears.filter((clear) => clear.before === i).map(noteGoalClear)
+    if (effect.kind === 'goal_cleared') {
+      // With no clear read, another goal took this one's place.
+      goalEffectsWaiting.push({ ...effect, own: effect.own ?? (notes.length > 0 ? notes.includes(true) : goalSelfClears > 0) })
+    } else goalEffectsWaiting.push(effect)
+    if (effect.kind === 'goal_check') noteCheckAfterClear(effect.condition)
+    else if (effect.kind !== 'goal_set' && !('own' in effect)) goalStopsOver(effect.condition)
+    const { lines } = goalHoldStore.current()
+    if (effect.kind === 'goal_set') {
+      const answered = lines.some((line) => line.kind === 'set' && goalTyped(line) === goalTyped(effect) && line.due !== true)
+      // A check that names the goal is only an answer to a line of ours.
+      if (effect.adopted !== true || answered) setGoalLines(goalLinesAfterSet(lines, goalTyped(effect)))
+      // Somebody else's, or one from before this daemon: a goal runs, and the line not typed yet is not typed over it.
+      if (!answered) goalSetDue?.takeBack()
+      if (effect.adopted === true) return
+      if (!answered) goalClearStands = false
+      releaseClearedGoal(effect.condition)
+    }
+    if (effect.kind === 'goal_met' || effect.kind === 'goal_impossible' || effect.kind === 'goal_rests') setGoalLines(goalLinesAfterEnd(lines, effect.condition))
+    if (effect.kind === 'goal_rests' && goalWaits.get(missionId) === 'works') goalWaits.set(missionId, 'misjudged')
+    privateTurns.noteGoalRead({ kind: effect.kind, condition: goalTyped(effect) })
+  })
+  clears.filter((clear) => clear.before >= effects.length).forEach(noteGoalClear)
 }
 
 /**
@@ -16020,14 +16543,28 @@ async function pollGoalStatus(): Promise<void> {
 async function applyGoalEffect(effect: GoalEffect): Promise<void> {
   switch (effect.kind) {
     case 'goal_set':
-      await attachGoalToMission(effect.condition)
+      await attachGoalToMission(effect, effect.adopted === true)
+      await stopGoalIfDue() // the last turn may have ended behind the Enter of this line
       return
 
+    case 'goal_rests':
     case 'goal_check': {
-      goalTurnsUsed = goalTurnsBefore + effect.check
-      goalReasons.push(effect.reason)
+      const rests = effect.kind === 'goal_rests'
+      // One more, and not the goal's own count: a line typed meanwhile may have moved what that count adds to.
+      goalTurnsUsed += 1
+      if (goalTurnsGoOn()) {
+        goalTurnsBefore += 1
+        goalPendingArm!.turns += 1
+      }
+      goalReasons.push(effect.finding)
+      goalQuiet = goalQuietAfter(goalQuiet, { did: effect.did, job: goalBackground })
       await writeGoalEffect(effect, false)
-      await stopGoalIfDue()
+      await stopGoalIfDue(rests)
+      if (!rests) return
+      // Kept as after a Pause: the first goal that no longer waits brings it back, with its turns.
+      goalTurnsBefore = goalTurnsUsed
+      goalMissionId = null
+      goalReasons = []
       return
     }
 
@@ -16047,8 +16584,7 @@ async function applyGoalEffect(effect: GoalEffect): Promise<void> {
     }
 
     case 'goal_cleared': {
-      const ours = goalSelfClears > 0
-      if (ours) goalSelfClears -= 1
+      const ours = effect.own === true
       await writeGoalEffect(effect, ours)
       if (!ours) {
         // A person cleared it in their own terminal. There is nothing to
@@ -16060,8 +16596,8 @@ async function applyGoalEffect(effect: GoalEffect): Promise<void> {
       } else {
         // A pause, an abandon or one of this daemon's own two stops. Keep the
         // count, so "Give it 10 more turns" means ten more and not a fresh
-        // budget.
-        goalTurnsBefore = goalTurnsUsed
+        // budget. A line on its way has the count of its own mission.
+        if (goalPendingArm === null) goalTurnsBefore = goalTurnsUsed
       }
       goalMissionId = null
       goalReasons = []
@@ -16087,33 +16623,38 @@ async function applyGoalEffect(effect: GoalEffect): Promise<void> {
  * title it is binds before the server is asked; and with several open
  * missions none of which names it, nothing is created beside them
  * (lib/goal-writes.ts goalSentinelBindingFor, goalMissionResolutionFor).
+ *
+ * `adopted`: no set was read, a check named a goal that was running before this
+ * daemon. It goes onto a mission that names it, and never makes one.
  */
-async function attachGoalToMission(condition: string): Promise<void> {
+async function attachGoalToMission({ condition, rest }: GoalWords, adopted = false): Promise<void> {
+  const goal: GoalWords = { condition, rest }
   goalReasons = []
   goalStopped = false
-  goalSelfClears = 0
   // A set sentinel is the runtime answering, so nothing is in flight any
   // more: the arm this answers, or the one it superseded, whose own watcher
-  // would otherwise hold the window open until it timed out.
+  // would otherwise hold the window open until it timed out. A line that is not typed yet is no part of that.
   const pending = goalPendingArm
-  goalPendingArm = null
+  if (goalSetDue === null) goalPendingArm = null
 
   // The owner stopped this mission while its arm was in the air. Their stop
   // wins: the goal that just arrived is typed away again and the mission is
   // NOT handed back, which is what let the runtime carry on looping on a
   // mission they had paused or set aside. A pause keeps the condition on
   // goalHeld, which is what a Resume puts back.
-  const action = goalSentinelActionFor({ condition, pending })
+  const action = goalSentinelActionFor({ ...goal, pending })
   if (action.kind === 'stop') {
     goalMissionId = null
     // This sentinel is that line's one answer: its typed entry, marked with the same stop, is used up, so the same
     // words typed later by a person are theirs.
     goalTypedArms = goalTypedArmsSettled(
       goalTypedArms,
-      goalTypedLineFor(goalTypedArms, condition, pending === null ? null : pending.missionId),
+      goalTypedLineFor(goalTypedArms, goalTyped(goal), pending === null ? null : pending.missionId),
       'used',
     )
-    clearNativeGoal(`the owner's ${action.stopped === 'paused' ? 'pause' : 'stop'} while it armed`)
+    clearNativeGoal(`the owner's ${action.stopped === 'paused' ? 'pause' : 'stop'} while it armed`, {
+      card: pending === null ? undefined : { missionId: pending.missionId, stop: 'pause' },
+    })
     log(
       `goal lane: the goal armed after the owner's ${action.stopped}, ` +
         'so it is cleared again and takes no mission',
@@ -16126,7 +16667,7 @@ async function attachGoalToMission(condition: string): Promise<void> {
   // Which mission this goal is, from what this daemon knows (lib/goal-writes.ts): the arm record, an arm this
   // lane typed earlier (a goal the sync set never creates a mission), or an open mission that names it.
   const binding = goalSentinelBindingFor({
-    condition,
+    ...goal,
     chatId,
     armed: goalArm,
     typed: goalTypedArms,
@@ -16155,7 +16696,9 @@ async function attachGoalToMission(condition: string): Promise<void> {
       // do not type it twice.
       goalPendingArm = pending
     } else {
-      clearNativeGoal(`a goal typed for a mission that is ${binding.why}`)
+      clearNativeGoal(`a goal typed for a mission that is ${binding.why}`, {
+        card: { missionId: binding.missionId, stop: 'pause' },
+      })
     }
     log(`goal lane: the goal typed for mission #${binding.missionId}, now ${binding.why}, takes no mission`)
     return
@@ -16188,17 +16731,45 @@ async function attachGoalToMission(condition: string): Promise<void> {
   goalArm = null
   goalTurnCap = null
   goalKeepWorking = false
+  goalSwitchUnread = false
   goalTurnsBefore = 0
   goalTurnsUsed = 0
   if (binding.kind === 'open') {
     goalMissionId = binding.missionId
+    takeGoalSwitch(binding.missionId)
     log(`goal lane: adopting open mission #${binding.missionId}, which already names this goal`)
   } else {
-    goalMissionId = await resolveGoalMission(condition, chatId)
+    // One that ends like a line of ours and fits no mission is a line of ours that is over, or nobody knows whose.
+    goalMissionId = await resolveGoalMission(goal, chatId, !adopted && !goalEndsInRest(goalTyped(goal)))
   }
   // Held whoever typed it: the owner's Pause reaches this mission through
   // THIS record, and a goal a person typed has no other.
   goalHeld = goalMissionId === null ? null : { missionId: goalMissionId, condition }
+  const missionId = goalMissionId
+  if (!adopted || missionId === null || !(await goalMustRest(missionId, condition, chatId))) return
+  // Unless another goal took its place while the server was asked.
+  if (goalMissionId === missionId && goalLane.condition === condition) {
+    clearNativeGoal('its mission was stopped before this daemon saw the goal')
+    goalMissionId = null
+  }
+}
+
+/** A goal from before this daemon: was its mission stopped meanwhile? What an earlier daemon wanted is no reason, because
+ *  the owner may have acted since, and nobody sends those frames again. So a frame of this start says it, or else the
+ *  server; when neither can, the goal runs on, where its checks are seen. */
+async function goalMustRest(missionId: number, condition: string, chatId: string | null): Promise<boolean> {
+  const last = goalHoldStore.current().lines.at(-1)
+  const stopLost = last?.stop === true && last.condition === condition
+  let now: Pick<GoalMissionNote, 'paused' | 'keepWorking'> | undefined
+  if (!goalMissionsSeen.has(missionId)) {
+    const read = await readGoalActiveMissions(chatId)
+    const mission = read.kind === 'missions' ? read.missions.find((open) => open.id === missionId) : undefined
+    if (mission !== undefined) now = { paused: mission.status === 'paused', keepWorking: mission.keepWorking === true }
+  }
+  // A frame that came while the server was asked is newer than its answer.
+  if (goalMissionsSeen.has(missionId)) now = goalNoteOf(missionId)
+  if (now === undefined) return false
+  return now.paused || (stopLost && !now.keepWorking)
 }
 
 /** The chat's active mission read, with the 409 a pairing caller gets for several open missions kept as an
@@ -16240,13 +16811,19 @@ async function readGoalActiveMissions(chatId: string | null): Promise<GoalActive
   }
 }
 
-async function resolveGoalMission(condition: string, chatId: string | null): Promise<number | null> {
+async function resolveGoalMission(
+  goal: GoalWords,
+  chatId: string | null,
+  mayCreate = true,
+): Promise<number | null> {
+  const { condition } = goal
   const read = await readGoalActiveMissions(chatId)
   if (read.kind === 'failed') log('goal lane: no answer from the chat\'s open mission read')
-  const resolution = goalMissionResolutionFor(condition, read)
+  const resolution = goalMissionResolutionFor(goal, read)
   if (resolution.kind === 'adopt') {
-    // A 409 choice carries no snapshot: no switch and no cap are taken from it.
+    // A 409 choice carries no snapshot: its switch and its cap come from a frame, this one or the next.
     const open = resolution.mission
+    if (open === null) takeGoalSwitch(resolution.missionId)
     if (open !== null) {
       goalTurnCap = open.keepWorking === true ? (open.turnCap ?? null) : null
       goalKeepWorking = open.keepWorking === true
@@ -16263,6 +16840,10 @@ async function resolveGoalMission(condition: string, chatId: string | null): Pro
   }
   if (resolution.kind === 'none') {
     log(`goal lane: no mission for this goal: ${resolution.why}`)
+    return null
+  }
+  if (!mayCreate) {
+    log('goal lane: this goal has no open mission, and gets none')
     return null
   }
 
@@ -16300,7 +16881,7 @@ async function writeGoalEffect(effect: GoalEffect, selfCleared: boolean): Promis
   if (missionId === null) return
   const write = goalWriteFor(effect, {
     turnCap: goalTurnCap,
-    turnsBefore: goalTurnsBefore,
+    turnsBefore: effect.kind === 'goal_check' || effect.kind === 'goal_rests' ? goalTurnsUsed - effect.check : goalTurnsBefore,
     selfCleared,
   })
   if (write.route === 'none') return
@@ -16351,35 +16932,59 @@ async function writeGoalEffect(effect: GoalEffect, selfCleared: boolean): Promis
  * The two stops this daemon holds: the owner's turn cap, and three checks in
  * a row that found the same thing.
  *
+ * The mission's goal is held from here until the server says the switch is
+ * off. The frame of this very check left before the stop and still reads on,
+ * and it typed the goal straight back.
+ *
  * It clears the native goal first and reports the stop second. It does NOT
  * set Needs you: that is derived on the snapshot from the stop the server
  * recorded, and a daemon that declared one itself would be declaring a state
  * the server owns.
  */
-async function stopGoalIfDue(): Promise<void> {
-  if (goalStopped) return
+async function stopGoalIfDue(rests = false): Promise<void> {
+  // With a clear of ours on its way this goal is over, and there is nothing left to stop.
+  if (goalStopped || goalSelfClears > 0) return
   const stop = decideGoalStop({
-    armed: goalLane.condition !== null,
-    closed: goalLane.closed,
+    // One that rests is over, and only its turn limit still counts: it must not come back over that.
+    armed: rests || goalLane.condition !== null,
+    closed: !rests && goalLane.closed,
     checks: goalTurnsUsed,
     turnCap: goalTurnCap,
     keepWorking: goalKeepWorking,
-    reasons: goalReasons,
+    reasons: rests ? [] : goalReasons,
+    // Where nothing can be typed the goal runs on whatever is reported, so only the same sentence counts there.
+    quietChecks: compactTarget === null ? 0 : goalQuiet.checks,
+    idleChecks: goalQuiet.idle,
   })
   if (stop === null) return
   goalStopped = true
   const missionId = goalMissionId
-  clearNativeGoal(`the ${stop.kind} stop`)
-  if (missionId === null) return
+  clearNativeGoal(`the ${stop.kind} stop`, { stop: true, card: missionId === null ? undefined : { missionId, stop: 'stop' } })
+  if (missionId !== null) await reportGoalStop(missionId, stop)
+}
+
+/** Hold the goal of a mission from now on, and tell its card why it stopped. */
+async function reportGoalStop(missionId: number, stop: GoalStop): Promise<void> {
+  const hold = goalHoldFor(missionId, goalLane.condition ?? '', 'stopped')
+  goalHoldStore.move({ holds: goalHoldsWith(goalHoldStore.current().holds, hold) })
   try {
     // The PAIRING family: this is the daemon reporting a fact about its own
     // loop, and there is deliberately no owner twin for it.
-    await bgosPost(
+    const result = (await bgosPost(
       `integrations/assistants/${ASSISTANT_ID}/missions/${missionId}/stopped`,
       { kind: stop.kind, text: stop.text },
-    )
+    )) as { mission?: MissionSnapshot } | null
+    // From the server's own time of the stop on, a switch that reads on is the owner's.
+    const asOf = result?.mission?.updatedAt
+    goalHoldStore.move({
+      holds: goalHoldStore.current().holds.map((held) =>
+        held.why === 'stopped' && held.missionId === missionId ? { ...held, asOf } : held,
+      ),
+    })
     log(`goal lane: reported the ${stop.kind} stop on mission #${missionId}`)
   } catch (err) {
+    // Nobody was told, so the switch the owner sees must stay true: the next frame may set the goal again.
+    goalHoldStore.move({ holds: goalHoldsWithout(goalHoldStore.current().holds, hold) })
     log(`goal lane: the stop report failed: ${err}`)
   }
 }
@@ -16412,6 +17017,28 @@ function noteGoalOpenMission(event: MissionEventWire): void {
   }
 }
 
+/** What this frame says about its mission beside the switch: whether the owner acted, whether a goal was ticked, and
+ *  which holds are over. Run for every frame, before anything is decided from it. */
+function noteGoalMissionFrame(event: MissionEventWire, selfAuthored: boolean): GoalMissionNote {
+  const { frame, mission } = event
+  const before = goalNoteOf(mission.id) ?? null
+  const note = goalMissionNoteAfter(before, { frame, mission, selfAuthored })
+  goalMissionsSeen.set(mission.id, Math.max(goalMissionsSeen.get(mission.id) ?? 0, Date.parse(mission.updatedAt ?? '') || 0))
+  const { holds, notes } = goalHoldStore.current()
+  const others = notes.filter((other) => other.id !== mission.id)
+  goalHoldStore.move({
+    holds: goalHoldsAfterFrame(holds, { frame, mission, condition: goalConditionFor(mission), capBefore: before?.turnCap }),
+    // Oldest first out, and a closed mission needs none.
+    notes: goalOpenMissions.has(mission.id) ? [...others, { id: mission.id, ...note }].slice(-GOAL_HOLDS_MAX) : others,
+  })
+  if (mission.id === goalMissionId) {
+    // A ticked goal is progress, whatever the checker keeps saying about the ones left.
+    if (before !== null && before.done !== note.done) goalReasons = []
+    if (goalSwitchUnread) takeGoalSwitch(mission.id)
+  }
+  return note
+}
+
 /**
  * One mission frame, onto the native goal.
  *
@@ -16425,14 +17052,30 @@ function applyMissionFrameToGoalLane(
   alreadySeen: boolean,
 ): void {
   if (alreadySeen) return
+  // What the transcript says by now comes first: a clear typed a moment ago must not be found after this frame.
+  void pollGoalStatus()
   try {
     noteGoalOpenMission(event)
+    if (allGoalsWaiting(event.mission)) goalWaits.set(event.mission.id, 'waits')
+    else if (goalWaits.get(event.mission.id) !== 'misjudged') goalWaits.set(event.mission.id, 'works')
+    const note = noteGoalMissionFrame(event, selfAuthored)
+    const heldBack = goalHeldBack(goalHoldStore.current().holds, event.mission.id)
+    const goAnyway = note.goAnyway !== null
+    if (
+      goalSetDue?.arm.missionId === event.mission.id &&
+      !goalLineStillAsked({ mission: event.mission, line: goalSetDue.arm, heldBack, goAnyway })
+    ) goalSetDue.takeBack()
     // The lines typed for this mission and still in the air carry its close or its owner's stop to their own
     // sentinels, pending record or not, and a closed mission's answered lines are dropped (0.91.9). Before, a
     // closed mission's lines were dropped outright, so a late one reached the server and created a mission that
     // could replace the owner's live one, and a pause rode only on a pending record that a newer arm or the
     // confirmation giving up could drop.
     goalTypedArms = goalTypedArmsAfterFrame(goalTypedArms, { frame: event.frame, mission: event.mission, selfAuthored })
+    if (event.frame === 'mission_resumed' && goalPendingArm?.missionId === event.mission.id && goalPendingArm.stopped === 'paused') {
+      // The line they paused is still on its way and is wanted again. It will do, unless the Pause typed a clear behind
+      // it, which ends it: then the goal has to be typed once more.
+      goalPendingArm = goalHoldStore.current().lines.at(-1)?.kind === 'clear' ? null : { ...goalPendingArm, stopped: null }
+    }
     const command = goalCommandForMissionFrame({
       frame: event.frame,
       mission: event.mission,
@@ -16442,6 +17085,8 @@ function applyMissionFrameToGoalLane(
       pending: goalPendingArm,
       // One session holds one goal: another OPEN mission's goal makes this one wait for its wakes.
       stillOpen: (missionId) => goalOpenMissions.has(missionId),
+      heldBack,
+      goAnyway,
     })
     // The clear below can only reach a goal the runtime is already holding,
     // and inside the arming window there is none: the goal arrives AFTER the
@@ -16465,10 +17110,17 @@ function applyMissionFrameToGoalLane(
     }
     if (command.kind === 'none') return
     if (command.kind === 'clear') {
-      clearNativeGoal(`the owner's ${event.frame}`)
-      // Carry the count into whatever comes next: a Resume arms the same goal
-      // and must not tell the owner the turns it already spent never happened.
-      goalTurnsBefore = goalTurnsUsed
+      // Its chat comes with the frame: a mission that was set aside is no open one any more.
+      clearNativeGoal(
+        `the owner's ${event.frame}`,
+        {
+          chatId: missionChatId(event.mission),
+          card: { missionId: event.mission.id, stop: 'pause' },
+        },
+      )
+      // The count is carried into whatever comes next when the clear lands
+      // (goal_cleared): until then this goal still takes its turns, and a
+      // Resume must not tell the owner the ones it spent never happened.
       // And no more checks onto this mission. The owner stopped it, so the
       // write half goes quiet too: a turn already running is not killed, and
       // whatever it reports must not land on a card they paused.
@@ -16492,6 +17144,20 @@ function applyMissionFrameToGoalLane(
   } catch (err) {
     log(`goal lane: ${event.frame} not applied: ${err}`)
   }
+}
+
+/** An open mission as the server names it at every join, for a frame missed while the line to it was away. It can be older
+ *  than what was heard since. One no frame has named since this daemon started is left alone: its goal may be running. */
+function noteGoalJoin(mission: MissionSnapshot & { goalsOmitted?: boolean }): void {
+  const seen = goalMissionsSeen.get(mission.id)
+  const paused = mission.status === 'paused'
+  const was = goalNoteOf(mission.id)?.paused === true
+  // Without its goals it only looks free.
+  if (seen === undefined || !(Date.parse(mission.updatedAt ?? '') > seen) || (mission.goalsOmitted === true && !paused)) return
+  applyMissionFrameToGoalLane({
+    frame: paused === was ? 'mission_updated' : paused ? 'mission_paused' : 'mission_resumed',
+    mission, assistantId: null, userId: null, chatId: null, clearedBy: null, clearReason: null, tickedGoalId: null,
+  }, true, false) // a missed Resume may be this daemon's own, which starts nothing while every goal waits
 }
 
 /**

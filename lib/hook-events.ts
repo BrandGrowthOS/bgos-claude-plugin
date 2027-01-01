@@ -328,7 +328,8 @@ export type Effect =
    * transcript is the source. The shell reads it (lib/goal-tail.ts) and maps
    * it (lib/goal-status.ts).
    */
-  | { kind: 'goal_poll' }
+  /** `background`: at this Stop a job or a helper of the session still ran. */
+  | { kind: 'goal_poll'; background?: true }
 
 // ── The skip list ────────────────────────────────────────────────────────────
 
@@ -1348,6 +1349,10 @@ const newBackgroundTasks = (list: unknown[], lastKey: string | null): unknown[] 
   return list.filter((t) => !seen.has(backgroundId(t)))
 }
 
+/** Listed at a Stop and not said to be over. */
+const isStillRunning = (task: unknown): boolean =>
+  !(isRecord(task) && /^(?:completed|failed|killed|stopped|cancelled)$/.test(String(task.status ?? '')))
+
 const backgroundKey = (list: unknown[]): string | null =>
   list.length === 0 ? null : JSON.stringify(list.map(backgroundId).sort())
 
@@ -1535,7 +1540,7 @@ export function applyHookEventToTurn(
       if (marker) effects.push(marker)
       next.lastContinuesKey = backgroundKey(running)
       // Before turn_end, which every reader of this file may assume is last.
-      effects.push({ kind: 'goal_poll' })
+      effects.push(running.some(isStillRunning) ? { kind: 'goal_poll', background: true } : { kind: 'goal_poll' })
       if (keepCard) {
         const turnKey = cardKeyOf(next)
         const carried: CarriedCard = {

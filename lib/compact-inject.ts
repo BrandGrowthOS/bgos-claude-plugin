@@ -379,6 +379,9 @@ export function buildPaneCaptureArgs(t: TmuxTarget): string[] {
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/
 
+/** Of a line this long all is still drawn in the composer (790 measured, 801 is a paste). */
+const TYPED_LINE_MAX = 790
+
 /**
  * The ONE parameterised literal in this file: type `/goal <condition>` into
  * the composer.
@@ -399,15 +402,27 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/
  *                             different kind of instruction entirely
  *   longer than 4000          the runtime's own cap, so a longer one is
  *                             rejected after it has already been typed
+ *   a line longer than 790     Claude Code takes more in one go for a paste,
+ *                             and sends it as a message and not as a goal
  *   begins with '/'           the whole reason this parameter is allowed at
  *                             all is that it cannot become another command
  */
 export function buildGoalSetInjectionSteps(
   t: TmuxTarget,
   condition: string,
+  /** The daemon's own words behind it (goalRestWords). */
+  rest = '',
 ): InjectionStep[] | null {
-  const line = goalSetText(condition)
+  const line = goalSetKeys(condition, rest)
   return line === null ? null : typeSteps(t, line)
+}
+
+/** What those steps type, to the letter, or null where they type nothing. */
+export function goalSetKeys(condition: string, rest = ''): string | null {
+  const line = goalSetText(condition, rest)
+  // After a backslash Enter begins another row and sends nothing, and tmux takes a last semicolon for its own. The space
+  // goes away with the line and not into the goal.
+  return line === null || line.length > TYPED_LINE_MAX ? null : /[\\;]$/.test(line) ? `${line} ` : line
 }
 
 /**
@@ -415,14 +430,14 @@ export function buildGoalSetInjectionSteps(
  * daemon records this line with the private turn tracker before it types it (noteOwnGoal): the CLI runs it as a
  * prompt of the turn it lands in, and that prompt is the daemon's own keystrokes, not anyone's message.
  */
-export function goalSetText(condition: unknown): string | null {
+export function goalSetText(condition: unknown, rest = ''): string | null {
   if (typeof condition !== 'string') return null
   const trimmed = condition.trim()
   if (trimmed === '') return null
   if (trimmed.length > GOAL_CONDITION_MAX) return null
   if (CONTROL_CHAR_RE.test(trimmed)) return null
   if (trimmed.startsWith('/')) return null
-  return `/goal ${trimmed}`
+  return `/goal ${trimmed}${rest}`
 }
 
 /**
@@ -430,7 +445,7 @@ export function goalSetText(condition: unknown): string | null {
  * the line itself when the session is idle, and its own `Goal set: <condition>` when the line lands while a turn runs
  * (it queues the command and injects that notice into the running turn). Empty when the lane types nothing.
  */
-export function goalSetPrompts(condition: unknown): string[] {
-  const line = goalSetText(condition)
+export function goalSetPrompts(condition: unknown, rest = ''): string[] {
+  const line = goalSetText(condition, rest)
   return line === null ? [] : [line, `Goal set: ${line.slice('/goal '.length)}`]
 }
