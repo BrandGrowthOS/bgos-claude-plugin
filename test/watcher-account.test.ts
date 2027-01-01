@@ -1716,6 +1716,23 @@ test('a live chat ends only the stop of its own conversation: one that is anothe
   assert.equal(c.stop(), null, 'the control: the same one before and after')
 })
 
+test('whatever stands under the box of the chat that comes back, the stop ends there, and a tap that brought it back was an answer', async () => {
+  for (const [what, under] of Object.entries(UNDER_BOX)) {
+    for (const look of ['tend', 'pass'] as const) {
+      const { c } = await stoppedAgent()
+      c.claude.screen = () => chatUnder(under)
+      await c[look]()
+      assert.equal(c.stop(), null, `${what}, answered in the window, ${look}`)
+    }
+    const { c } = await stoppedAgent()
+    const drawn = c.claude.screen
+    c.claude.screen = () => (c.claude.picked.includes('Continue') ? chatUnder(under) : drawn())
+    assert.equal((await c.copy(c.stop().key)).outcome, 'answered', `${what}, by tap`)
+    await c.tend()
+    assert.equal(c.stop(), null, `${what}, by tap, the next look`)
+  }
+})
+
 test('no stop is made of a live chat with an unknown row under its box, or of the limit menu over an old box', async () => {
   for (const screen of [...Object.values(UNDER_BOX).map((under) => chatUnder(under)), `${chatUnder([])}\n${limitScreen('week-picker-near')}`]) {
     const c = computer()

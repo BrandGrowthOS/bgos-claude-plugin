@@ -10,7 +10,7 @@
  *   test/fixtures/trust-widths-2.1.353.json        Claude Code 2.1.353 live after its trust screen, 80 columns
  *   test/fixtures/gate-paints.json                  the 2.1.352 account and confirm screens, 120 columns
  */
-import { keyOf } from './helpers/tmux-key.ts'
+import { keyOf, typesText } from './helpers/tmux-key.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -108,7 +108,7 @@ async function drive(steps: ReturnType<typeof buildInterruptSteps>, pane: string
       const run = async (argv: string[]) => {
         if (argv.includes('capture-pane')) return shownNow
         sent.push(keyOf(argv))
-        if (argv.includes('-l')) draft = keyOf(argv)
+        if (typesText(argv)) draft = keyOf(argv)
         else if (keyOf(argv) === 'Enter') draft = ''
         return ''
       }

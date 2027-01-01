@@ -37,5 +37,8 @@ export function rowOn(pane: string, pattern: string): number {
 export function keyOf(argv: readonly string[]): string {
   const typed = /^send-keys -t \S+ -l -- ('.*')$/s.exec(argv.at(-2)!)?.[1]
   if (typed) return typed.split(`"'"`).map((part) => part.slice(1, -1)).join("'")
-  return/^send-keys -t \S+ (\S+)$/.exec(argv.at(-2)!)?.[1] ?? argv.at(-1)!
+  return /^send-keys -t \S+ (\S+)$/.exec(argv.at(-2)!)?.[1] ?? argv.at(-1)!
 }
+
+/** Does this command of guardedTmux type text, in the step that looks once more, and not press a key? */
+export const typesText = (argv: readonly string[]): boolean => /^send-keys -t \S+ -l -- '/.test(argv.at(-2)!)
