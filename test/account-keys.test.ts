@@ -1384,3 +1384,22 @@ let last; setInterval(() => { const t = readFileSync(${JSON.stringify(shown)}, '
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a tap answers the one screen its card was made for: the same question with one row above it changed, its marker elsewhere, or its confirmation gets no key', async () => {
+  const approved = accountScreen()
+  const drive = async (shown: string) => {
+    const clock = pretendClock()
+    const keys: string[] = []
+    const result: any = await walkAccountScreen({
+      ownerApproved: true, approvedFrame: createHash('sha256').update(approved, 'utf8').digest('hex'),
+      look: async () => (await clock.sleep(LOOK_MS), { text: shown, hash: 'h' }),
+      press: async (key: Key) => (keys.push(key), 'not_sent'), login: () => LOGIN_B, now: clock.now, waitForMs: 5_000, ...ONE,
+    })
+    return { keys, why: result.why }
+  }
+  assert.deepEqual((await drive(approved)).keys, ['down'], 'the approved screen gets its first key')
+  for (const other of [approved.replace('Next step', 'Last step'), accountScreen({ at: 1 }), confirmScreen()]) {
+    assert.notEqual(other, approved)
+    assert.deepEqual(await drive(other), { keys: [], why: 'screen_changed' })
+  }
+})
