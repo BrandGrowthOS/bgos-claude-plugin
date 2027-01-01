@@ -8,7 +8,7 @@ When the Claude login on a computer changes, Claude Code stops an agent on "This
 
 You get one card for one stop, within about five minutes, also after the agent, the plugin or the computer starts again. A card works only for the very question it was made for: if the screen, the conversation or the login changed, or the tap arrives too late, nothing is copied and you are told to answer in the agent's window. If HOAI cannot read the question well enough to offer a card, it tells you once to answer it in the agent's window. On macOS and Linux without tmux the agent stays closed instead, and Fix in the app tells you how to answer.
 
-While the question is up, nothing else touches that agent. The Helper presses no Enter on a usage limit screen and makes no restart for a new login, an update or a lost connection, and HOAI types no `/compact`, `/goal` or steer. All of that comes back by itself once you answered, in the chat or in the agent's window. A restart that comes up on the question now says so, and no longer "it is back".
+While the question is up, nothing else touches that agent. The Helper presses no Enter on a usage limit screen and makes no restart for a new login, an update or a lost connection, a "Switch at limit" you set is refused and shown as failed (set it again once you answered), and HOAI types no `/compact`, `/goal` or steer. All of that comes back by itself once you answered, in the chat or in the agent's window. A restart that comes up on the question now says so, and no longer "it is back".
 
 On macOS and Linux each of these keys is now sent by tmux in the same step in which it checks the screen, so a question that comes up at the last moment gets none.
 
