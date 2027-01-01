@@ -98,6 +98,7 @@ function relayRig() {
     permissionRequestIds: ids?.createPermissionRequestIds?.(),
     permissionCardPairingNotice,
     pairingNoticeSaid: new WeakSet(),
+    approvalMission: () => undefined,
     isPermissionCardOwnerChatOnly: (peerRefusal as any).isPermissionCardOwnerChatOnly,
     refuseHookRailChat: () => false,
     isOwnSendingTool,

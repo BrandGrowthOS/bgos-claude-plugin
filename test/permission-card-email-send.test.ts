@@ -83,6 +83,7 @@ function relayRig(opts: { monitored: string[]; main: string[]; refuse?: string[]
     // The reservation asked before a grant is recorded, and the once per request pairing notice.
     permissionBehaviorToSend, permissionRequestIds: createPermissionRequestIds(),
     permissionCardPairingNotice, pairingNoticeSaid: new WeakSet(),
+    approvalMission: () => undefined,
     isPermissionCardOwnerChatOnly,
     refuseHookRailChat: () => false,
     bgosPost: async (_path: string, body: { chatId: number | string; approvalMeta?: Record<string, unknown> }) => {

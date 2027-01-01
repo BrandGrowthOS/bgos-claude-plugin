@@ -54,6 +54,8 @@ fetched from the backend at connect; if you are reading this, that fetch failed.
 - Where open loops are available, use loops_due to see what still needs a
   reply, loop_set to change a check or note, loop_close to record why a
   wait ended and loop_open for a promise made in words.
+- When a look asks for the feed, feed_post_card puts a card in your owner's
+  feed and feed_update_card changes it.
 - Saved Artifacts: ${ARTIFACTS_GUIDANCE}
   Use artifact_create, artifact_update, artifact_read, artifact_list and
   artifact_versions. Call artifact_read without id for GET

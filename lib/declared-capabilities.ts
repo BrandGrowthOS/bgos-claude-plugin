@@ -377,6 +377,15 @@ export const DECLARED_CAPABILITIES_BASE: readonly string[] = Object.freeze([
 ])
 
 /**
+ * feed_post_card and feed_update_card (lib/personal-feed.ts), and mission_id on
+ * everything that asks the owner something (lib/job-question.ts). Always the
+ * LAST word: the capabilities fetch sends only the first 32 (lib/capabilities.ts),
+ * so one put before another word would push that one out and change the guide.
+ * The server reads this word from the heartbeat, which sends them all.
+ */
+export const PERSONAL_FEED_TOKEN = 'personal_feed'
+
+/**
  * Declared only on a PAIRING connection (AUTH.mode === 'pairing').
  *
  * hard_floor promises that a listed action is held for the owner, and the
@@ -513,5 +522,6 @@ export function declaredCapabilities(input: {
     ...(input.authMode === 'pairing' && input.threads === true && (input.platform ?? process.platform) !== 'win32'
       ? [GROUP_THREADS_TOKEN, ...((input.groupLevels ?? groupLevelsEnabled(process.env)) ? [GROUP_LEVELS_TOKEN] : [])]
       : []),
+    PERSONAL_FEED_TOKEN,
   ]
 }

@@ -2,6 +2,12 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.100
+
+Your agent can put cards in your Feed. Where your server has the Feed and Personal assistant is on for an agent, it can post a card with `feed_post_card` and change it or mark it done with `feed_update_card`. Only your own turn with the agent may do that, never a person you share it with. Where the Feed is missing or off, the agent gets one plain line and sends nothing more in that turn.
+
+When you say yes to a card, what the agent then asks you can name that task: a question, a reply with buttons, a plan, and the approval card of a turn that works on one task. You then find the question on the task itself.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.

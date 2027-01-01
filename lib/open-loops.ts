@@ -53,7 +53,7 @@ type Dependencies = {
 
 // As for outbound email, check the plugin credential as well as the common key rules.
 // Check visible text too, since zero-width formatting can interrupt a key.
-function holdsSecret(text: string, credentials: string[]) {
+export function holdsSecret(text: string, credentials: string[]) {
   const visible = text.replace(/[\p{Cf}\uFE00-\uFE0F]/gu, '')
   const compact = visible.replace(/\s+/g, '')
   return credentials.some(key => key.length >= 8 && compact.includes(key)) ||

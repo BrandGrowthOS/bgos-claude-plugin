@@ -1025,6 +1025,8 @@ the provider's address and key reach only that agent's `claude` process (see
 | `loop_set` | Change the next check or follow-up level, pin a loop, or update its Markdown note (up to 2,000 characters, no secrets). |
 | `loop_close` | Give a reason to close a settled loop. Leave pinned loops and outside email addresses to the owner or the expected reply. |
 | `loop_open` | Track a promise made in words. Name what you are waiting for and give a check date and time with its UTC offset. |
+| `feed_post_card` | Put one card in the owner's feed while Personal assistant is on for this agent. Only on the owner's own turn (v0.92.100+) |
+| `feed_update_card` | Change a card this agent posted, or mark it done. Only on the owner's own turn (v0.92.100+) |
 | `watch_service` | List watches for services that sign Standard Webhooks deliveries. Start, pause, resume or stop a watch only on the owner's own turn (v0.92.58+) |
 | `trigger_event_read` | Read the outside data that woke the agent for a service watch (v0.92.58+) |
 | `vault_items` | List the vault items this agent may use, metadata only (v0.86.1+) |

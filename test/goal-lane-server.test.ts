@@ -50,6 +50,7 @@ import { missionPlaceFields } from '../lib/mission-order.mjs'
 import * as goalStatus from '../lib/goal-status.ts'
 import * as goalCap from '../lib/goal-cap.ts'
 import * as missions from '../lib/missions.ts'
+import { TurnMissions } from '../lib/job-question.ts'
 
 const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const START = 'const GOAL_FLOOR_MS = Date.now()'
@@ -279,6 +280,7 @@ function makeWorld() {
         buildMissionCreateBody: missions.buildMissionCreateBody,
         formatMissionSummary: missions.formatMissionSummary,
         noteOwnMissionCreate: () => () => {},
+        turnMissions: new TurnMissions(), USER_ID: 'user_owner',
       }
       const create = new Function(...Object.keys(bindings), `${js}\nreturn create`)(...Object.values(bindings))
       const result = await create(rawArgs)

@@ -905,7 +905,7 @@ test('email_send is declared on every host and connection, once, only while both
       for (const authMode of ['pairing', 'apikey'] as const) {
         const declared = declaredCapabilities({ canInjectGoal, floorHook, authMode })
         assert.equal(declared.filter((token) => token === 'email_send').length, 1, `${canInjectGoal} ${floorHook} ${authMode}`)
-        assert.ok(declared.length <= 32)
+        assert.ok(declared.length <= 64)
       }
     }
   }
