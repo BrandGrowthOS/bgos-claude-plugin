@@ -19,6 +19,8 @@ function rig() {
   let now = Date.UTC(2026, 0, 2)
   const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, lost: false, hidden: false, outcome: 'answered', noId: false, onRead: () => {},
     transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false, notifyError: null as Error | null, notifyRefused: false,
+    /** The notice is at the server, and its answer never comes: the daemon ends there. */
+    notifyHangs: false,
     /** How far the server's clock is ahead of this computer's, in ms, once it is known to differ. */
     serverAhead: null as number | null, reads: 0, notifyCalls: 0, rows: new Map<number, any>() }
   const toldIn: string[] = []
@@ -55,6 +57,7 @@ function rig() {
       if (state.notifyRefused) return 'rejected' as const
       notices.push(text)
       toldIn.push(chat)
+      if (state.notifyHangs) await new Promise(() => {})
     },
     log: () => {},
   })
@@ -588,6 +591,28 @@ test('that notice is tried again until the server took it, by a daemon that star
       assert.equal(h.notices.length, want, `${what}, ${how}`)
       assert.equal(h.posts.length, 1)
     }
+  }
+})
+
+test('a daemon that ends while the notice is on its way does not say it again when it is back', async () => {
+  for (const [what, { does }] of Object.entries(USED_UP)) {
+    const h = rig()
+    const card = h.intake()
+    await card.tick()
+    does(h)
+    h.state.notifyHangs = true
+    for (let i = 0; i < 20 && !h.notices.length; i++) {
+      // This tick never ends once the notice is out.
+      void card.tick()
+      await new Promise((resolve) => setImmediate(resolve))
+      h.advance(10_000)
+    }
+    assert.equal(h.notices.length, 1, what)
+    h.state.notifyHangs = false
+    const back = h.intake()
+    await polls(h, back)
+    await polls(h, back)
+    assert.equal(h.notices.length, 1, `${what}, later`)
   }
 })
 
