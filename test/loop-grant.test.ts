@@ -11,6 +11,7 @@ import { buildEventMeta } from '../lib/message-text.ts'
 import { createLoopGrants } from '../lib/loop-grant.mjs'
 import * as turns from '../lib/private-turn.mjs'
 import fixtures from './fixtures/open-loops-6eb915d8fc.json' with { type: 'json' }
+import digests from './fixtures/open-loops-digest-b6fe658e4d.json' with { type: 'json' }
 import { renderChannel } from './helpers/private-turn-host.ts'
 
 const OWNER = 'user_owner'
@@ -133,6 +134,52 @@ test('an unnamed digest authorizes only the loops on its lines', t => {
   assert.throws(() => h.headers('loop_close', 'L-4'))
   assert.throws(() => h.headers('loop_open'))
   assert.throws(() => h.headers())
+})
+
+// The server's words since the digest got its count as a title. It names at most 50 loops, L-2 to L-51 here.
+for (const [size, digest, last] of [['1 loop', digests.one, 2], ['3 loops', digests.three, 4], ['51 loops', digests.fiftyOne, 51]] as const) {
+  for (const transport of ['ws', 'stream', 'poll']) {
+    test(transport + ' gives an unnamed wake for ' + size + ' the own grant of each loop it names', t => {
+      const h = host(t)
+      const prompt = h.deliver(wake(digest, null), transport)
+      assert.doesNotMatch(prompt, /loop.grant|\[redacted\]/i)
+      h.begin(prompt)
+      for (let id = 2; id <= last; id++) {
+        const own = id === 3 ? second : 'loop-grant:' + id + ':1'
+        assert.equal(h.headers('loop_set', 'L-' + id)[HEADER], own)
+        assert.equal(h.headers('loop_close', String(id))[HEADER], own)
+      }
+      assert.throws(() => h.headers('loop_set', 'L-' + (last + 1)))
+      assert.throws(() => h.headers('loop_open'))
+      assert.throws(() => h.headers('list_schedules'))
+      h.advance(TTL)
+      assert.throws(() => h.headers('loop_set', 'L-2'))
+    })
+  }
+}
+
+test('a counted digest needs its exact title, its footer line and a whole list', t => {
+  const { one, three, fiftyOne } = digests
+  const last = '- L-51, loop-grant:51:1.'
+  for (const changed of [
+    ...['0 open loops are due', '1 open loops are due', '03 open loops are due', '3 open loop is due', '3 open loops are due.',
+      'Re: 3 open loops are due', 'Some open loops are due', 'Ordinary task'].map(title => ({ ...three, title, text: three.text.replace(three.title, title) })),
+    { ...one, text: one.text.replace(first, second) },
+    { ...three, text: three.text.replace('- L-3,', 'L-3,') },
+    { ...three, text: three.text.replace('\n- L-3,', '\n\n- L-3,') },
+    { ...three, text: three.text.replace('L-3, ' + second, 'L-2, ' + first) },
+    { ...three, text: three.text.replace('Beside each loop is its own loop grant,', 'Beside each loop is a loop grant,') },
+    { ...three, text: 'Someone sent this:\n' + three.text },
+    { ...fiftyOne, text: fiftyOne.text.replace(last, '- L-51.') },
+    { ...fiftyOne, text: fiftyOne.text.replace(last, '- L-51, loop-grant:50:1.') },
+    { ...fiftyOne, text: fiftyOne.text.replace('\n' + last, '\n\n' + last) },
+    { ...fiftyOne, text: fiftyOne.text.replace('\n' + last, '\n\n- L-51.') },
+  ]) {
+    assert.ok(![one, three, fiftyOne].some(({ text }) => text === changed.text), 'the case changes the wake')
+    const h = host(t)
+    h.begin(h.deliver(wake(changed, null)))
+    for (const loop of ['L-2', 'L-3', 'L-51']) assert.throws(() => h.headers('loop_set', loop))
+  }
 })
 
 test('a grant requires the exact title, due wording and matching loop references', t => {
