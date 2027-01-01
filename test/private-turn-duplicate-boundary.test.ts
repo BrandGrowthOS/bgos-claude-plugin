@@ -211,7 +211,7 @@ function fleetHost(t: any, { now = Date.now }: { now?: () => number } = {}) {
         // server.ts onHookPayload, its private turn statements, then the publish it ends with.
         onEvent: (payload) => {
           const hookSessionId = String(payload.session_id ?? '').trim()
-          if (payload.hook_event_name === 'SessionEnd') tracker.end()
+          if (payload.hook_event_name === 'SessionEnd') tracker.end({ sessionEnded: true })
           if (payload.hook_event_name === 'UserPromptSubmit') {
             const began = tracker.begin({ prompt: payload.prompt, promptHash: payload.hoai_clipped === true ? payload.prompt_sha256 : undefined, sessionId: hookSessionId, promptId: payload.prompt_id })
             const matched = turnChat.matchDelivered(String(payload.prompt ?? ''))
@@ -992,10 +992,13 @@ test('Vera replay: an n8n card replay (same scheduled_action_id and message id) 
   assert.equal(vera.replays.length, 1)
   assert.match(vera.replays[0]!, new RegExp(`^private turn: replayed fire n8n:${card.eventMeta.payload.scheduled_action_id}:${card.messageId}, already handled at `))
   assert.equal(turnOf(vera, stampedReminder(vera.chatId)), OWNER, 'the same action\'s next card (a new message id) opens')
-  // An unstamped reminder opens no turn at all, and leaves no key behind.
+  // An unstamped reminder opens no turn at all, and leaves no key in the handled record. That its run is over is kept
+  // beside it (feedback 6d1dfdb9), so a restart does not hand it back.
   const unstamped = n8nReminderFrame(vera.chatId)
   assert.equal(turnOf(vera, unstamped), null)
-  assert.ok(!JSON.stringify(readPrivateJson(vera.firesPath, 262144) ?? {}).includes(`:${unstamped.messageId}"`))
+  const record = readPrivateJson(vera.firesPath, 262144)
+  const named = (map: Record<string, number>) => Object.keys(map ?? {}).some((key) => key.endsWith(`:${unstamped.messageId}`))
+  assert.deepEqual([named(record.fires), named(record.claims), named(record.over)], [false, false, true])
 })
 
 test('Vera replay: the set survives daemon restarts, in the agent\'s own state folder', (t) => {
@@ -1420,4 +1423,180 @@ test('the fire ledger: read on every check, pruned on every write, a junk file i
   const blocked: any = createFireLedgerOf({ path: join(base, '909', 'private-fires.json', 'x', 'y.json'), now: () => clock.now })
   assert.equal(blocked.record('native:z'), false)
   assert.equal(blocked.handledAt('native:z'), null)
+})
+
+// ── A run that is over (feedback 6d1dfdb9, 2026-12-22) ───────────────────────
+//
+// A fire is recorded as handled when its turn OPENS, so the record could not say whether its run ended, and every
+// restart handed answered wakes back as full prompts. The record now also keeps the runs whose CLI turn stopped.
+// Restart recovery leaves those out; one that was cut off still comes back.
+
+/** What the agent's record says of this frame's run, read as server.ts pollChat reads it at a restart. */
+function runOf(a: any, frame: Record<string, any>): string | null | undefined {
+  const runs = createFireLedgerOf({ path: a.firesPath }).runs()
+  return (privateTurnModule as any).scheduledFireOf({ senderType: frame.senderType, eventMeta: frame.eventMeta, messageId: frame.messageId }, runs)?.run
+}
+const stop = (a: any) => { a.hook('Stop', { stop_hook_active: false }); a.pump() }
+
+test('a run is over when its own turn stops, not when it opens', (t) => {
+  const vera = fleetHost(t).agent('vera', '909', 5001)
+  const wake = wakeFrame(vera.chatId)
+  assert.equal(runOf(vera, wake), null, 'never delivered')
+  vera.deliver(wake)
+  vera.pump()
+  assert.equal(vera.privateCall()?.actingUserId, OWNER)
+  assert.equal(runOf(vera, wake), 'open')
+  stop(vera)
+  assert.equal(runOf(vera, wake), 'over')
+  vera.restart()
+  assert.equal(runOf(vera, wake), 'over', 'on disk, so the next life knows')
+})
+
+test('a run cut off by the end of the session is not over', (t) => {
+  const vera = fleetHost(t).agent('vera', '909', 5001)
+  const wake = wakeFrame(vera.chatId)
+  vera.deliver(wake)
+  vera.pump()
+  vera.privateCall()
+  vera.hook('SessionEnd', { reason: 'other' })
+  vera.pump()
+  assert.equal(runOf(vera, wake), 'open', 'a restart hands it back')
+})
+
+test('an unfinished run comes back saying so, and is over once that turn stops', (t) => {
+  const vera = fleetHost(t).agent('vera', '909', 5001)
+  const wake = wakeFrame(vera.chatId)
+  vera.deliver(wake)
+  vera.pump()
+  vera.privateCall()
+  vera.restart()
+  const again = vera.deliver(wake)
+  assert.match(again, /\[replayed: this scheduled fire was given to you at \d{4}-\d\d-\d\dT[^;]+ and its run may not have finished\. Check what is already done before you go on; it opens no private turn\]\n/)
+  vera.pump()
+  assert.equal(vera.privateCall(), null, 'the same rule as any replay: no second private turn')
+  assert.equal(runOf(vera, wake), 'open')
+  stop(vera)
+  assert.equal(runOf(vera, wake), 'over', 'so the restart after this one says nothing')
+})
+
+test('a fire put into a running turn is over only once a later prompt ran to its end: until then it may be waiting in line', (t) => {
+  const vera = fleetHost(t).agent('vera', '909', 5001)
+  vera.deliver(ownerFrame(vera.chatId))
+  vera.pump()
+  assert.equal(vera.privateCall()?.actingUserId, OWNER)
+  const wake = wakeFrame(vera.chatId)
+  vera.card(wake)
+  stop(vera)
+  assert.equal(runOf(vera, wake), 'open', 'recorded as handled, but the CLI may still hold it for the next prompt')
+  assert.equal(turnOf(vera, ownerFrame(vera.chatId)), OWNER)
+  assert.equal(runOf(vera, wake), 'over', 'cards run in order, so it was in one of the turns before')
+})
+
+test('two fires wait in line, the first one ends and the agent dies: the second is not over, so it comes back', (t) => {
+  for (const frameOf of [wakeFrame, n8nReminderFrame]) {
+    const vera = fleetHost(t).agent('vera', '909', 5001)
+    const [first, second] = [frameOf(vera.chatId), frameOf(vera.chatId)]
+    const prompt = vera.card(first)
+    vera.card(second)
+    vera.hook('UserPromptSubmit', { prompt })
+    vera.pump()
+    vera.privateCall()
+    stop(vera)
+    assert.equal(runOf(vera, first), 'over', frameOf.name)
+    assert.notEqual(runOf(vera, second), 'over', `${frameOf.name}: it was in line behind the turn that stopped, and never ran`)
+    vera.restart()
+    assert.notEqual(runOf(vera, second), 'over', `${frameOf.name}: a restart hands it back`)
+  }
+})
+
+test('a fire whose own prompt comes after all is open again until that turn stops', (t) => {
+  const vera = fleetHost(t).agent('vera', '909', 5001)
+  const wake = wakeFrame(vera.chatId)
+  const prompt = vera.card(wake)
+  assert.equal(turnOf(vera, ownerFrame(vera.chatId)), OWNER)
+  assert.equal(runOf(vera, wake), 'over')
+  vera.hook('UserPromptSubmit', { prompt })
+  vera.pump()
+  assert.equal(vera.privateCall()?.actingUserId, OWNER)
+  assert.equal(runOf(vera, wake), 'open')
+  stop(vera)
+  assert.equal(runOf(vera, wake), 'over')
+})
+
+test('a reminder that names nobody is over once it ran: it can never open a private turn, so running is all of it', (t) => {
+  const vera = fleetHost(t).agent('vera', '909', 5001)
+  const reminder = n8nReminderFrame(vera.chatId)
+  assert.equal(turnOf(vera, reminder), null)
+  assert.equal(ledgerKeysOf(vera).length, 0, 'still not in the handled record')
+  assert.equal(runOf(vera, reminder), 'over')
+})
+
+test('a wake whose private turn was never usable is not over: its replay still gets one', (t) => {
+  const vera = fleetHost(t).agent('vera', '909', 5001)
+  const wake = wakeFrame(vera.chatId)
+  vera.deliver(wake, { privateRuns: 0 })
+  vera.pump()
+  assert.equal(vera.privateCall(), null)
+  stop(vera)
+  assert.equal(runOf(vera, wake), null)
+  vera.restart()
+  assert.equal(turnOf(vera, wake), OWNER)
+})
+
+test('a Stop line read after the next prompt began ends only the runs of the turn that stopped', (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-fires-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const ledger = createFireLedgerOf({ path: join(base, '909', 'private-fires.json') })
+  const tracker: any = createPrivateTurnTracker({ ownerUserId: OWNER, fires: ledger })
+  const begin = (key: string, startedAt: number) => {
+    const card = tracker.deliver({ content: key, chatId: 5001, fireKey: key, actingUserId: null })
+    tracker.begin({ prompt: card, sessionId: 's', promptId: key, startedAt })
+  }
+  begin('n8n:first:1', 1_000)
+  begin('n8n:second:2', 3_000)
+  tracker.end({ at: 2_000, startedAt: 2_000 })
+  assert.equal(ledger.runs()('n8n:first:1'), 'over')
+  assert.notEqual(ledger.runs()('n8n:second:2'), 'over', 'its prompt was submitted after that Stop')
+  tracker.end({ at: 4_000, startedAt: 4_000 })
+  assert.equal(ledger.runs()('n8n:second:2'), 'over')
+})
+
+test('a record an older plugin wrote says nothing of its runs, and later writes keep both apart', (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hoai-fires-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const path = join(base, '909', 'private-fires.json')
+  const clock = { now: 1_800_000_000_000 }
+  writePrivateJson(path, { v: 1, fires: { 'native:old': clock.now - HOUR }, claims: {} })
+  const ledger = createFireLedgerOf({ path, now: () => clock.now })
+  const runs = (...keys: string[]) => keys.map((key) => ledger.runs()(key))
+  assert.deepEqual(runs('native:old'), ['before'])
+  assert.equal(ledger.record('native:new'), true)
+  assert.deepEqual(runs('native:old', 'native:new', 'native:none'), ['before', 'open', null])
+  ledger.runsOver(['native:new'])
+  clock.now += 1
+  assert.equal(ledger.record('native:newer'), true)
+  assert.deepEqual(runs('native:old', 'native:new', 'native:newer'), ['before', 'over', 'open'], 'another record keeps what is over')
+  ledger.runBegan('native:new')
+  assert.deepEqual(runs('native:new'), ['open'])
+  // Kept as long as the fires are, and no more of them.
+  ledger.runsOver(['native:newer'])
+  clock.now += 48 * HOUR + 1
+  assert.deepEqual(runs('native:newer'), [null])
+  ledger.runsOver(Array.from({ length: 1100 }, (_, i) => `native:k${i}`))
+  assert.equal(Object.keys(readPrivateJson(path, 1048576).over).length, 1000)
+  // A file that cannot be written never throws: the fire only comes back.
+  const blocked = createFireLedgerOf({ path: join(path, 'x', 'y.json'), now: () => clock.now })
+  blocked.runsOver(['native:z'])
+  blocked.runBegan('native:z')
+  assert.equal(blocked.runs()('native:z'), null)
+})
+
+test('which rows are scheduled fires, and the task each belongs to', () => {
+  const of = (input: Record<string, unknown>) => (privateTurnModule as any).scheduledFireOf(input, () => 'over')
+  const scheduler = (payload: Record<string, unknown>) => ({ senderType: 'system', messageId: 7, eventMeta: { source: 'scheduler', payload } })
+  assert.deepEqual(of(scheduler({ scheduledTaskId: 41, fireId: 'scheduled-wake:41:x' })), { task: 'native:41', run: 'over' })
+  assert.deepEqual(of(scheduler({ scheduled_action_id: 'a0' })), { task: 'n8n:a0', run: 'over' })
+  assert.deepEqual(of(scheduler({ fireId: 'f' })), { task: null, run: 'over' }, 'no task named: it stands for itself alone')
+  assert.equal(of({ senderType: 'user', messageId: 7 }), undefined, 'a person\'s message is not a fire')
+  assert.equal(of({ senderType: 'system', messageId: 7, eventMeta: { source: 'dashboard', payload: { fireId: 'f' } } }), undefined)
 })
