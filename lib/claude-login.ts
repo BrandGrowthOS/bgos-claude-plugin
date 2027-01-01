@@ -183,17 +183,19 @@ export function heartbeatClaudeAccountError(input: {
 }
 
 /**
- * The ONE `lastError`, now with three producers. A refused BGOS credential
+ * The ONE `lastError`, now with four producers. A refused BGOS credential
  * still wins (it explains everything after it); then the Claude account,
  * because a dead login is WHY the session looks deaf, and naming the symptom
- * would bury the cause and its fix.
+ * would bury the cause and its fix; then, for the same reason, a model server
+ * that is off (lib/model-unreachable.ts).
  */
 export function pickAccountAwareLastError(
   authError: { code: string; message: string; at: string } | null,
   accountError: { code: string; message: string; at: string } | null,
+  modelError: { code: string; message: string; at: string } | null,
   unresponsiveError: { code: string; message: string; at: string } | null,
 ): { code: string; message: string; at: string } | null {
-  return authError ?? accountError ?? unresponsiveError
+  return authError ?? accountError ?? modelError ?? unresponsiveError
 }
 
 /**

@@ -49,6 +49,7 @@ function daemon(post: () => Promise<unknown> = async () => ({}), others: string[
     deafProbeSentAt: null,
     deafEscalationDone: false,
     currentAccountError: () => null,
+    currentModelError: () => null,
     USER_ID: OWNER,
     log: () => undefined,
     trackMessageOperation: (op: () => Promise<unknown>) => op(),

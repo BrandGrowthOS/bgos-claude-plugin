@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { MACHINE_ID_RE } from './machine-id.mjs'
+import { MODEL_UNREACHABLE_CODE } from './model-unreachable.ts'
 import { IDENTITY_ROUTES, type ReportedIdentityRoute } from './stand-down-report.ts'
 import { SESSION_STATUS_TICK_MS, sessionStatusDue, sessionStatusSignature } from './session-status.ts'
 import type { SessionStatusReport } from './session-status-contract.ts'
@@ -245,12 +246,17 @@ export function startVersionHeartbeat(deps: {
   // beat carried it again (on 2026-12-07 two of those timed out). A changed
   // login (the owner switched accounts) waited for that beat too, and the
   // server can only offer a restart once it knows the login has room.
-  let takenErrorCode: string | null | undefined
+  // A model server that is off is known by its newest failed turn as well: the
+  // code stands for the whole outage, and the server ends each failed turn by
+  // its own time (BGOS PR #8309).
+  let takenErrorKey: string | null | undefined
   let takenAccountLabel: string | null | undefined
-  const readErrorCode = (): string | null | undefined => {
+  const errorKey = (error: { code?: string; at?: string } | null): string | null =>
+    (error?.code === MODEL_UNREACHABLE_CODE ? `${error.code} ${error.at}` : error?.code) ?? null
+  const readErrorKey = (): string | null | undefined => {
     if (!deps.lastError) return undefined
     try {
-      return deps.lastError()?.code ?? null
+      return errorKey(deps.lastError())
     } catch {
       return undefined
     }
@@ -316,11 +322,11 @@ export function startVersionHeartbeat(deps: {
           lastSentReadiness = JSON.stringify(body.updateReadiness)
         } catch {}
       }
-      let sentErrorCode: string | null | undefined
+      let sentErrorKey: string | null | undefined
       if (deps.lastError) {
         try {
           body.lastError = deps.lastError()
-          sentErrorCode = (body.lastError as { code?: string } | null)?.code ?? null
+          sentErrorKey = errorKey(body.lastError as { code?: string; at?: string } | null)
         } catch {}
       }
       const sentAccountLabel = readAccountLabel()
@@ -330,7 +336,7 @@ export function startVersionHeartbeat(deps: {
       // Recorded only once the server took it, so a failed post is tried
       // again on the next poll instead of waiting for the 6h beat.
       if (declared) lastSentCapabilities = capabilitiesSignature(declared)
-      if (sentErrorCode !== undefined) takenErrorCode = sentErrorCode
+      if (sentErrorKey !== undefined) takenErrorKey = sentErrorKey
       if (sentAccountLabel !== undefined) takenAccountLabel = sentAccountLabel
       if (sessionReport) lastStatusSentSignature = sessionStatusSignature(sessionReport)
     } catch {
@@ -378,8 +384,8 @@ export function startVersionHeartbeat(deps: {
     const capabilitiesChanged = declared !== null && capabilitiesSignature(declared) !== lastSentCapabilities
     // The account verdict or the signed in account the server has not taken
     // yet (a failed immediate beat, a login switched since): within a minute.
-    const code = readErrorCode()
-    const accountVerdictUntaken = code !== undefined && code !== takenErrorCode
+    const key = readErrorKey()
+    const accountVerdictUntaken = key !== undefined && key !== takenErrorKey
     const label = readAccountLabel()
     const loginUntaken = label !== undefined && label !== takenAccountLabel
     if (!readinessChanged && !capabilitiesChanged && !accountVerdictUntaken && !loginUntaken) return
