@@ -574,7 +574,7 @@ test('runWatcher reconcile: an update job leaves every agent it restarts a notic
   for (const id of ['912', '7']) {
     const notice = parseRestartNotice(fs.readFile(`${HOME}/.bgos-agent/${id}/${RESTART_NOTICE_FILE_NAME}`))
     assert.deepEqual(notice, { by: 'watcher', atMs: restartedAt[id], why: 'update' }, `agent ${id}`)
-    assert.match(restartLine(notice), /^\[hoai\] You were restarted by the watcher at \d\d:\d\d UTC to load an update; your conversation continued\.$/)
+    assert.match(restartLine(notice), /^\[hoai\] You were restarted by the watcher at \d\d:\d\d UTC to load an update\.$/)
   }
 })
 

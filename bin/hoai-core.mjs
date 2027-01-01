@@ -160,7 +160,7 @@ import {
   writePrivateText,
 } from '../lib/agent-identity.mjs'
 import { PROBE_TIMEOUT_MS, classifyFlagProbe } from '../lib/claude-binary.mjs'
-import { RESTART_NOTICE_FILE_NAME, restampedRestartNotice } from '../lib/restart-notice.mjs'
+import { RESTART_NOTICE_FILE_NAME, dropUnmadeRestartNotice, launchedRestartNotice, restampedRestartNotice } from '../lib/restart-notice.mjs'
 
 /** Mirror of bgos-pair.mjs FOLDER_PIN_FILE_NAME / agent-credentials.ts
  *  FOLDER_PIN_FILE: the launch-folder pin whose number IS the assistant id. */
@@ -3176,6 +3176,19 @@ export async function superviseClaude(args, opts = {}) {
     if (notice) writeFile(noticePath, notice)
     else removeFile(noticePath)
   }
+  // A restart this launcher does not make: no later session is told it was. One left after that marker is another's.
+  const dropNotice = (markerAtMs) => dropUnmadeRestartNotice({ fs: { readFile, rm: removeFile }, stateDir, markerAtMs })
+  // On Windows the daemon takes a restart this launcher refused over (lib/marker-takeover.mjs TAKEOVER_OFF_ENV turns that off).
+  const daemonTakesOver = platform === 'win32' && String(env.HOAI_MARKER_TAKEOVER ?? '').trim().toLowerCase() !== 'off'
+  /** When the marker of a refused restart was written, until the next claude starts: that one may be the takeover's. */
+  let refusedMarkerAtMs = null
+  // Right before each claude: only the launcher knows whether that one resumes its conversation or starts an empty one.
+  const noticeBeforeLaunch = (launchArgs) => {
+    if (refusedMarkerAtMs !== null) dropNotice(refusedMarkerAtMs)
+    refusedMarkerAtMs = null
+    const notice = launchedRestartNotice(readFile(noticePath), { resumed: launchArgs.includes('--resume') })
+    if (notice) writeFile(noticePath, notice)
+  }
   // How this agent's most recent launch went, for `hoai-agent status`, the
   // WEDGED line and the watcher. Only an unattended launch writes it: a person
   // at a terminal reads the same words on screen.
@@ -3470,7 +3483,11 @@ export async function superviseClaude(args, opts = {}) {
   if (claimed !== 'armed') return claimed
   // A marker left behind by a dead launcher is moot: this launch already
   // starts the newest installed code.
-  if (exists(markerPath)) removeFile(markerPath)
+  if (exists(markerPath)) {
+    const markerAtMs = mtimeMs(markerPath)
+    removeFile(markerPath)
+    dropNotice(markerAtMs)
+  }
   print(`[hoai] restart supervisor armed for assistant ${id}`)
   // If this launcher's own loop ever stops while it holds the claim and its
   // claude is gone, the watchdog releases the claim and ends it (agent 867).
@@ -3921,6 +3938,7 @@ export async function superviseClaude(args, opts = {}) {
       }
       // Read before the spawn: whatever daemon the beacon names now is not this launch's.
       const staleBeaconPid = unattended ? (parseChannelBeacon(readFile(beaconPath))?.pid ?? null) : null
+      noticeBeforeLaunch(currentArgs)
       // Every candidate claude reaches the account watch below, which is set up once this call has returned.
       let onChild = null
       const exited = spawnSupervised(
@@ -4273,8 +4291,9 @@ export async function superviseClaude(args, opts = {}) {
           if (!decision.allow) {
             exhausted = true
             // That restart is not made, so a later start may not speak its notice. On Windows the daemon takes the
-            // restart over (lib/marker-takeover.mjs), and its notice with it.
-            if (platform !== 'win32') removeFile(noticePath)
+            // restart over, and its notice with it; a claude that starts before it does is not that restart's.
+            if (daemonTakesOver) refusedMarkerAtMs = markerAtMs ?? now()
+            else removeFile(noticePath)
             print(
               `[hoai] restart marker ignored: ${MAX_RELAUNCHES_PER_WINDOW} relaunches in the ` +
                 'last hour. Not relaunching again within the hour; exit and run hoai to pick up the update sooner.',

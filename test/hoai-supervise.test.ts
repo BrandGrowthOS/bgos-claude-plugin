@@ -19,6 +19,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
+import { parseRestartNotice, restartLine } from '../lib/restart-notice.mjs'
 import {
   EXIT_ALREADY_SUPERVISED,
   MARKER_POLL_MS,
@@ -591,7 +592,8 @@ test('superviseClaude: a marker that waited names the restart by the moment it i
   const t0 = Date.parse('2026-12-08T10:00:00Z')
   // The notice and its marker were written together, 40 minutes before the launcher could act on them.
   const asked = t0 - 40 * 60_000
-  assert.deepEqual(await noticeAfterMarker(t0, noticeAt(asked), asked + 1_000), { by: 'owner', at: new Date(t0).toISOString() })
+  const left = await noticeAfterMarker(t0, noticeAt(asked), asked + 1_000) as { by: string; at: string }
+  assert.deepEqual([left.by, left.at], ['owner', new Date(t0).toISOString()])
 })
 
 test('superviseClaude: a marker nobody signed never speaks for whoever asked for an earlier restart', async () => {
@@ -672,6 +674,75 @@ test('superviseClaude: a saved brain starts a fresh chat, so no notice says the 
   assert.equal(h.files.has(NOTICE_PATH), false)
   h.spawns[1]!.exit(0)
   assert.equal(await done, 0)
+})
+
+const transcriptOf = (id: string) => `${POSIX_HOME}/.claude/projects/-agents-athena/${id}.jsonl`
+/** What the daemon of the launch that is up now would tell its session (lib/restart-notice.mjs). */
+const toldBy = (h: ReturnType<typeof loopHarness>) => restartLine(parseRestartNotice(h.files.get(NOTICE_PATH)))
+const T_RESTART = Date.parse('2026-12-08T10:00:00Z')
+const WHO_AND_WHEN = '[hoai] You were restarted by the owner at 10:00 UTC'
+
+/** The owner's restart by marker, up to the launch it makes. */
+async function ownersRestart(h: ReturnType<typeof loopHarness>): Promise<void> {
+  await waitUntil(() => h.spawns.length === 1, 'first spawn')
+  h.files.set(NOTICE_PATH, noticeAt(T_RESTART))
+  h.mtimes.set(MARKER_PATH, T_RESTART)
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.spawns.length === 2, 'relaunch after marker')
+}
+
+test('superviseClaude: "your conversation continued" is said only to a session started with --resume; an empty one is told who and when', async () => {
+  for (const resumable of [true, false]) {
+    const h = loopHarness({ now: () => T_RESTART, listProcesses: () => [] })
+    const done = h.run(BASE_ARGS)
+    if (resumable) h.files.set(transcriptOf(UUIDS[0]!), '{}')
+    await ownersRestart(h)
+    assert.equal(h.spawns[1]!.args.includes('--resume'), resumable)
+    assert.equal(toldBy(h), resumable ? `${WHO_AND_WHEN}; your conversation continued.` : `${WHO_AND_WHEN}.`)
+    h.spawns[1]!.exit(0)
+    assert.equal(await done, 0)
+  }
+})
+
+test('superviseClaude: a rejected resume that comes back as a brand new session is told who and when, and no history', async () => {
+  const h = loopHarness({ now: () => T_RESTART, listProcesses: () => [] })
+  const done = h.run(BASE_ARGS)
+  h.files.set(transcriptOf(UUIDS[0]!), '{}')
+  await ownersRestart(h)
+  h.spawns[1]!.exit(1)
+  await waitUntil(() => h.spawns.length === 3, 'the fresh retry')
+  assert.deepEqual(h.spawns[2]!.args.slice(-2), ['--session-id', UUIDS[1]])
+  assert.equal(toldBy(h), `${WHO_AND_WHEN}.`)
+  h.spawns[2]!.exit(0)
+  assert.equal(await done, 0)
+})
+
+test('superviseClaude: a launcher started by the restart itself (a task, a service) says on its first launch whether the chat continued', async () => {
+  for (const resumable of [true, false]) {
+    const h = loopHarness({ now: () => T_RESTART + 5_000, listProcesses: () => [] })
+    h.files.set(SESSION_ID_PATH, UUIDS[4]!)
+    if (resumable) h.files.set(transcriptOf(UUIDS[4]!), '{}')
+    h.files.set(NOTICE_PATH, noticeAt(T_RESTART))
+    const done = h.run(BASE_ARGS)
+    await waitUntil(() => h.spawns.length === 1, 'first spawn')
+    assert.equal(toldBy(h), resumable ? `${WHO_AND_WHEN}; your conversation continued.` : `${WHO_AND_WHEN}.`)
+    h.spawns[0]!.exit(0)
+    assert.equal(await done, 0)
+  }
+})
+
+test('superviseClaude: a restart a dead launcher never made is swept with its notice; the notice of a later restart stays', async () => {
+  for (const [noticeAtMs, stays] of [[T_RESTART - 1_000, false], [T_RESTART + 60_000, true]] as const) {
+    const h = loopHarness({ now: () => T_RESTART + 61_000, listProcesses: () => [] })
+    h.files.set(MARKER_PATH, '{}')
+    h.mtimes.set(MARKER_PATH, T_RESTART)
+    h.files.set(NOTICE_PATH, noticeAt(noticeAtMs))
+    const done = h.run(BASE_ARGS)
+    await waitUntil(() => h.spawns.length === 1, 'first spawn')
+    assert.equal(h.files.has(NOTICE_PATH), stays)
+    h.spawns[0]!.exit(0)
+    assert.equal(await done, 0)
+  }
 })
 
 test('superviseClaude: a stale marker from a dead launcher is swept, never acted on', async () => {

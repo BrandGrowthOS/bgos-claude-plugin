@@ -12066,6 +12066,8 @@ const groupSummaries = createGroupSummaryQueue({
 // that does not go out puts it back. Nothing is posted to chat.
 const restartLineSlot = createRestartLineSlot()
 let takenRestartNotice: ReturnType<typeof takeRestartNotice> = null
+/** One `ps` of up to 5 s, and only while there is a notice whose claude's start could not be read. */
+const RESTART_NOTICE_RETRY_MS = 10_000
 /**
  * The permission prompts group lanes raised, by request id: their verdict goes
  * to the lane, and only while the prompt's own reservation still holds the id.
@@ -18052,14 +18054,14 @@ const updateRpc = new UpdateRpcHandler({
     }
   },
   // The restart line (lib/restart-notice.mjs) for the session this restart brings up. A hook registration's restart is
-  // nobody's order: it only hands on the notice this session took and no card has told yet, with the time that notice
-  // has. Dated now, it would name the owner for a restart the owner did not ask for.
+  // nobody's order: it only hands on the notice this session took and no card has told yet. Left now, with this
+  // restart's marker, and carrying the time of the restart it tells of: that one is what the owner asked for.
   leaveRestartNotice: (why) => {
     const stateDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (!stateDir) return () => {}
     const untold = why ? null : restartLineSlot.pending() ? takenRestartNotice : null
-    const notice = why ? { by: 'hoai', why } : untold
-    return leaveRestartNotice({ stateDir, notice, atMs: untold?.atMs ?? Date.now(), markerPath: pathJoin(stateDir, RESTART_MARKER_FILE_NAME) })
+    const notice = why ? { by: 'hoai', why } : untold && { ...untold, restartedAtMs: untold.restartedAtMs ?? untold.atMs }
+    return leaveRestartNotice({ stateDir, notice, atMs: Date.now(), markerPath: pathJoin(stateDir, RESTART_MARKER_FILE_NAME) })
   },
   setDrainMode: setUpdateDrainMode,
   requestHeartbeat: () => versionHeartbeat?.sendNow(),
@@ -22843,20 +22845,32 @@ async function main(): Promise<void> {
     // The restart line (lib/restart-notice.mjs): whoever restarted this agent on purpose left a notice beside its
     // state. Taken once, by the pairing lock holder on its first arm, before the boot sweep can send the first card.
     const restartNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
-    takenRestartNotice = restartNoticeDir
-      ? takeRestartNotice({
-          stateDir: restartNoticeDir,
-          bootedAtMs: DAEMON_START_MS,
-          claudeStartedAtMs: () => {
-            if (process.platform !== 'win32') return agentClaudeStartedAtMs(Date.now())
-            return agentClaudePid() === null ? null : claudeAncestorStartedAtMs
-          },
-        })
-      : null
-    if (takenRestartNotice) {
-      restartLineSlot.set(restartLine(takenRestartNotice))
-      log(`restart line: ${takenRestartNotice.by} restarted this agent at ${new Date(takenRestartNotice.atMs).toISOString()}; the first card says so`)
+    let restartNoticeUnread = false
+    const lookForRestartNotice = (): void => {
+      restartNoticeUnread = false
+      if (!restartNoticeDir) return
+      const taken = takeRestartNotice({
+        stateDir: restartNoticeDir,
+        bootedAtMs: DAEMON_START_MS,
+        claudeStartedAtMs: () => {
+          const startedAtMs = process.platform !== 'win32' ? agentClaudeStartedAtMs(Date.now()) : agentClaudePid() === null ? null : claudeAncestorStartedAtMs
+          restartNoticeUnread = startedAtMs === null
+          return startedAtMs
+        },
+      })
+      if (!taken) return
+      takenRestartNotice = taken
+      restartLineSlot.set(restartLine(taken))
+      log(`restart line: ${taken.by} restarted this agent at ${new Date(taken.restartedAtMs ?? taken.atMs).toISOString()}; the first card says so`)
     }
+    lookForRestartNotice()
+    // There is a notice, and a busy computer did not say when this claude started: asked again until it does or a card
+    // has gone out, since a later card is not the first.
+    const restartNoticeRetry = setInterval(() => {
+      if (!restartNoticeUnread || restartLineSlot.cardPassed()) return clearInterval(restartNoticeRetry)
+      if (lockHeld && channelArmed) lookForRestartNotice()
+    }, RESTART_NOTICE_RETRY_MS)
+    restartNoticeRetry.unref()
     // The pairing lock refresh, the poll tick's FIRST step (see the tick), as
     // its own step so the email download keepalive (emailFilesKeepalive) runs
     // the very same refresh, throttle and stand-down while a download holds

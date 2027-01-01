@@ -191,7 +191,8 @@ async function withWorld(run: (backend: Backend, rig: Rig) => Promise<void>): Pr
 }
 
 const TOLD = 'You were restarted'
-const noticeAt = (atMs: number, by = 'owner') => JSON.stringify({ by, at: new Date(atMs).toISOString() })
+/** As the launcher leaves it for a claude it starts with --resume; `resumed` null: nobody said how that claude was started. */
+const noticeAt = (atMs: number, by = 'owner', resumed: boolean | null = true) => JSON.stringify({ by, at: new Date(atMs).toISOString(), ...(resumed === null ? {} : { resumed }) })
 const lineAt = (atMs: number) => `[hoai] You were restarted by the owner at ${new Date(atMs).toISOString().slice(11, 16)} UTC; your conversation continued.`
 
 test('after the owner\'s Restart, the first message over the socket reaches the session with the restart line in front; the next one does not', OPTS, async () => {
@@ -214,6 +215,24 @@ test('after the owner\'s Restart, the first message over the socket reaches the 
       await daemon.stop()
     }
   })
+})
+
+test('a session that started empty, or that nobody says was resumed, is told who restarted it and when, and no history', OPTS, async () => {
+  for (const resumed of [false, null]) {
+    await withWorld(async (backend, rig) => {
+      const pressedAt = Date.now() - 5_000
+      writeFileSync(rig.notice, noticeAt(pressedAt, 'owner', resumed))
+      const daemon = await startDaemon(rig)
+      try {
+        await waitFor(() => backend.connected() > 0, 'the socket')
+        const first = await cardFor(backend, daemon, 101, 'were you restarted?')
+        const line = `[hoai] You were restarted by the owner at ${new Date(pressedAt).toISOString().slice(11, 16)} UTC.`
+        assert.ok(first.content.startsWith(`${line}\n\n`), first.content)
+      } finally {
+        await daemon.stop()
+      }
+    })
+  }
 })
 
 test('a message that waited through the restart arrives over the poll: the first card carries the line, the next does not', OPTS, async () => {
@@ -273,6 +292,31 @@ test('a claude whose start cannot be read may be the old one: no line, and the n
       const first = await cardFor(backend, daemon, 101, 'hello')
       assert.equal(first.content.includes(TOLD), false, first.content)
       assert.equal(existsSync(rig.notice), true)
+      // The first card has gone: a start that reads now is too late for this session.
+      rig.claudeUpFor('00:03')
+      await sleep(12_000)
+      const second = await cardFor(backend, daemon, 102, 'and now?')
+      assert.equal(second.content.includes(TOLD), false, second.content)
+      assert.equal(existsSync(rig.notice), true)
+    } finally {
+      await daemon.stop()
+    }
+  })
+})
+
+test('a claude whose start can be read only a little later: the first card after that carries the line', OPTS, async () => {
+  await withWorld(async (backend, rig) => {
+    const pressedAt = Date.now() - 5_000
+    writeFileSync(rig.notice, noticeAt(pressedAt))
+    rig.claudeUpFor('')
+    const daemon = await startDaemon(rig)
+    try {
+      await waitFor(() => backend.connected() > 0, 'the socket')
+      assert.equal(existsSync(rig.notice), true, 'not read on the first arm')
+      rig.claudeUpFor('00:03')
+      await waitFor(() => !existsSync(rig.notice), 'the daemon to look again')
+      const first = await cardFor(backend, daemon, 101, 'were you restarted?')
+      assert.ok(first.content.startsWith(`${lineAt(pressedAt)}\n\n`), first.content)
     } finally {
       await daemon.stop()
     }

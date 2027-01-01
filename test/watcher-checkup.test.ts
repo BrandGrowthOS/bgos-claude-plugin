@@ -2480,7 +2480,7 @@ const daemonTakes = (fs: MemoryFs, bootedAtMs: number) =>
     bootedAtMs,
     claudeStartedAtMs: () => bootedAtMs,
     now: () => bootedAtMs,
-    fs: { readFile: (p: string) => fs.readFile(p), unlink: (p: string) => { if (!fs.files.has(p)) throw new Error('ENOENT'); fs.rm(p) } },
+    fs: { readFile: (p: string) => fs.readFile(p), unlink: (p: string) => { if (!fs.files.has(p)) throw new Error('ENOENT'); fs.rm(p) }, mtimeMs: (p: string) => fs.stat(p)?.mtimeMs ?? null },
   })
 
 test('restart line: the owner Restart leaves "restarted by the owner" for the session it resumes, once', async () => {
@@ -2497,7 +2497,7 @@ test('restart line: the owner Restart leaves "restarted by the owner" for the se
   assert.deepEqual(notice, { by: 'owner', atMs: T0 }, 'written at the restart, before the hand over')
   // The new daemon boots after it and takes it: the line, then nothing for any later boot.
   const taken = daemonTakes(fs, clock.now())
-  assert.equal(restartLine(taken), '[hoai] You were restarted by the owner at 12:00 UTC; your conversation continued.')
+  assert.equal(restartLine(taken), '[hoai] You were restarted by the owner at 12:00 UTC.')
   assert.equal(daemonTakes(fs, clock.now() + MIN), null)
 })
 
@@ -2546,7 +2546,7 @@ test('restart line: the Helper check up restart says "restarted by the Helper"',
   assert.equal(notice?.by, 'helper')
   assert.equal(notice?.why, undefined, 'a running session restarted: no why')
   assert.ok(notice!.atMs >= T0 && notice!.atMs <= clock.now())
-  assert.match(restartLine(daemonTakes(fs, clock.now())), /^\[hoai\] You were restarted by the Helper at 12:00 UTC; your conversation continued\.$/)
+  assert.match(restartLine(daemonTakes(fs, clock.now())), /^\[hoai\] You were restarted by the Helper at 12:00 UTC\.$/)
 })
 
 test('restart line: the Helper starting a dead session says it had stopped', async () => {

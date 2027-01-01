@@ -17,7 +17,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -70,6 +71,7 @@ class Disk {
         this.renames.push([from, to])
         return 'ok'
       },
+      unlink: (p: string) => this.files.delete(p),
     }
   }
 }
@@ -533,6 +535,101 @@ test('controller: the spawn throwing is logged, nothing is claimed, and it never
   assert.equal(calls, 1)
   assert.ok(h.logs.some((l) => l.startsWith('restart takeover: HANDOFF DID NOT START (EACCES)')), h.logs.join('\n'))
   assert.deepEqual(h.disk.renames, [])
+})
+
+// -- the restart line of a restart nobody makes (lib/restart-notice.mjs) ----------------------------------
+
+const NOTICE = `${STATE}\\restart-notice.json`
+const noticeAt = (atMs: number) => JSON.stringify({ by: 'owner', at: new Date(atMs).toISOString() })
+const fullLedger = (now: number) =>
+  JSON.stringify({ schemaVersion: 1, takeovers: [1, 2, 3].map((i) => ({ at: new Date(now - i * 60_000).toISOString(), kind: 'stranded', markerMtimeMs: i })) })
+
+/** The owner asked (the notice, then its marker); `swallowed`: the launcher deletes the marker unread two seconds later. */
+function asked(h: ReturnType<typeof controller>, swallowed = false) {
+  h.c.start()
+  h.disk.put(NOTICE, noticeAt(h.clock.now))
+  h.write()
+  h.c.tick('watch-named')
+  if (!swallowed) return
+  h.clock.now += 2_000
+  h.disk.files.delete(MARKER)
+}
+
+test('restart line: a restart the cap refuses leaves no notice, so a later crash is not told as "restarted by the owner"', () => {
+  for (const swallowed of [false, true]) {
+    const h = controller()
+    h.disk.put(LEDGER, fullLedger(h.clock.now), h.clock.now - 60_000)
+    asked(h, swallowed)
+    h.run(20_000)
+    assert.ok(h.logs.some((l) => l.includes('REFUSED (loop guard)')), h.logs.join('\n'))
+    assert.equal(h.disk.files.has(NOTICE), false, `swallowed: ${swallowed}`)
+  }
+})
+
+test('restart line: the cap never takes the notice of a later restart', () => {
+  const h = controller()
+  h.disk.put(LEDGER, fullLedger(h.clock.now), h.clock.now - 60_000)
+  asked(h, true)
+  const later = noticeAt(h.clock.now + 5_000)
+  h.disk.put(NOTICE, later)
+  h.run(20_000)
+  assert.ok(h.logs.some((l) => l.includes('REFUSED (loop guard)')), h.logs.join('\n'))
+  assert.equal(h.disk.files.get(NOTICE)?.text, later)
+})
+
+test('restart line: every other end of a restart this daemon was the last to make takes the notice too', () => {
+  const ends: Record<string, [Record<string, any>, (h: ReturnType<typeof controller>) => void]> = {
+    'HANDOFF DID NOT START': [{ spawnHelper: () => { throw new Error('EACCES') } }, () => {}],
+    no_live_hoai_launcher: [{}, (h) => h.alive.delete(LAUNCHER_PID)],
+    ledger_unreadable: [{}, (h) => h.disk.put(LEDGER, 'junk', h.clock.now)],
+  }
+  for (const [said, [over, before]] of Object.entries(ends)) {
+    const h = controller(over)
+    before(h)
+    asked(h)
+    h.run(20_000)
+    assert.ok(h.logs.some((l) => l.includes(said)), `${said}: ${h.logs.join('\n')}`)
+    assert.equal(h.disk.files.has(NOTICE), false, said)
+  }
+})
+
+test('restart line: a refusal because somebody else has that restart leaves the notice to them', () => {
+  const ends: Record<string, [boolean, (h: ReturnType<typeof controller>) => void, ((h: ReturnType<typeof controller>) => void)?]> = {
+    passive: [false, (h) => h.setActive(false)],
+    handoff_in_progress: [false, (h) => { h.alive.add(90009); h.disk.put(LOCK, JSON.stringify({ pid: 90009, at: new Date(h.clock.now).toISOString() })) }],
+    already_taken_over: [false, (h) => h.disk.put(LEDGER, JSON.stringify({ schemaVersion: 1, takeovers: [{ at: new Date(h.clock.now).toISOString(), kind: 'stranded', markerMtimeMs: h.clock.now }] }))],
+    launcher_changed: [false, () => {}, (h) => h.disk.put(SUPERVISOR, SUP_RAW.replace('relaunch"', 'relaunch","x"'))],
+    launcher_relaunched: [true, () => {}, (h) => h.disk.put(LAUNCH, '{"cwd":"C:\\\\agents\\\\vera"}', h.clock.now)],
+  }
+  for (const [said, [swallowed, before, after]] of Object.entries(ends)) {
+    const h = controller()
+    before(h)
+    asked(h, swallowed)
+    after?.(h)
+    h.run(20_000)
+    assert.ok(h.logs.some((l) => l.includes(`: ${said}`)), `${said}: ${h.logs.join('\n')}`)
+    assert.equal(h.disk.files.has(NOTICE), true, said)
+  }
+})
+
+test('restart line: the daemon\'s own file access on a real disk can take the notice away', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'takeover-notice-'))
+  try {
+    const nowMs = Date.now()
+    const at = (name: string) => join(dir, name)
+    writeFileSync(at('supervisor.json'), SUP_RAW)
+    writeFileSync(at('launch.json'), '{}')
+    writeFileSync(at('restart-takeovers.json'), fullLedger(nowMs))
+    writeFileSync(at('restart-notice.json'), noticeAt(nowMs - 1_000))
+    writeFileSync(at('restart-requested.json'), '{}')
+    const h = controller({ stateDir: dir, bootAtMs: nowMs - 120_000, fs: m().nodeTakeoverFs() })
+    h.at(nowMs)
+    h.run(20_000)
+    assert.ok(h.logs.some((l) => l.includes('REFUSED (loop guard)')), h.logs.join('\n'))
+    assert.equal(existsSync(at('restart-notice.json')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('controller: a daemon that boots after a takeover never acts on what is left on disk', () => {

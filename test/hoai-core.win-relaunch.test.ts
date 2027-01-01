@@ -35,6 +35,7 @@ import assert from 'node:assert/strict'
 
 import * as core from '../bin/hoai-core.mjs'
 import { extractLoginSignal } from '../lib/claude-login.ts'
+import { parseRestartNotice, restartLine } from '../lib/restart-notice.mjs'
 import { scratchDir } from './helpers/scratch-dirs.ts'
 
 const { FOLDER_PIN_FILE, LAUNCH_STATUS_FILE_NAME, MAX_RELAUNCHES_PER_WINDOW, RESTART_MARKER_FILE_NAME, SESSION_ID_FILE_NAME, sessionTranscriptPath, superviseClaude } = core
@@ -331,6 +332,68 @@ test('a restart the launcher does not make on Windows keeps its notice: the daem
   h.files.set(MARKER_PATH, '{}')
   await waitUntil(() => h.prints.some((line) => line.includes('restart marker ignored')), 'the cap')
   assert.equal(h.files.has(notice), true)
+  await h.end()
+})
+
+const NOTICE_PATH = `${STATE_DIR}\\restart-notice.json`
+const ownersNotice = (atMs: number) => JSON.stringify({ by: 'owner', at: new Date(atMs).toISOString() })
+
+/** The launcher up to the restart its cap refuses, with the owner's notice beside that marker; then how many launches. */
+async function refusedAtCap(h: ReturnType<typeof harness>): Promise<number> {
+  for (let n = 1; n <= MAX_RELAUNCHES_PER_WINDOW; n += 1) {
+    await launched(h, n)
+    h.files.set(MARKER_PATH, '{}')
+  }
+  await launched(h, MAX_RELAUNCHES_PER_WINDOW + 1)
+  h.files.set(NOTICE_PATH, ownersNotice(T0))
+  h.files.set(MARKER_PATH, '{}')
+  await waitUntil(() => h.prints.some((line) => line.includes('restart marker ignored')), 'the cap')
+  return MAX_RELAUNCHES_PER_WINDOW + 1
+}
+
+test('a crash right after a refused restart on Windows, before the daemon took that restart over, is not told as the owner\'s', async () => {
+  const h = harness()
+  const n = await refusedAtCap(h)
+  h.claudes[n - 1]!.end(1, null)
+  await launched(h, n + 1)
+  assert.equal(h.files.has(NOTICE_PATH), false)
+  await h.end()
+})
+
+test('the takeover of a refused restart, which ends claude under a --keep-alive launcher, keeps its notice', async () => {
+  const h = harness()
+  const n = await refusedAtCap(h)
+  // The helper dates it by the moment it ends claude (lib/restart-handoff.mjs).
+  h.files.set(NOTICE_PATH, ownersNotice(T0 + 20_000))
+  h.clock.now = T0 + 20_000
+  h.claudes[n - 1]!.end(1, null)
+  await launched(h, n + 1)
+  assert.equal(h.files.has(NOTICE_PATH), true)
+  await h.end()
+})
+
+test('with the takeover turned off on this computer nobody makes a refused restart, so its notice goes', async () => {
+  const h = harness({ env: { ...SUPERVISED, HOAI_MARKER_TAKEOVER: 'off' } })
+  await refusedAtCap(h)
+  assert.equal(h.files.has(NOTICE_PATH), false)
+  await h.end()
+})
+
+test('once a session of this restart started empty, a later resume does not say that the conversation continued', async () => {
+  const h = harness()
+  await launched(h, 1)
+  h.files.set(NOTICE_PATH, ownersNotice(T0))
+  h.mtimes.set(MARKER_PATH, T0)
+  h.files.set(MARKER_PATH, '{}')
+  await launched(h, 2)
+  assert.deepEqual(sessionArgsOf(h.claudes[1]!), ['--session-id', PIN])
+  // That session wrote its first lines, then ended before its daemon took the notice.
+  h.files.set(transcript(PIN), '{}')
+  h.clock.now += HEALTHY_MS + 1
+  h.claudes[1]!.end(1, null)
+  await launched(h, 3)
+  assert.deepEqual(sessionArgsOf(h.claudes[2]!), ['--resume', PIN])
+  assert.equal(restartLine(parseRestartNotice(h.files.get(NOTICE_PATH))).includes('conversation'), false)
   await h.end()
 })
 

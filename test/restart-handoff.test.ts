@@ -495,6 +495,52 @@ test('restart line: the restart it makes keeps the notice of whoever asked, by t
   assert.equal(none.files.has(NOTICE), false, 'a marker nobody signed: no line')
 })
 
+test('restart line: a restart the helper gives up on leaves no notice, whatever stopped it', async () => {
+  const NOTICE = `${STATE}\\restart-notice.json`
+  const notice = JSON.stringify({ by: 'owner', at: new Date(T0 - 21_000).toISOString() })
+  const ends: Record<string, (w: ReturnType<typeof world>) => void> = {
+    lock_unavailable: (w) => { w.deps.fs.openExclusive = () => 'error' },
+    ledger_unreadable: (w) => w.put(LEDGER, 'junk', T0),
+    process_list_failed: (w) => { w.deps.listProcesses = async () => ({ ok: false, error: 'timed out' }) },
+    not_our_launcher: (w) => w.put(SUPERVISOR, 'junk'),
+    another_session_running: (w) => { w.procs.push({ pid: 5151, ppid: 4000, startedAtMs: T0 - 1_000, command: `claude --resume ${PIN}` }) },
+    no_way_back: (w) => { w.deps.listAgents = () => [] },
+    daemon_lost_pairing_lock: (w) => w.put(`${CREDS}.lock`, JSON.stringify({ pid: 12345, heartbeatAt: T0 })),
+    session_changed: (w) => { w.deps.readLauncherProcesses = (pids: number[]) => new Map(pids.map((pid) => [pid, { command: 'claude', startedAtMs: T0 }])) },
+    marker_busy: (w) => { w.deps.fs.rename = () => 'busy' },
+    ledger_unwritable: (w) => { w.deps.fs.writeAtomic = () => false },
+    // These two come after the notice was given the time of the restart.
+    kill_failed: (w) => { w.deps.kill = () => { throw Object.assign(new Error('no'), { code: 'EPERM' }) } },
+    session_did_not_end: (w) => { w.deps.kill = () => true },
+  }
+  for (const [outcome, before] of Object.entries(ends)) {
+    const w = world()
+    w.put(NOTICE, notice)
+    before(w)
+    assert.equal((await run(w)).outcome, outcome)
+    assert.equal(w.files.has(NOTICE), false, `${outcome}: a crash within 15 minutes would be told as the owner's restart`)
+  }
+})
+
+test('restart line: the notice stays when another has that restart, or when claude was ended for it', async () => {
+  const NOTICE = `${STATE}\\restart-notice.json`
+  const notice = JSON.stringify({ by: 'owner', at: new Date(T0 - 21_000).toISOString() })
+  const ends: Record<string, (w: ReturnType<typeof world>) => void> = {
+    another_handoff_running: (w) => { const alive = w.deps.pidAlive; w.deps.pidAlive = (pid: number) => pid === 90009 || alive(pid); w.put(LOCK, JSON.stringify({ pid: 90009, at: new Date(T0).toISOString() })) },
+    already_taken_over: (w) => w.put(LEDGER, JSON.stringify({ schemaVersion: 1, takeovers: [{ at: new Date(T0 - 1_000).toISOString(), kind: 'stranded', markerMtimeMs: T0 - 20_000 }] })),
+    claimed_by_other: (w) => { w.files.delete(MARKER) },
+    // claude is gone and only its daemon lingers: whoever starts next comes after the owner's restart.
+    session_did_not_end: (w) => { w.deps.kill = (pid: number) => { w.remove(pid); return true } },
+  }
+  for (const [outcome, before] of Object.entries(ends)) {
+    const w = world()
+    w.put(NOTICE, notice)
+    before(w)
+    assert.equal((await run(w)).outcome, outcome)
+    assert.equal(w.files.has(NOTICE), true, outcome)
+  }
+})
+
 test('restart line: a marker nobody signed never speaks for whoever asked for an earlier restart', async () => {
   const NOTICE = `${STATE}\\restart-notice.json`
   const helper = (atMs: number) => JSON.stringify({ by: 'helper', at: new Date(atMs).toISOString() })
@@ -511,6 +557,13 @@ test('restart line: a marker nobody signed never speaks for whoever asked for an
   newer.put(NOTICE, helper(T0 - 80_000))
   assert.equal((await run(newer, { markerMtimeMs: T0 - 79_000 })).outcome, 'restarted')
   assert.equal(newer.files.has(NOTICE), false)
+  // And when the restart ends right after that claim, the notice left with the claimed marker goes with it.
+  const unwritable = world()
+  unwritable.put(MARKER, MARKER_TEXT, T0 - 1_000)
+  unwritable.put(NOTICE, helper(T0 - 2_000))
+  unwritable.deps.fs.writeAtomic = () => false
+  assert.equal((await run(unwritable, { markerMtimeMs: T0 - 79_000 })).outcome, 'ledger_unwritable')
+  assert.equal(unwritable.files.has(NOTICE), false)
 })
 
 test('the same marker twice (already in the ledger) is refused; a stale marker (written before the daemon) is never claimed', async () => {

@@ -101,6 +101,20 @@ test('the restart marker taken back: that one file, and a removal that fails say
   assert.equal(m.removeRestartMarker({ stateDir: STATE, fs: { remove: () => { throw new Error('EBUSY') } } }), false)
 })
 
+test('a restart taken back with its marker takes its notice too (the restart line), never that of a later restart', () => {
+  const m = need()
+  const at = (ms: number) => JSON.stringify({ by: 'hoai', at: new Date(ms).toISOString(), why: 'update' })
+  const left = (noticeAtMs: number, goes = true) => {
+    const files = new Map([[`${STATE}/restart-requested.json`, '{}'], [`${STATE}/restart-notice.json`, at(noticeAtMs)]])
+    const fs = { readFile: (p: string) => files.get(p) ?? null, mtimeMs: (p: string) => (files.has(p) ? NOW : null), remove: (p: string) => goes && files.delete(p) }
+    assert.equal(m.removeRestartMarker({ stateDir: STATE, fs }), goes)
+    return files.has(`${STATE}/restart-notice.json`)
+  }
+  assert.equal(left(NOW - 1_000), false)
+  assert.equal(left(NOW + 60_000), true)
+  assert.equal(left(NOW - 1_000, false), true, 'the marker is still there, and so is its restart')
+})
+
 test('the unattended inputs: this HOME\'s tmux sockets, run.sh, launch-status and run-agent.vbs as read now', () => {
   const fs = memFs({
     [`${STATE}/launch-status`]: { text: 'outcome=live at=2026-10-28T09:00:05Z\n', mtimeMs: NOW - 170 * MIN },

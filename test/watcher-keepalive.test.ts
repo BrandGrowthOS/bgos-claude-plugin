@@ -3022,7 +3022,7 @@ test('restart line: the sweep restarting an idle agent onto an installed update 
   assert.deepEqual(report.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
   const notice = parseRestartNotice(fs.files.get(NOTICE_912) ?? null)
   assert.deepEqual(notice, { by: 'watcher', atMs: T0, why: 'update' })
-  assert.equal(restartLine(notice), `[hoai] You were restarted by the watcher at ${new Date(T0).toISOString().slice(11, 16)} UTC to load an update; your conversation continued.`)
+  assert.equal(restartLine(notice), `[hoai] You were restarted by the watcher at ${new Date(T0).toISOString().slice(11, 16)} UTC to load an update.`)
 })
 
 test('restart line: the sweep upgrading a generation 1 supervisor (a reinstall that restarts the agent) leaves the same notice', async () => {
@@ -3221,7 +3221,7 @@ test('restart line (deafwatch): a deaf channel the sweep restarts is told the wa
   assert.ok(notice, 'the session the restart brings up is told it was restarted')
   assert.deepEqual({ by: notice.by, why: notice.why }, { by: 'watcher', why: undefined })
   assert.ok(notice.atMs > T0 && notice.atMs <= clock.now(), 'stamped at the restart')
-  assert.match(restartLine(notice), /^\[hoai\] You were restarted by the watcher at \d\d:\d\d UTC; your conversation continued\.$/)
+  assert.match(restartLine(notice), /^\[hoai\] You were restarted by the watcher at \d\d:\d\d UTC\.$/)
 })
 
 test('deafwatch review F5: a channel that comes back after each restart and dies again is ONE episode: three restarts, then failed attempts_exhausted, never a restart every 30 min for ever', async () => {

@@ -8,6 +8,7 @@
  * own restart) leaves ~/.bgos-agent/<id>/restart-notice.json first; the daemon the restart brings up
  * takes it once, and the first channel card it sends carries ONE line:
  *   "[hoai] You were restarted by <the owner | the Helper | the watcher> at <HH:MM> UTC; your conversation continued."
+ * Its last words are there only for a claude the hoai launcher says it started with --resume.
  * A start nobody asked for (a first start, a crash relaunch by the launcher or the service) leaves no
  * file, so it adds nothing. A watcher start of an agent that had stopped says so ("after your session
  * stopped"). Nothing is posted to chat: the line is in the card the session reads, not a message.
@@ -64,6 +65,7 @@ function memoryTake(fs: ReturnType<typeof memoryFs>, bootedAtMs = BOOT, claudeSt
         if (!fs.files.has(p)) throw new Error(`ENOENT: ${p}`)
         fs.rm(p)
       },
+      mtimeMs: (p: string) => fs.stat(p)?.mtimeMs ?? null,
     },
   })
 }
@@ -71,21 +73,26 @@ function memoryTake(fs: ReturnType<typeof memoryFs>, bootedAtMs = BOOT, claudeSt
 // -- the line ---------------------------------------------------------------------------------------
 
 test('the line names who restarted the agent and when, in UTC, and says the conversation continued', () => {
-  assert.equal(restartLine({ by: 'owner', atMs: AT }), '[hoai] You were restarted by the owner at 14:02 UTC; your conversation continued.')
-  assert.equal(restartLine({ by: 'helper', atMs: AT }), '[hoai] You were restarted by the Helper at 14:02 UTC; your conversation continued.')
-  assert.equal(restartLine({ by: 'watcher', atMs: AT }), '[hoai] You were restarted by the watcher at 14:02 UTC; your conversation continued.')
+  assert.equal(restartLine({ by: 'owner', atMs: AT, resumed: true }), '[hoai] You were restarted by the owner at 14:02 UTC; your conversation continued.')
+  assert.equal(restartLine({ by: 'helper', atMs: AT, resumed: true }), '[hoai] You were restarted by the Helper at 14:02 UTC; your conversation continued.')
+  assert.equal(restartLine({ by: 'watcher', atMs: AT, resumed: true }), '[hoai] You were restarted by the watcher at 14:02 UTC; your conversation continued.')
   // The watcher (or a Helper or owner start) that found the session already stopped says so; an
   // update restart says why.
   assert.equal(
-    restartLine({ by: 'watcher', atMs: AT, why: 'stopped' }),
+    restartLine({ by: 'watcher', atMs: AT, why: 'stopped', resumed: true }),
     '[hoai] You were restarted by the watcher at 14:02 UTC after your session stopped; your conversation continued.',
   )
   assert.equal(
-    restartLine({ by: 'watcher', atMs: AT, why: 'update' }),
+    restartLine({ by: 'watcher', atMs: AT, why: 'update', resumed: true }),
     '[hoai] You were restarted by the watcher at 14:02 UTC to load an update; your conversation continued.',
   )
   // Midnight and single digits are zero padded.
-  assert.match(restartLine({ by: 'owner', atMs: Date.parse('2026-11-14T00:05:00.000Z') }), / at 00:05 UTC;/)
+  assert.match(restartLine({ by: 'owner', atMs: Date.parse('2026-11-14T00:05:00.000Z'), resumed: true }), / at 00:05 UTC;/)
+})
+
+test('a session nobody knows was resumed is told who and when, and nothing about its conversation', () => {
+  assert.equal(restartLine({ by: 'owner', atMs: AT }), '[hoai] You were restarted by the owner at 14:02 UTC.')
+  assert.equal(restartLine({ by: 'hoai', atMs: AT, why: 'update', resumed: false }), '[hoai] You were restarted by HOAI at 14:02 UTC to load an update.')
 })
 
 test('one line, no em or en dash, and nothing for a notice that is not one', () => {
@@ -146,7 +153,7 @@ test('RED 1: a restart notice yields the line once, then never again', () => {
 
   // The daemon's slot: the first card takes the line, every later card goes out as it was.
   const slot = createRestartLineSlot()
-  slot.set(restartLine(notice))
+  slot.set(restartLine({ ...notice!, resumed: true }))
   const first = { content: 'hello from the owner', meta: { chat_id: '41', message_id: '7' } }
   const step = applyRestartLine(first, slot)
   assert.ok(step)
@@ -185,7 +192,7 @@ test('RED 3: the card meta stays all strings, with nothing added and nothing tak
 
 test('a card that did not go out puts the line back for the next one', () => {
   const slot = createRestartLineSlot()
-  slot.set(restartLine({ by: 'owner', atMs: AT }))
+  slot.set(restartLine({ by: 'owner', atMs: AT, resumed: true }))
   const step = applyRestartLine({ content: 'lost', meta: {} }, slot)
   assert.ok(step)
   assert.equal(slot.pending(), false)
@@ -197,6 +204,13 @@ test('a card that did not go out puts the line back for the next one', () => {
   // A restore after the line went out on another card adds nothing twice.
   step!.restore()
   assert.equal(slot.pending(), false)
+})
+
+test('the slot knows that a card has gone by: a line found later than the first card is too late', () => {
+  const slot = createRestartLineSlot()
+  assert.equal(slot.cardPassed(), false)
+  assert.equal(applyRestartLine({ content: 'hello', meta: {} }, slot), null)
+  assert.equal(slot.cardPassed(), true)
 })
 
 test('a card without text content is left alone and keeps the line for the next card', () => {
@@ -225,6 +239,21 @@ test('a stale notice (a restart that never happened) is removed and says nothing
   assert.equal(fs.files.has(NOTICE), false)
 })
 
+test('a restart whose marker still waits was not made yet: a session that starts meanwhile (a crash) is told nothing, and the notice waits with its marker', () => {
+  const marker = `${STATE_DIR}/restart-requested.json`
+  const taken = (markerAtMs: number, bootedAtMs = BOOT) => {
+    const fs = memoryFs({})
+    writeRestartNotice({ fs, stateDir: STATE_DIR, by: 'owner', atMs: AT })
+    fs.writeFile(marker, '{}')
+    fs.touch(marker, markerAtMs)
+    return [memoryTake(fs, bootedAtMs)?.by ?? null, fs.files.has(NOTICE)]
+  }
+  assert.deepEqual(taken(AT + 20), [null, true])
+  assert.deepEqual(taken(AT + 20, AT + RESTART_NOTICE_MAX_AGE_MS + 60_000), [null, true], 'the launcher dates it again when it makes that restart')
+  // Another restart's marker, left on disk by a launcher long gone, holds nothing back.
+  assert.deepEqual(taken(AT - 60 * 60_000), ['owner', false])
+})
+
 test('a notice dated in the future is nobody\'s: removed, so no later start speaks it', () => {
   const fs = memoryFs({})
   writeRestartNotice({ fs, stateDir: STATE_DIR, by: 'helper', atMs: BOOT + 10 * 60_000 })
@@ -241,7 +270,7 @@ test('two daemons racing: only the one whose remove succeeds tells its session',
     stateDir: STATE_DIR,
     bootedAtMs: BOOT,
     claudeStartedAtMs: () => BOOT,
-    fs: { readFile: () => text, unlink: () => { throw new Error('ENOENT') } },
+    fs: { readFile: () => text, unlink: () => { throw new Error('ENOENT') }, mtimeMs: () => null },
   })
   assert.equal(loser, null)
 })
@@ -267,9 +296,9 @@ test('a plain reconnect: a claude that was running before the restart was asked 
 })
 
 test('the line says onto what: another Claude login, an update of HOAI itself, the way back from one', () => {
-  assert.equal(restartLine({ by: 'helper', atMs: AT, why: 'login' }), '[hoai] You were restarted by the Helper at 14:02 UTC to use another Claude login; your conversation continued.')
-  assert.equal(restartLine({ by: 'hoai', atMs: AT, why: 'update' }), '[hoai] You were restarted by HOAI at 14:02 UTC to load an update; your conversation continued.')
-  assert.equal(restartLine({ by: 'hoai', atMs: AT, why: 'rollback' }), '[hoai] You were restarted by HOAI at 14:02 UTC to undo an update; your conversation continued.')
+  assert.equal(restartLine({ by: 'helper', atMs: AT, why: 'login', resumed: true }), '[hoai] You were restarted by the Helper at 14:02 UTC to use another Claude login; your conversation continued.')
+  assert.equal(restartLine({ by: 'hoai', atMs: AT, why: 'update', resumed: true }), '[hoai] You were restarted by HOAI at 14:02 UTC to load an update; your conversation continued.')
+  assert.equal(restartLine({ by: 'hoai', atMs: AT, why: 'rollback', resumed: true }), '[hoai] You were restarted by HOAI at 14:02 UTC to undo an update; your conversation continued.')
 })
 
 test('a restart that waited is told by the time it was made; what is no notice stays none', () => {
