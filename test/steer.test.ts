@@ -453,7 +453,7 @@ test('server.ts routes poll, stream and ws delivery through the steer gate', () 
   assert.match(server, /steer: compactTarget !== null,\n  \}\)/, 'boot catalog advertises steer with the tmux target')
   // The owner model and effort control's lock is part of it (lib/model-effort-control.ts).
   assert.match(server, /injectionBusy: \(\): boolean => compactInFlight \|\| goalInjectionsInFlight > 0 \|\| modelEffortControl\.busy,/)
-  assert.match(server, /dialogOpen: pendingPermissions\.size > 0,/)
+  assert.match(server, /dialogOpen: pendingPermissions\.size > 0 \|\| accountQuestionWaits\(\),/)
   assert.match(
     server,
     /otherChatTurn: turnChat\.live\(\) && \(turnChat\.current\(Date\.now\(\)\)\?\.chatId \?\? input\.chatId\) !== input\.chatId,/,
