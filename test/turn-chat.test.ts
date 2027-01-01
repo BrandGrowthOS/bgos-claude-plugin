@@ -20,6 +20,7 @@ import {
   DELIVERED_MATCH_CHARS,
   DELIVERED_MIN_CHARS,
   DELIVERED_RING_LIMIT,
+  LAST_DELIVERY_LIMIT,
   TURN_CHAT_STALE_MS,
   createTurnChatTracker,
   deliveredNeedle,
@@ -199,4 +200,37 @@ test('deliveredRecently answers only for a chat this daemon delivered to, or who
   tracker.end(now + 10 * TURN_CHAT_STALE_MS)
   assert.equal(tracker.deliveredRecently('12', now + 10 * TURN_CHAT_STALE_MS + 1000), true, 'the turn that just ended')
   assert.equal(tracker.deliveredRecently('', now), false)
+})
+
+// THE AGE OF THE LAST MESSAGE A TURN TOOK (review of plugin #560). The host
+// tells HOAI how long ago it got the newest message from the ending turn's
+// chat, a message folded into the running turn included, so the server can
+// tell this turn's end from the late end of an earlier one.
+test('the last delivery to a chat is remembered, one folded into a live turn included', () => {
+  const tracker = createTurnChatTracker()
+  assert.equal(tracker.lastDeliveredAt('7'), null)
+  tracker.note({ chatId: 7, kind: 'user', text: 'On it, looking now', now: 1_000 })
+  tracker.beginTurn({ chatId: '7', now: 1_100 })
+  // A second message in the same chat while the turn runs: the turn takes it.
+  tracker.note({ chatId: '7', kind: 'user', text: 'and the second one', now: 5_000 })
+  // Another chat's delivery moves nothing for chat 7.
+  tracker.note({ chatId: '8', kind: 'peer', now: 6_000 })
+  assert.equal(tracker.lastDeliveredAt('7'), 5_000)
+  assert.equal(tracker.lastDeliveredAt(7), 5_000)
+  assert.equal(tracker.lastDeliveredAt('8'), 6_000)
+  assert.equal(tracker.lastDeliveredAt('9'), null)
+  assert.equal(tracker.lastDeliveredAt(''), null)
+})
+
+test('the last delivery memory is bounded, the oldest chat goes first', () => {
+  const tracker = createTurnChatTracker()
+  tracker.note({ chatId: 'first', kind: 'user', now: 1 })
+  for (let i = 0; i < LAST_DELIVERY_LIMIT; i++) tracker.note({ chatId: `c${i}`, kind: 'user', now: 2 + i })
+  assert.equal(tracker.lastDeliveredAt('first'), null)
+  assert.equal(tracker.lastDeliveredAt(`c${LAST_DELIVERY_LIMIT - 1}`), 1 + LAST_DELIVERY_LIMIT)
+  // A chat that speaks again moves to the newest end and is kept.
+  tracker.note({ chatId: 'c0', kind: 'user', now: 10_000 })
+  tracker.note({ chatId: 'new', kind: 'user', now: 10_001 })
+  assert.equal(tracker.lastDeliveredAt('c0'), 10_000)
+  assert.equal(tracker.lastDeliveredAt('c1'), null)
 })
