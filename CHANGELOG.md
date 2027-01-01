@@ -4,7 +4,7 @@ Notable changes to the HOAI Claude Code plugin.
 
 ## 0.92.99
 
-An agent that finished its answer with only a reaction, or with nothing at all, no longer shows as working in the app until the next message comes in. At the end of every answer the Helper now tells HOAI which chat that answer was in, so HOAI ends the working line there. It waits for the agent's last card to finish writing first, so a card that lands late cannot turn the working line back on. It sends nothing while a card stays open for a helper agent that is still working, and nothing when it cannot tell which chat the answer was in. A server without this support ignores it.
+An agent that finished its answer with only a reaction, or with nothing at all, no longer shows as working in the app until the next message comes in. At the end of every answer the Helper now tells HOAI which chat that answer was in, so HOAI ends the working line there. It waits for the agent's last card to finish writing first, so a card that lands late cannot turn the working line back on. It also says how long ago the last message of that answer came in, a message sent while the agent was already answering included, so HOAI can tell this answer's end from a late end of an earlier one. It sends nothing while a card stays open for a helper agent that is still working, and nothing when it cannot tell which chat the answer was in. A server without this support ignores it.
 
 ## 0.92.90
 

@@ -15,12 +15,19 @@
  *    child agent still working ends nothing (the agent is still working);
  *    an unattributed turn ends nothing (a guess would end the wrong chat);
  *  - server.ts sends it from finishHookTurn, after the final card write, for
- *    every path out of that function, the no card turn included.
+ *    every path out of that function, the no card turn included;
+ *  - with it, how long ago the host got the last message that turn took
+ *    (turnLastMessageAgeMs), one folded into the running turn included.
+ *    Without the age the server reads an end that arrives after a reply and
+ *    a newer message as late, and the agent stays "working".
  *
  * Mutations that make this file fail (run by hand when the module changes):
  *  M1 turnEndBody drops the keepCard check: "a card kept for a working child".
  *  M2 finishHookTurn sends the turn end before the card write (or inside the
  *     card path only): "server.ts sends the turn end after the card, always".
+ *  M3 turnEndBody drops the age: "the age of the last message rides along".
+ *  M4 the age is read after endHookTurn, or counted at turn end rather than at
+ *     the send: "server.ts sends the turn end after the card, always".
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -45,6 +52,18 @@ test('an unattributed turn, or a chat id that is no chat, ends nothing', () => {
   }
 })
 
+test('the age of the last message the turn took rides along', () => {
+  assert.deepEqual(turnEndBody('4242', false, 14_900), { turnEndedChatId: 4242, turnLastMessageAgeMs: 14_900 })
+  assert.deepEqual(turnEndBody('4242', false, 0), { turnEndedChatId: 4242, turnLastMessageAgeMs: 0 })
+  assert.deepEqual(turnEndBody('4242', false, 4_900.6), { turnEndedChatId: 4242, turnLastMessageAgeMs: 4_901 })
+  // No age known, or none that is a length of time: the end goes out alone,
+  // and the server falls back to its timeout.
+  for (const age of [null, undefined, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.deepEqual(turnEndBody('4242', false, age), { turnEndedChatId: 4242 }, String(age))
+  }
+  assert.equal(turnEndBody('4242', true, 100), null)
+})
+
 test('server.ts sends the turn end after the card, always', () => {
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'server.ts'), 'utf8')
   const start = src.indexOf('async function finishHookTurn(')
@@ -53,13 +72,18 @@ test('server.ts sends the turn end after the card, always', () => {
   // The turn_end effect still runs finishHookTurn and nothing else: the send
   // lives inside it, so no caller can skip it.
   assert.match(src, /case 'turn_end': \{\n\s*void finishHookTurn\(effect\.keepCard\)\n\s*break/)
-  // The attributed chat is read BEFORE the turn is cleared, and never from
-  // hookChatId's fallback guess.
-  const readAt = body.indexOf('const ended = turnEndBody(endingTurn?.chatId ?? null, keepCard)')
+  // The attributed chat, and when its last message came in, are read BEFORE
+  // the turn is cleared, and never from hookChatId's fallback guess.
   const currentAt = body.indexOf('const endingTurn = turnChat.current(Date.now())')
+  const takenAt = body.indexOf('const lastTakenAt = endingTurn === null ? null : turnChat.lastDeliveredAt(endingTurn.chatId)')
   const clearAt = body.indexOf('endHookTurn(keepCard)')
-  assert.ok(currentAt >= 0 && readAt > currentAt && clearAt > readAt, 'the chat is read, then the turn is cleared')
+  assert.ok(currentAt >= 0 && takenAt > currentAt && clearAt > takenAt, 'the chat and its last message are read, then the turn is cleared')
   const sendFn = body.slice(body.indexOf('const sendTurnEnd'), body.indexOf('for (const due of endTurnPlanVerifiers('))
+  // The age is counted at the send, so the card write's time is in it.
+  assert.match(
+    sendFn,
+    /const ended = turnEndBody\(endingTurn\?\.chatId \?\? null, keepCard, lastTakenAt === null \? null : Date\.now\(\) - lastTakenAt\)/,
+  )
   assert.match(sendFn, /bgosPatch\(`assistants\/\$\{ASSISTANT_ID\}\/status`, ended\)/)
   assert.doesNotMatch(sendFn, /hookChatId\(\)/)
   // Every way out reaches the send: the no card turn's early return, and the

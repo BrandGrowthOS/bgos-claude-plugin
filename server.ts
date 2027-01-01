@@ -12626,8 +12626,15 @@ async function finishHookTurn(keepCard: boolean): Promise<void> {
   // out on every way out, AFTER the card's last write, so a running card
   // landing late can never mark the agent working again. Best effort, like
   // every hook write.
-  const ended = turnEndBody(endingTurn?.chatId ?? null, keepCard)
+  //
+  // WITH HOW LONG AGO ITS LAST MESSAGE CAME IN (review of #560): the server
+  // tells this turn's end from the late end of an earlier one by it. The time
+  // is read now, before the clear, so a message landing during the card write
+  // is not counted as taken; the age is counted at the send, so the write's
+  // own time is in it.
+  const lastTakenAt = endingTurn === null ? null : turnChat.lastDeliveredAt(endingTurn.chatId)
   const sendTurnEnd = (): void => {
+    const ended = turnEndBody(endingTurn?.chatId ?? null, keepCard, lastTakenAt === null ? null : Date.now() - lastTakenAt)
     if (ended === null) return
     bgosPatch(`assistants/${ASSISTANT_ID}/status`, ended).catch((err) => {
       log(`hook rail: turn end not sent: ${err}`)

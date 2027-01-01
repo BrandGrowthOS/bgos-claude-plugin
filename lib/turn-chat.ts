@@ -54,6 +54,12 @@ export const DELIVERED_MATCH_CHARS = 40
  * exactly the failure the proof exists to prevent.
  */
 export const DELIVERED_MIN_CHARS = 8
+/**
+ * How many chats' last delivery times are remembered. Bounded, oldest chat
+ * first: an agent in more chats than this at once ends a turn in one it has
+ * forgotten only after 256 others spoke since, and then sends no age.
+ */
+export const LAST_DELIVERY_LIMIT = 256
 
 /** Whitespace and case are not evidence; the words are. */
 export function normalizeDeliveredText(text: unknown): string {
@@ -113,6 +119,13 @@ export interface TurnChatTracker {
    * only for such a chat, so an ask naming any other chat gets nothing.
    */
   deliveredRecently(chatId: string, now: number): boolean
+  /**
+   * When the newest delivery to this chat arrived, on this host's clock, or
+   * null when none is remembered. A message noted while a turn runs in the
+   * same chat is one that turn takes, so at Stop this is the last message the
+   * ending turn took (the server's turnLastMessageAgeMs, review of #560).
+   */
+  lastDeliveredAt(chatId: string | number): number | null
 }
 
 export function createTurnChatTracker(): TurnChatTracker {
@@ -123,6 +136,8 @@ export function createTurnChatTracker(): TurnChatTracker {
   let live = false
   /** Delivered texts, oldest first. */
   const ring: Array<{ needle: string; record: TurnChatRecord }> = []
+  /** Each chat's newest delivery time. A Map keeps insertion order, oldest first. */
+  const lastAt = new Map<string, number>()
 
   const fresh = (record: TurnChatRecord | null, now: number): TurnChatRecord | null => {
     if (record === null) return null
@@ -150,6 +165,9 @@ export function createTurnChatTracker(): TurnChatTracker {
         kind,
       }
       pending = record
+      lastAt.delete(id)
+      lastAt.set(id, at)
+      while (lastAt.size > LAST_DELIVERY_LIMIT) lastAt.delete(lastAt.keys().next().value as string)
       const needle = deliveredNeedle(text)
       if (needle !== null) {
         ring.push({ needle, record })
@@ -191,6 +209,11 @@ export function createTurnChatTracker(): TurnChatTracker {
       if (turn !== null && turn.chatId === id && (live || fresh(turn, now) !== null)) return true
       if (pending !== null && pending.chatId === id && fresh(pending, now) !== null) return true
       return ring.some((entry) => entry.record.chatId === id && fresh(entry.record, now) !== null)
+    },
+    lastDeliveredAt(chatId) {
+      const id = String(chatId ?? '').trim()
+      if (!id) return null
+      return lastAt.get(id) ?? null
     },
     end(now) {
       live = false
