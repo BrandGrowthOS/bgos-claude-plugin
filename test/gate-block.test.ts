@@ -2825,7 +2825,7 @@ test('round 8: the reviews\' probes press nothing and are reported: round 5\'s b
   assert.deepEqual(told(control), ['live', 'trust', D + E], 'the recorded home folder screen itself: Down, Enter on Yes')
 })
 
-test('round 8: rvacctscreen7\'s fuzz, a row under, after a blank or in place of every row of every recorded screen, reads none', async () => {
+test('round 8: rvacctscreen7\'s fuzz, a row under, after a blank or in place of every row of every recorded screen, reads none', MANY_RUNS, async () => {
   if (!tclBin) return requireExpect()
   const cases: { name: string; gate: string; cols: number; folder: string; raw: string; original: string }[] = []
   for (const f of knownFrames()) {
@@ -2890,7 +2890,7 @@ function r8RandomRow(next: () => number, neighbours: string[]): string {
   return row.trim() ? row : R8_ROW
 }
 
-test('round 8 fuzz: one random row added to each known screen, at every row, never reads (so never presses)', async () => {
+test('round 8 fuzz: one random row added to each known screen, at every row, never reads (so never presses)', MANY_RUNS, async () => {
   if (!tclBin) return requireExpect()
   let seed = 20_261
   const next = () => (seed = (seed * 48271) % 2147483647)

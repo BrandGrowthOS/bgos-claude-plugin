@@ -583,6 +583,7 @@ async function daemonLook(name: string, home: string = scratchDir(name)) {
     channelArmed: true,
     lockHeld: true,
     updateDrainMode: false,
+    accountQuestionWaits: () => false,
     hookTurn: emptyTurn(),
     liveSessionId: SESSION,
     hookLineAt: null,
@@ -671,13 +672,14 @@ for (const [why, stoodDown] of [
   ['lost the agent\'s lock to another daemon', { lockHeld: false }],
   ['is not delivering on the channel', { channelArmed: false }],
   ['is draining for an update', { updateDrainMode: true }],
+  ['waits for its owner to say which Claude account to go on with', { accountQuestionWaits: () => true }],
 ] as const) {
   test(`server.ts: a daemon that ${why} wakes nobody and spends nothing: the daemon that holds the channel does`, async () => {
     const d = await daemonLook(`limit-wake-gate-${Object.keys(stoodDown)[0]}`)
     d.signIn(FIRST)
     d.look(null, SEEN_AT - 60_000)
     d.look({ atMs: LIMIT_AT }, SEEN_AT - 30_000)
-    const holding = { lockHeld: d.daemon.lockHeld, channelArmed: d.daemon.channelArmed, updateDrainMode: d.daemon.updateDrainMode }
+    const holding = { lockHeld: d.daemon.lockHeld, channelArmed: d.daemon.channelArmed, updateDrainMode: d.daemon.updateDrainMode, accountQuestionWaits: d.daemon.accountQuestionWaits }
     Object.assign(d.daemon, stoodDown)
     d.signIn(SECOND)
     d.look({ atMs: LIMIT_AT }, SEEN_AT)
