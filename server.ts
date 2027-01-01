@@ -245,12 +245,14 @@ import {
   EMAIL_KEEP_UNREAD_TOOL_DECLS,
   EMAIL_TOOL_DECLS,
   agentEmailCallerHeaders,
+  createEmailSortSwitch,
   emailCallRefusal,
   emailSendFilesGetNoCard,
   emailSendPreflight,
   emailToolNeedsTurn,
   emailTurnRefusalText,
   handleEmailKeepUnread,
+  handleEmailSort,
   handleEmailTool,
   type EmailSendBasis,
   type EmailSendGo,
@@ -1895,6 +1897,16 @@ let cachedCapabilities: ServedCapabilities | null = null
 // owner's turn and treats an unstamped voice card as it always did. Off at boot, off when the fetch fails, and read
 // again on every socket connect, since the switch only changes with a backend restart.
 const serverQuiet = createServerQuietSwitch({ log })
+// email_sort is offered only while the server's capabilities reply says it sorts email (lib/agent-email-tools.ts).
+// Claude Code asks for its tools before the first reply lands, so it is told when the list changes; before it has
+// connected there is nobody to tell, and its first ask reads the live list.
+const emailSort = createEmailSortSwitch({
+  changed: () => {
+    log(`email sort: the server ${emailSort.on() ? 'sorts email, so email_sort is offered' : 'does not sort email, so email_sort is not offered'}`)
+    if (mcp.getClientVersion()) mcp.sendToolListChanged().catch((err) => log(`email sort: the tool list change was not told: ${err}`))
+  },
+})
+const EMAIL_SORT_TOOLS_LISTED = emailSort.tools
 /** Read the switch again, off on any failure. Never throws, never holds the caller. */
 let capabilityRead = 0
 function refreshServerQuietTurn(): void {
@@ -1906,6 +1918,7 @@ function refreshServerQuietTurn(): void {
       data = await bgosGetCapped(capabilitiesFetchPath(RUNNING_VERSION ?? '0.0.0', []), CAPABILITIES_FETCH_MAX_BYTES, STARTUP_WARMUP_TIMEOUT_MS)
     } catch { /* Off: a server that cannot be asked has not said on. */ }
     serverQuiet.note(data)
+    emailSort.note(data)
     if (read === capabilityRead && connectionId && connectionId === realtimeSocket?.id) skillSaves.advertise(data)
   })()
 }
@@ -2173,6 +2186,7 @@ async function loadServedCapabilities(): Promise<ServedCapabilities> {
     }
     cachedCapabilities = pickCapabilities(data, declared)
     serverQuiet.note(data)
+    emailSort.note(data)
     log(
       `Capability canon ready: v${cachedCapabilities.version} ` +
         `(${cachedCapabilities.text.length} chars) [source=${cachedCapabilities.source}]`,
@@ -3845,7 +3859,8 @@ const mcp = new Server(
   mcpServerInfo(RUNNING_VERSION),
   {
     capabilities: {
-      tools: {},
+      // The list can change: email_sort appears once the server says it sorts email.
+      tools: { listChanged: true },
       experimental: {
         'claude/channel': {},
         'claude/channel/permission': {},
@@ -4415,6 +4430,14 @@ const mcp = new Server(
       'reason in your own words, at most 200 characters; your owner sees Kept for',
       'you: <reason>, and it stays unread until they open it. Reading or keeping an',
       'email never changes what you may send.',
+      'When you watch your email for your owner (a wake says new email arrived at',
+      'your address and to sort it) and `email_sort` is in your tools, sort each',
+      'delivered email with it, once per email, instead of telling your owner',
+      'about it: reply when your owner must answer, time_sensitive for a deadline,',
+      'receipt, booking, newsletter, notice or routine for mail that needs',
+      'nothing, spam, or fraud for phishing (it blocks the sender). Use notify for',
+      'other mail only when your owner asked to hear about every email. The server',
+      'tells your owner, so write nothing about a sorted email in any chat.',
       '',
       '## Another Agent In A Group (sender_type room_agent, NOT a person)',
       '',
@@ -7294,6 +7317,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // Keep an email unread for the owner with a short reason they see (lib/agent-email-tools.ts). Admitted in the
     // email's own turn: no private gate and no send turn, since it never sends anything.
     ...EMAIL_KEEP_UNREAD_TOOL_DECLS,
+    // Sort a watched email, listed only while the server says it sorts email (empty otherwise).
+    ...EMAIL_SORT_TOOLS_LISTED,
   ],
 }))
 
@@ -7513,7 +7538,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       const text = !PRIVATE_HOOK.registered && lockHeld ? PRIVATE_HOOK_MISSING_REFUSAL : String((err as Error).message)
       return Promise.resolve({ content: [{ type: 'text' as const, text }], isError: true })
     }
-  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply', 'list_peers'].includes(req.params.name)) {
+  } else if (['call_owner', 'list_chats', 'create_mission', 'tick_mini_goal', 'set_mission_goals', 'add_mission_goals', 'cancel_mission_goal', 'set_goal_working', 'set_goal_waiting', 'complete_mission', 'email_keep_unread', 'email_sort', 'send_to_peer', 'add_to_meeting', 'complete_peer_thread', 'peer_status', 'meeting_reply', 'reply', 'list_peers'].includes(req.params.name)) {
     // Known main and group chats keep their ordinary reply unless a peer or meeting record names the chat.
     const ordinaryReply = replyAuth?.ok &&
       (mainChatIds.includes(replyAuth.chatId) || groupChatIds.has(replyAuth.chatId)) &&
@@ -10245,6 +10270,15 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         assistantId: ASSISTANT_ID,
         // Whose turn it is (the turn aware admission above), so the server can refuse a shared person without email.
         turnHeaders: privateCall!.headers,
+      })
+
+    case 'email_sort':
+      return handleEmailSort(rawArgs, {
+        post: (path, body, headers) => bgosPost(path, body, { headers }),
+        assistantId: ASSISTANT_ID,
+        // Only the owner's turns may sort: the server refuses a turn that names a shared person.
+        turnHeaders: privateCall!.headers,
+        supported: emailSort.on(),
       })
 
     default:

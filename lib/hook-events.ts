@@ -405,6 +405,7 @@ export const OWN_MCP_TOOLS = [
   'email_draft',
   'email_send',
   'email_keep_unread',
+  'email_sort',
   'boards_list',
   'boards_describe',
   'boards_create',
