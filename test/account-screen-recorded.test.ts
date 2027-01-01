@@ -10,6 +10,7 @@
  *   test/fixtures/trust-widths-2.1.353.json        Claude Code 2.1.353 live after its trust screen, 80 columns
  *   test/fixtures/gate-paints.json                  the 2.1.352 account and confirm screens, 120 columns
  */
+import { keyOf } from './helpers/tmux-key.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -106,9 +107,9 @@ async function drive(steps: ReturnType<typeof buildInterruptSteps>, pane: string
       const shownNow = withDraft(pane, draft)
       const run = async (argv: string[]) => {
         if (argv.includes('capture-pane')) return shownNow
-        sent.push(argv.at(-1)!)
-        if (argv.includes('-l')) draft = argv.at(-1)!
-        else if (argv.at(-1) === 'Enter') draft = ''
+        sent.push(keyOf(argv))
+        if (argv.includes('-l')) draft = keyOf(argv)
+        else if (keyOf(argv) === 'Enter') draft = ''
         return ''
       }
       await guardedTmux(step.argv, run, model ? { approvedPane: shownNow } : step.expected)
@@ -352,7 +353,7 @@ async function keysSent(steps: ReturnType<typeof buildInterruptSteps>, pane: str
     for (const step of steps) {
       await guardedTmux(step.argv, async (argv: string[]) => {
         if (argv.includes('capture-pane')) return pane
-        sent.push(argv.at(-1)!)
+        sent.push(keyOf(argv))
         return ''
       }, model ? { approvedPane: pane } : step.expected)
     }
@@ -582,7 +583,7 @@ test('rvplug533 1: a running turn redraws its spinner between the two reads, and
     let reads = 0
     await guardedTmux(escape!.argv, async (argv) => {
       if (argv.includes('capture-pane')) return ++reads === 1 ? turn : second
-      sent.push(argv.at(-1)!)
+      sent.push(keyOf(argv))
       return ''
     }, escape!.expected).catch(() => {})
     return { sent, reads }

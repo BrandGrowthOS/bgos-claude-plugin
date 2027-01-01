@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { keyOf } from './helpers/tmux-key.ts'
 
 import {
   GOAL_CONDITION_MAX,
@@ -28,11 +29,6 @@ import {
 } from '../lib/compact-inject.ts'
 
 // ── Allow-list structure ─────────────────────────────────────────────────────
-
-/** What one tmux command of guardedTmux puts into the pane: typed text, or the one key tmux sends in the step that looks once more. */
-function keyOf(argv: readonly string[]): string {
-  return /^send-keys -t \S+ (\S+)$/.exec(argv.at(-2)!)?.[1] ?? argv.at(-1)!
-}
 
 test('allow-list is frozen and contains exactly the known fixed literals', () => {
   assert.ok(Object.isFrozen(INJECTABLE_LITERALS))

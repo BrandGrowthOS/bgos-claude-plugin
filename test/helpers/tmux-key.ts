@@ -26,3 +26,9 @@ export function rowOn(pane: string, pattern: string): number {
   const found = new RegExp(parts.join(''), 'u')
   return pane.split('\n').findIndex((line) => found.test(line.trimEnd())) + 1
 }
+
+/** What one tmux command of guardedTmux puts into the pane: typed text, or the one key tmux sends in the step that looks once more
+ *  (lib/compact-inject.ts untilQuestion). */
+export function keyOf(argv: readonly string[]): string {
+  return /^send-keys -t \S+ (\S+)$/.exec(argv.at(-2)!)?.[1] ?? argv.at(-1)!
+}
