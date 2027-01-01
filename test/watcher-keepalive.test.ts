@@ -911,6 +911,7 @@ test('restart: idle + update_pending => restart through the canonical service, t
   // An update restart is stamped on its own field; the recovery stamp is untouched.
   assert.equal(saved.agents['912'].lastUpdateRestartAt, new Date(T0).toISOString())
   assert.equal(saved.agents['912'].lastRestartAt, undefined)
+  assert.equal('updateRestartNotSentAt' in saved.agents['912'], false, 'it went out: no mark of one that may not have')
   assert.deepEqual(rec.kills, [])
   // The job bin/bgos-agent installs now carries this HOME's id (board row d6198bb6): the same
   // restart, read back and kicked under that label.
@@ -1283,6 +1284,7 @@ test('state (F8): an act is persisted BEFORE its verify, so a watcher killed mid
     // The update restart's own stamp, which the next update restart waits its 30 min on.
     assert.equal(saved.agents?.['912']?.lastUpdateRestartAt, new Date(T0).toISOString())
     assert.equal(saved.agents?.['912']?.target, '0.62.1')
+    assert.equal('updateRestartNotSentAt' in saved.agents['912'], false, 'on disk as gone out, also when the Helper is stopped during the verify')
   } finally {
     release()
     await running
@@ -1302,6 +1304,27 @@ test('state (F8): a throw during verify still counts the attempt (counted before
   const saved = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!)
   assert.equal(saved.agents['912'].attempts, 1)
   assert.equal(saved.agents['912'].lastUpdateRestartAt, new Date(T0).toISOString())
+  assert.equal('updateRestartNotSentAt' in saved.agents['912'], false, 'the restart itself went out before that')
+})
+
+test('state: a restart is marked as not known to have gone out from before the act, so a throw in it, or a Helper killed in it, never leaves a time that reads as a restart that brought a new session', async () => {
+  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const rec = recorder({ ps: IDLE_PS })
+  let during: any = null
+  const { ctx } = ctxFor(fs, rec, fakeClock(), {
+    exec: async (file: string, args: string[], o: any) => {
+      if (file === 'launchctl' && args[0] === 'kickstart') {
+        during = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912']
+        throw new Error('boom')
+      }
+      return rec.exec(file, args, o)
+    },
+  })
+  const report = await runKeepAliveSweep(ctx as any)
+  assert.equal(report.agents[0].state, 'failed')
+  assert.deepEqual([during.lastUpdateRestartAt, during.updateRestartNotSentAt], [new Date(T0).toISOString(), new Date(T0).toISOString()], 'on disk before the act')
+  const saved = JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912']
+  assert.deepEqual([saved.lastUpdateRestartAt, saved.updateRestartNotSentAt], [new Date(T0).toISOString(), new Date(T0).toISOString()])
 })
 
 test('state (F8): a supervisor install is on disk BEFORE it runs, so a watcher killed mid install waits out the retry hour instead of installing again at once', async () => {
@@ -4667,6 +4690,15 @@ test('update deadline: a deadline restart whose command fails gives the computer
   const report = await runKeepAliveSweep(w.ctx as any)
   assert.equal(report.agents[0].state, 'failed', JSON.stringify(rowsOf(report)))
   assert.match(String(report.agents[0].reason), /restart_failed/)
+  // Stamped before the act, so the failure is marked with that very time: the limit watch never takes it for a restart
+  // that brought a new session, and the mark stays when a later sweep moves the record on.
+  const keptNow = () => JSON.parse(w.fs.files.get(`${HOME}/.bgos-agent/watcher/keepalive-state.json`)!).agents['912']
+  const failedAt = keptNow().lastUpdateRestartAt
+  assert.equal(typeof failedAt, 'string')
+  assert.equal(keptNow().updateRestartNotSentAt, failedAt)
+  await runKeepAliveSweep(w.ctx as any)
+  assert.notEqual(keptNow().state, 'failed')
+  assert.deepEqual([keptNow().lastUpdateRestartAt, keptNow().updateRestartNotSentAt], [failedAt, failedAt])
   const record = JSON.parse(w.fs.files.get(idleRecordAt()) ?? 'null')
   assert.equal(record?.state, 'no_authority', 'the attempt is on the record as failed')
   assert.deepEqual(record?.attempts?.map((a: any) => a.outcome), ['requested', 'no_authority'])
@@ -4852,4 +4884,31 @@ test('an idle update restart reads the session again after its last await: a tur
     assert.ok(reads >= 2, `${label}: read again (${reads})`)
     assert.equal(kicks(w.rec), 0, label)
   }
+})
+
+// -- The account question is its owner's (data_plugin_accountscreen) ---------------------------------
+
+test('no update, no upgrade and no deaf restart ends a session that stands on the account question: it waits, and goes ahead once the question is answered', async () => {
+  const stop = `${HOME}/.bgos-agent/912/account-stop.json`
+  const body = JSON.stringify({ schemaVersion: 1, key: 'a'.repeat(32), claudePid: 5912, login: null, source: null, actionable: false, sessionId: null, sessionGeneration: null, frame: null, validFrom: T0 })
+  const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
+  const rec = recorder({ ps: IDLE_PS })
+  const clock = fakeClock()
+  answerProbes(fs, clock, ['912'])
+  const { ctx } = ctxFor(fs, rec, clock)
+  for (const [name, set, clear] of [
+    ['a stop', () => fs.writeFile(stop, body), () => fs.rm(stop)],
+    ['a stop nobody can read', () => fs.writeFile(stop, '{'), () => fs.rm(stop)],
+    ['a start that left it up', () => fs.writeFile(`${HOME}/.bgos-agent/912/launch-status`, '2026-08-25 10:00:04 outcome=gate-refused:account answered=[] compact=on\n'), () => fs.rm(`${HOME}/.bgos-agent/912/launch-status`)],
+  ] as const) {
+    set()
+    const held = await runKeepAliveSweep(ctx as any)
+    assert.deepEqual(held.agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'account_question']], name)
+    clear()
+  }
+  assert.equal(rec.calls.some((c) => c.file === 'launchctl'), false)
+  assert.deepEqual(rec.kills, [])
+  assert.equal(JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912'].attempts, 0, 'no attempt is spent')
+  const free = await runKeepAliveSweep(ctx as any)
+  assert.deepEqual(free.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
 })

@@ -12,6 +12,10 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import {
   GOAL_CONDITION_MAX,
@@ -24,6 +28,11 @@ import {
 } from '../lib/compact-inject.ts'
 
 // ── Allow-list structure ─────────────────────────────────────────────────────
+
+/** What one tmux command of guardedTmux puts into the pane: typed text, or the one key tmux sends in the step that looks once more. */
+function keyOf(argv: readonly string[]): string {
+  return /^send-keys -t \S+ (\S+)$/.exec(argv.at(-2)!)?.[1] ?? argv.at(-1)!
+}
 
 test('allow-list is frozen and contains exactly the known fixed literals', () => {
   assert.ok(Object.isFrozen(INJECTABLE_LITERALS))
@@ -268,7 +277,7 @@ test('automatic goal clear checks the same pane before typing and before each En
         assert.deepEqual(argv, ['tmux', '-S', '/sock', 'capture-pane', '-p', '-t', '%42'])
         return sent.length === blockedAt ? (blockedAt === 1 ? confirmScreen() : accountScreen()) : sent.length ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
       }
-      sent.push(argv.at(-1)!)
+      sent.push(keyOf(argv))
       return ''
     }
     for (const step of buildInjectionSteps(target, 'goalClear')) {
@@ -343,7 +352,7 @@ test('an empty composer after submission skips the paste Enter', async () => {
   for (const { argv, expected } of buildInjectionSteps(GOAL_TARGET, 'goalClear')) {
     await guardedTmux(argv, async args => {
       if (args.includes('capture-pane')) return sent.length === 1 ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
-      sent.push(args.at(-1)!)
+      sent.push(keyOf(args))
       return ''
     }, expected)
   }
@@ -363,7 +372,7 @@ test('rvplug533: a goal condition wider than the box is submitted once the box h
     for (const { argv, expected } of steps) {
       await guardedTmux(argv, async args => {
         if (args.includes('capture-pane')) return sent.length === 1 ? draft : empty
-        sent.push(args.at(-1)!)
+        sent.push(keyOf(args))
         return ''
       }, expected)
     }
@@ -401,7 +410,7 @@ test('round 4 goal clear rejects every cut over a stale composer, including both
         const sent: string[] = []
         const box = expected ? CHAT.replace('❯ ', '❯ /goal clear') : CHAT
         await assert.rejects(guardedTmux(argv, async args => {
-          if (!args.includes('capture-pane')) sent.push(args.at(-1)!)
+          if (!args.includes('capture-pane')) sent.push(keyOf(args))
           return extra + '\n' + box
         }, expected), 'cut ' + i)
         assert.deepEqual(sent, [])
@@ -420,7 +429,7 @@ test('round 4 each injection and retry needs two identical complete reads, inclu
       const sent: string[] = []
       await assert.rejects(guardedTmux(step.argv, async args => {
         if (args.includes('capture-pane')) return ++reads === 1 ? box : box.replace('? for shortcuts', 'paste again to expand')
-        sent.push(args.at(-1)!)
+        sent.push(keyOf(args))
         return ''
       }, expected))
       assert.equal(reads, 2)
@@ -457,5 +466,55 @@ test('round 4 a seeded cut of each recorded composer, picker and gate cannot aut
       }, expected))
       assert.equal(sent, false)
     }
+  }
+})
+
+test('a key and the last look are one step of tmux: an account question that comes up after the last read gets no Enter and no Escape; a heading quoted in the chat holds nothing', { skip: spawnSync('tmux', ['-V']).status !== 0 }, async () => {
+  const { guardedTmux } = await import('../lib/compact-inject.ts')
+  const { LIVE_354, accountScreen, confirmScreen } = await import('./helpers/account-screens.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'hoai-key-'))
+  const socket = join(dir, 's')
+  const tmux = (...args: string[]) => spawnSync('tmux', ['-S', socket, ...args], { encoding: 'utf8' })
+  const got = join(dir, 'got')
+  const live = LIVE_354['in a turn']!.pane
+  const plain = (text: string) => text.replace(/\n?hoai-pane-width:\d+\s*$/, '')
+  try {
+    for (const [after, arrives] of [[null, true], [accountScreen(), false], [confirmScreen(), false]] as const) {
+      writeFileSync(got, '')
+      // One pane per case: it prints what is in the file, again when that changes, and keeps every byte typed into it.
+      const shown = join(dir, 'shown')
+      const quote = live.replace(/^/, '● It said: This session belongs to another account\n')
+      writeFileSync(shown, quote)
+      const script = join(dir, 'pane.mjs')
+      writeFileSync(script, `import { appendFileSync, readFileSync } from 'node:fs'
+process.stdin.setRawMode(true); process.stdin.on('data', (d) => appendFileSync(${JSON.stringify(got)}, d))
+let last; setInterval(() => { const t = readFileSync(${JSON.stringify(shown)}, 'utf8'); if (t !== last) process.stdout.write('\\x1b[2J\\x1b[H' + (last = t).replace(/\\n/g, '\\r\\n')) }, 20)`)
+      const started = tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'k', '-x', '200', '-y', '60', process.execPath, script)
+      assert.equal(started.status, 0, started.stderr)
+      const until = async (words: string) => {
+        for (let i = 0; i < 200 && !tmux('capture-pane', '-p', '-t', '=k:').stdout.includes(words); i++) await new Promise((r) => setTimeout(r, 50))
+      }
+      await until('It said')
+      let reads = 0
+      const run = async (argv: string[]) => {
+        // The question is painted after the last read and before the key.
+        if (argv.includes('if-shell') && after) {
+          writeFileSync(shown, plain(after))
+          await until(after === confirmScreen() ? 'Copy this session to' : 'Started as')
+        }
+        if (argv.includes('capture-pane')) reads += 1
+        return tmux(...argv.slice(3)).stdout
+      }
+      const press = guardedTmux(['tmux', '-S', socket, 'send-keys', '-t', '=k:', 'Escape'], run, { composer: '' })
+      if (arrives) await press
+      else await assert.rejects(press, /account screen came up/)
+      assert.equal(reads, 2)
+      await new Promise((r) => setTimeout(r, 200))
+      assert.equal(readFileSync(got, 'utf8'), arrives ? '\x1b' : '')
+      tmux('kill-server')
+    }
+  } finally {
+    tmux('kill-server')
+    rmSync(dir, { recursive: true, force: true })
   }
 })

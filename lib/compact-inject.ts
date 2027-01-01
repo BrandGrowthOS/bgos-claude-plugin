@@ -255,8 +255,9 @@ function tmuxCommandIndex(argv: readonly string[]) {
   return argv[1] === '-L' || argv[1] === '-S' ? 3 : 1
 }
 
+/** A command that can press a key, by itself or in tmux's own one step (untilQuestion). */
 export function isTmuxKeyCommand(argv: readonly string[]): boolean {
-  return argv[tmuxCommandIndex(argv)] === 'send-keys'
+  return ['send-keys', 'if-shell'].includes(argv[tmuxCommandIndex(argv)]!)
 }
 
 /** A turn that runs redraws its spinner and its reply several times a second, above the message box. The key goes
@@ -284,6 +285,7 @@ function holdsWrapped(pane: string, typed: string): boolean {
 export async function guardedTmux(argv: string[], run: (args: string[]) => Promise<string>, expected?: ExpectedPane): Promise<string> {
   if (!isTmuxKeyCommand(argv)) return run(argv)
   const command = tmuxCommandIndex(argv)
+  if (argv[command] !== 'send-keys') throw new Error('not a key of its own')
   if (argv[command + 1] !== '-t' || !argv[command + 2]) throw new Error('missing tmux target')
   const styled = expected && 'approvedPane' in expected
   const capture = [...argv.slice(0, command), 'capture-pane', '-p', ...(styled ? ['-e'] : []), '-t', argv[command + 2]!]
@@ -310,7 +312,29 @@ export async function guardedTmux(argv: string[], run: (args: string[]) => Promi
   }
   const again = await run(capture)
   if (again !== pane && (styled || !sameBox(pane, again))) throw new Error('tmux pane changed')
-  return run(argv)
+  const guarded = untilQuestion(argv, command, styled ? again.replace(/\x1b\[[0-9;:]*m/g, '') : again)
+  if (!guarded) return run(argv)
+  if ((await run(guarded)).trim() === KEPT) throw new Error('account screen came up')
+  return ''
+}
+
+/** The headings of Claude Code's account question and its confirmation (lib/account-screen.mjs), and what tmux says when it kept a key for one. */
+const QUESTION_HEADS = ['This session belongs to another account', 'Started as another account', 'Copy this session to ']
+const KEPT = 'kept'
+
+/**
+ * The same key, sent by tmux only while none of those headings stands on another row than in `seen`, the pane read last: its server looks
+ * and sends in one step, and the question's first row is "Exit Claude Code", so an Enter or an Escape that met it would end the session.
+ * A heading quoted in the chat stands where it was. Null for typed text (`-l`), which answers nothing, and for a target with more than a
+ * name in it, which this command line does not carry.
+ */
+function untilQuestion(argv: string[], command: number, seen: string): string[] | null {
+  const [, , target, ...keys] = argv.slice(command)
+  if (!/^[=%@$\w:.-]+$/.test(target!) || keys.length !== 1 || !/^[A-Za-z]+(?:-[A-Za-z])?$/.test(keys[0]!)) return null
+  const rows = seen.split(/\r?\n/)
+  const at = QUESTION_HEADS.map((head) => rows.findIndex((row) => row.includes(head)) + 1)
+  const same = `#{==:${QUESTION_HEADS.map((head) => `#{C:${head.trim()}}`).join(' ')},${at.join(' ')}}`
+  return [...argv.slice(0, command), 'if-shell', '-F', '-t', target!, same, `send-keys -t ${target} ${keys[0]}`, `display-message -p ${KEPT}`]
 }
 
 export interface InjectionStep {

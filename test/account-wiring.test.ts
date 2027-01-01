@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import ts from 'typescript'
 
 import { createAccountSessionTracker } from '../lib/agent-state.ts'
-import { ACCOUNT_STOP_TEND_MS, accountStopPending } from '../lib/watcher-account.mjs'
+import { ACCOUNT_STOP_TEND_MS, accountStopPending, startAsksOwner } from '../lib/watcher-account.mjs'
 import { memoryFs } from './helpers/memory-fs.ts'
 
 const server = () => readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
@@ -26,7 +26,7 @@ function serverFunction(header: string): string {
 }
 
 test('round 5 V2: runTmux refuses every tmux key while an account stop is pending, and runs anything else', async () => {
-  const source = ts.transpileModule(serverFunction('async function runTmux(argv: string[]): Promise<string> {'), {
+  const source = ts.transpileModule(`${serverFunction('function accountQuestionWaits(): boolean {')}\n${serverFunction('async function runTmux(argv: string[]): Promise<string> {')}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText
   const ran: string[][] = []
@@ -40,6 +40,7 @@ test('round 5 V2: runTmux refuses every tmux key while an account stop is pendin
     ASSISTANT_ID: '912',
     nodeFs: () => fs,
     accountStopPending,
+    startAsksOwner,
     agentClaudePid: () => claude,
     execFileAsync: async (file: string, args: string[]) => { ran.push([file, ...args]); return { stdout: 'ok' } },
   }
@@ -58,6 +59,8 @@ test('round 5 V2: runTmux refuses every tmux key while an account stop is pendin
   fs.rm(stop)
   assert.equal(await runTmux(key), 'ok', 'the key runs once the stop is gone')
   assert.deepEqual(ran.map((argv) => argv[3]), ['capture-pane', 'send-keys', 'send-keys'])
+  fs.writeFile('/home/ava/.bgos-agent/912/launch-status', '2026-08-25 10:00:04 outcome=gate-refused:account answered=[] compact=on\n')
+  await assert.rejects(runTmux(key), /account decision pending/, 'a start that left the question up, before its stop is written down')
 })
 
 test('rvplug533: the daemon looks again at a stop that stands, before its card, and hands a refused notice back to the card', () => {
@@ -95,4 +98,13 @@ test('round 5 V1: every admitted hook event reaches the account session tracker,
   const first = tracker.current('0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b')
   tracker.onHook('SessionStart', '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b')
   assert.notDeepEqual(tracker.current('0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b'), first)
+})
+
+test('the daemon restarts itself for no update, no hook and no roll back while the account question stands: it counts as an answer its owner owes', () => {
+  const snapshot = serverFunction('function updateDrainSnapshot() {')
+  assert.match(snapshot, /pendingPermissions: pendingPermissions\.size \+ \(accountQuestionWaits\(\) \? 1 : 0\)/)
+  // Everything that restarts this daemon by itself asks that snapshot, by itself or through restartDrainSnapshot.
+  assert.match(serverFunction('function restartDrainSnapshot() {'), /updateDrainSnapshot\(\)/)
+  assert.equal(server().match(/\.\.\.(?:updateDrainSnapshot|restartDrainSnapshot)\(\),/g)?.length, 2, 'the hook restart and the idle update')
+  assert.equal(server().match(/drainSnapshot: restartDrainSnapshot,/g)?.length, 2, 'the clicked update and the scheduled one')
 })

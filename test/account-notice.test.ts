@@ -37,6 +37,10 @@ import { ACCOUNT_LAUNCH_FILE_NAME, LAUNCH_STATUS_FILE_NAME } from '../bin/hoai-c
 
 const LIVE = '2026-01-02 03:04:05 outcome=live answered=[channels account copy] compact=on'
 
+test('the notice for several agents whose owner tapped Copy never says HOAI chose the login', () => {
+  for (const running of [true, false]) assert.doesNotMatch(accountNoticeText(null, { running, back: ['Ava', 'Ben'] }), /HOAI chose/)
+})
+
 test('a launch is read as copied only when the gate pressed both Copy and Continue and the session then came up, its live footer read or not', () => {
   assert.equal(answeredAccountLaunch(LIVE), '2026-01-02 03:04:05')
   // a footer that came too late to be read: words were up after Continue, and no start up screen

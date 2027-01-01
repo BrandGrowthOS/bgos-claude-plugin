@@ -9,6 +9,7 @@
  *
  * Run: npx tsx --test test/watcher-account.test.ts
  */
+import { tmuxKey } from './helpers/tmux-key'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
@@ -94,6 +95,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
   const socket = win ? '' : agentServiceNamesFor('912', home, platform)!.current.tmuxSocket
   const execs: Array<{ file: string; args: string[] }> = []
   const keyOrder: string[] = []
+  let shown = ''
   const press = (key: 'up' | 'down' | 'enter') => {
     keyOrder.push(key)
     claude.key(key)
@@ -126,9 +128,12 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
       return out(0, `${columns.join(' ')}\n`)
     }
     if (args[1] !== socket) return out(1)
-    if (args[2] === 'capture-pane') return out(0, `${claude.screen()}\n`)
-    if (args[2] === 'send-keys') press(args.at(-1)!.toLowerCase() as 'up')
-    return out(0)
+    if (args[2] === 'capture-pane') return out(0, `${(shown = claude.screen())}\n`)
+    // Where the cursor is, is asked of the screen that was read last; a key meets the one that stands there now.
+    const did = tmuxKey(args, args[2] === 'if-shell' ? claude.screen() : shown)
+    if (!did) return out(1)
+    if (did.pressed) press(did.key!.toLowerCase() as 'up')
+    return out(0, did.stdout)
   }
   // Windows: the one hidden helper that watches a console, as a pretend process on the pretend clock.
   const watchers: Array<{ args: string[]; opts: any; killed: boolean }> = []
@@ -621,7 +626,7 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
     assert.deepEqual(c.keyOrder, [])
     assert.deepEqual(out.agents.map((a: any) => [a.outcome, a.why]), [['unreadable', 'account:key_not_written']])
     assert.equal(c.answer(), null)
-    assert.equal(c.execs.filter((e) => e.args.includes('press') || e.args.includes('send-keys')).length, 0, 'nothing that could send a key was started')
+    assert.equal(c.execs.filter((e) => e.args.includes('press') || e.args.includes('if-shell')).length, 0, 'nothing that could send a key was started')
   })
 }
 

@@ -2770,11 +2770,14 @@ async function sendConnectionNotice(chatId: string, text: string, button?: { tex
   return typeof id === 'number' ? id : null
 }
 
+/** Does Claude Code's account question stand on this agent, by its stop file or by what its last start left up? */
+function accountQuestionWaits(): boolean {
+  const dir = agentStateDir(homedir(), ASSISTANT_ID)
+  return !!dir && (accountStopPending(nodeFs(), dir, agentClaudePid()) || startAsksOwner(nodeFs(), dir))
+}
+
 async function runTmux(argv: string[]): Promise<string> {
-  if (isTmuxKeyCommand(argv)) {
-    const dir = agentStateDir(homedir(), ASSISTANT_ID)
-    if (dir && accountStopPending(nodeFs(), dir, agentClaudePid())) throw new Error('account decision pending')
-  }
+  if (isTmuxKeyCommand(argv) && accountQuestionWaits()) throw new Error('account decision pending')
   return (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout
 }
 
@@ -17985,7 +17988,8 @@ function updateDrainSnapshot() {
   return {
     activeOperations: messageActivity.freshOperations(nowMs, UPDATE_STALE_WORK_MS),
     pendingMessages: freshInbounds,
-    pendingPermissions: pendingPermissions.size,
+    // Claude Code's account question waits for its owner like a permission: no restart of the daemon's own ends it.
+    pendingPermissions: pendingPermissions.size + (accountQuestionWaits() ? 1 : 0),
   }
 }
 
@@ -23276,6 +23280,15 @@ async function main(): Promise<void> {
           return true
         },
         savedAccount: () => savedClaudeAccount({ env: process.env, home: homedir() }),
+        // One note per login change, by one of the daemons on this computer (lib/login-notice-claim.mjs).
+        computer: {
+          home: homedir(),
+          server: API_BASE,
+          userId: USER_ID,
+          accountFile: claudeAccountFile({ env: process.env, home: homedir(), configDir: CLAUDE_CONFIG_DIR }),
+          assistantId: String(ASSISTANT_ID),
+          agentName: () => identityToldName,
+        },
         now: () => Date.now(),
         log,
       })

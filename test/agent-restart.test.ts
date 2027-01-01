@@ -930,3 +930,63 @@ test('recipeLaunchCommand win32: an id that is not digits is never written into 
   assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '9"12', cwd: 'C:\\a', nodePath: 'node', pluginRoot: WIN_ROOT, stateDir: WIN_STATE } as any), null)
   assert.equal(recipeLaunchCommand({ platform: 'win32', assistantId: '', cwd: 'C:\\a', nodePath: 'node', pluginRoot: WIN_ROOT, stateDir: WIN_STATE } as any), null)
 })
+
+test('round 16: whoever asks for a restart has the last word in the same step as the act itself, on every way there is to start an agent: a no there does nothing at all', async () => {
+  const unit = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912.service' }
+  const winRecipe = { ...agentRow().recipe, cwd: WIN_ROW.cwd, pluginRoot: WIN_ROOT, node: 'C:\\Program Files\\nodejs\\node.exe' }
+  const ways: Array<{ how: string; platform: string; row: Record<string, unknown>; files?: Record<string, string>; act: string; deps?: Record<string, unknown> }> = [
+    { how: 'marker', platform: 'linux', row: { supervisor: 'launcher-live', running: true }, act: 'write restart-requested.json' },
+    { how: 'keepalive', platform: 'linux', row: { supervisor: 'none', keepalive: KEEPALIVE }, act: 'SIGTERM 33200' },
+    { how: 'service', platform: 'linux', row: { supervisor: 'service', serviceFile: unit.file, service: unit }, files: ownUnitFile('bgos-agent-912'), act: 'systemctl --user restart bgos-agent-912' },
+    { how: 'task', platform: 'win32', row: { ...WIN_ROW, supervisor: 'service', service: TASK, launcherLive: false }, act: `schtasks.exe /Run /TN ${TASK_NAME}` },
+    { how: 'recipe-tmux', platform: 'linux', row: {}, act: 'start tmux' },
+    { how: 'recipe-hidden', platform: 'win32', row: { ...WIN_ROW, recipe: winRecipe }, act: 'start wscript', deps: { pluginRoot: WIN_ROOT, nodePath: winRecipe.node } },
+  ]
+  for (const { how, platform, row, files, act, deps } of ways) for (const says of ['no', 'yes'] as const) {
+    const fs = memoryFs(files ?? {})
+    const order: string[] = []
+    const write = fs.writeFile
+    fs.writeFile = (path, text, ...rest) => {
+      order.push(`write ${path.split(/[\\/]/).at(-1)}`)
+      write(path, text, ...rest)
+    }
+    const host = platform === 'win32' ? ownTaskHost(fs) : recordingExec(0, '', ownServiceReadBack)
+    const exec = (file: string, args: readonly string[]) => {
+      order.push(`${file} ${args.join(' ')}`)
+      return host.exec(file, args)
+    }
+    const spawnDetached = (file: string) => {
+      order.push(`start ${file.split(/[\\/]/).at(-1)!.replace(/\.exe$/, '')}`)
+      return { pid: 999 }
+    }
+    const beforeAct = () => {
+      order.push('asked')
+      return says === 'no' ? { message: 'not now', moved: 'the_same_login' } : null
+    }
+    const result: any = await restartAgent(agentRow(row), { ...BASE_DEPS, ...deps, platform, fs, exec, spawnDetached, hasTmux: true, kill: (pid: number, signal: string) => void order.push(`${signal} ${pid}`), beforeAct } as any)
+    if (says === 'yes') {
+      assert.deepEqual([result.ok, result.how], [true, how], result.message)
+      assert.deepEqual(order.slice(-2), ['asked', act], `${how}: asked once, and right before it`)
+      assert.equal(order.filter((one) => one === 'asked').length, 1, how)
+    } else {
+      assert.deepEqual([result.ok, result.how, result.message, result.moved], [false, 'none', 'not now', 'the_same_login'], how)
+      assert.equal(order.at(-1), 'asked', `${how}: nothing after it`)
+      assert.equal(order.includes(act), false, how)
+    }
+  }
+})
+
+test('round 16: a service or a task that did not answer in time may have been started all the same: the answer says so, and not where it said no', async () => {
+  const unit = { kind: 'systemd', handle: 'bgos-agent-912', via: 'canonical-file', file: '/home/kc/.config/systemd/user/bgos-agent-912.service' }
+  for (const [how, platform, row, files] of [
+    ['service', 'linux', { supervisor: 'service', serviceFile: unit.file, service: unit }, ownUnitFile('bgos-agent-912')],
+    ['task', 'win32', { ...WIN_ROW, supervisor: 'service', service: TASK, launcherLive: false }, {}],
+  ] as const) for (const timedOut of [true, false]) {
+    const fs = memoryFs(files as Record<string, string>)
+    const host = platform === 'win32' ? ownTaskHost(fs) : recordingExec(0, '', ownServiceReadBack)
+    const exec = async (file: string, args: readonly string[]) =>
+      args.includes('/Run') || args.includes('restart') ? { code: timedOut ? null : 1, stdout: '', stderr: 'no', error: null, timedOut } : host.exec(file, args)
+    const result: any = await restartAgent(agentRow(row as any), { ...BASE_DEPS, platform, fs, exec } as any)
+    assert.deepEqual([result.ok, result.how, result.unsure], [false, how, timedOut ? true : undefined], how)
+  }
+})
