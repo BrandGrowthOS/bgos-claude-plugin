@@ -2,6 +2,10 @@
 
 Notable changes to the HOAI Claude Code plugin.
 
+## 0.92.99
+
+An agent that finished its answer with only a reaction, or with nothing at all, no longer shows as working in the app until the next message comes in. At the end of every answer the Helper now tells HOAI which chat that answer was in, so HOAI ends the working line there. It waits for the agent's last card to finish writing first, so a card that lands late cannot turn the working line back on. It sends nothing while a card stays open for a helper agent that is still working, and nothing when it cannot tell which chat the answer was in. A server without this support ignores it.
+
 ## 0.92.90
 
 An agent stopped on a Claude usage limit that names no reset time now also comes back by itself when you sign in to another Claude login. If its limit screen could be answered, the Helper pressed Enter once, the old session was refused again, and the agent then stood still, often for days, until you tapped Restart. The Helper now restarts it on the login you signed in to, a few minutes after that one Enter. It still presses Enter at most once an hour and tries a restart at most three times. If that login is used up too, it finds that out with one restart and then waits. The same now happens where Claude gives a new reset time after that Enter, as long as its answer shows that the old login was refused again. Agents that already stand still for this come back by themselves after this update, where Claude said which account it refused. Where it did not, the Helper restarts nothing, and Fix asks you to tap Restart.

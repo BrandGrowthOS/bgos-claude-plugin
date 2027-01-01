@@ -1375,6 +1375,7 @@ import {
 import { messagesCallerHeaders } from './lib/messages-caller-header.js'
 import { createChatOwnership } from './lib/chat-ownership.js'
 import { createTurnChatTracker } from './lib/turn-chat.js'
+import { turnEndBody } from './lib/turn-end-signal.js'
 
 // One stable, documented log path under the plugin state root so remote
 // agents (where stderr isn't easily reachable from inside the agent loop)
@@ -12617,6 +12618,21 @@ async function finishHookTurn(keepCard: boolean): Promise<void> {
   // nothing about any turn's start, so nothing is passed and the old
   // behaviour stands.
   const endingTurn = turnChat.current(Date.now())
+  // HOAI IS TOLD THE TURN ENDED, WHATEVER IT SENT (lane workingstuck1): a turn
+  // that sent only a reaction, or nothing, has no card, and the returns below
+  // said nothing to the server, so the agent read "working" until the next
+  // message. The turn's own chat (turnChat.current, never hookChatId's
+  // fallback guess) is read here, before the turn is cleared, and the end goes
+  // out on every way out, AFTER the card's last write, so a running card
+  // landing late can never mark the agent working again. Best effort, like
+  // every hook write.
+  const ended = turnEndBody(endingTurn?.chatId ?? null, keepCard)
+  const sendTurnEnd = (): void => {
+    if (ended === null) return
+    bgosPatch(`assistants/${ASSISTANT_ID}/status`, ended).catch((err) => {
+      log(`hook rail: turn end not sent: ${err}`)
+    })
+  }
   for (const due of endTurnPlanVerifiers(
     planVerifiers,
     endingTurn?.chatId ?? null,
@@ -12649,8 +12665,10 @@ async function finishHookTurn(keepCard: boolean): Promise<void> {
       /* the flush logs its own failure; the final card still goes out */
     }
   }
-  if (pending === null) return
-  if (chatId === null && cardId === null) return
+  if (pending === null || (chatId === null && cardId === null)) {
+    sendTurnEnd()
+    return
+  }
   // The last write of a turn takes the SAME one at a time slot the coalescer
   // uses. A card left behind for a working child can be waiting in the queue
   // right now, and the id it will be patched by is the one this write mints:
@@ -12676,6 +12694,7 @@ async function finishHookTurn(keepCard: boolean): Promise<void> {
     hookCardFlight = null
     hookCardFlightKey = null
     if (hookCardPending.size > 0) scheduleHookCard()
+    sendTurnEnd()
   }
 }
 
