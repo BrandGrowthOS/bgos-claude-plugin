@@ -374,6 +374,8 @@ export const OWN_MCP_TOOLS = [
   'loop_set',
   'loop_close',
   'loop_open',
+  'feed_post_card',
+  'feed_update_card',
   'create_mission',
   'tick_mini_goal',
   'set_mission_goals',

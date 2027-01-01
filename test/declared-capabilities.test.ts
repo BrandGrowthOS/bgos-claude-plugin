@@ -105,7 +105,7 @@ test('a host that cannot type declares the READ half only', () => {
   // the honest answer, and still sees every Last check.
   assert.deepEqual(
     [...declaredCapabilities({ canInjectGoal: false, floorHook: true, authMode: 'pairing' })],
-    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2'],
+    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'personal_feed'],
   )
 })
 
@@ -161,6 +161,7 @@ test('boards_playbook is declared on every host, because the tool is typed and h
       'mission_goal_uncapped',
       'mission_pause',
       'stop_pauses_mission',
+      'personal_feed',
     ],
   )
 })
@@ -274,6 +275,7 @@ test('permission_card is declared on every host, because the relay has no platfo
       'mission_goal_uncapped',
       'mission_pause',
       'stop_pauses_mission',
+      'personal_feed',
     ],
   )
 })
@@ -751,6 +753,7 @@ test('the stop pause token rides with mission_pause and nothing else, the gate t
       'mission_goal_uncapped',
       'mission_pause',
       'stop_pauses_mission',
+      'personal_feed',
     ],
   )
 })
@@ -872,10 +875,10 @@ test('the three thread tokens are declared together where threads can run, after
   for (const authMode of ['pairing', 'apikey'] as const) {
     // group_threads (a pairing only) rides after them: lib/declared-capabilities.ts GROUP_THREADS_TOKEN.
     const declared = declaredCapabilities({ canInjectGoal: false, floorHook: true, threads: true, authMode, platform: 'darwin' })
-      .filter((token) => token !== 'group_threads')
+      .filter((token) => token !== 'group_threads' && token !== 'personal_feed')
     assert.deepEqual(declared.slice(-3), ['message_threads', 'thread_sessions', 'asides'])
     assert.deepEqual(
-      [...declared.slice(0, -3)],
+      [...declared.slice(0, -3), 'personal_feed'],
       [...declaredCapabilities({ canInjectGoal: false, floorHook: true, authMode, platform: 'darwin' })],
       'nothing else moves',
     )
@@ -898,8 +901,21 @@ test('no thread token on Windows in phase 1, nor where threads cannot run', () =
 test('the fullest declaration, every token in its place, is exactly this list', () => {
   assert.deepEqual(
     [...declaredCapabilities({ canInjectGoal: true, floorHook: true, personLanes: true, modelEffortPicker: true, threads: true, authMode: 'pairing', platform: 'darwin' })],
-    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'mission_goal_loop', 'mission_goal_uncapped', 'mission_pause', 'stop_pauses_mission', 'person_lanes', 'lane_memory_rpc', 'model_effort_picker', 'message_threads', 'thread_sessions', 'asides', 'group_threads'],
+    ['mission_events', 'mission_goal_checks', 'mission_set_goals', 'mission_server_checks', 'mission_goal_working', 'permission_card', 'plan_card', 'memory_rpc', 'boards_playbook', 'boards_playbook_does', 'boards_runs', 'boards_download', 'sessions_library', 'changes_rpc', 'doctor_rpc', 'skills_list', 'skills_receive', 'ui_card', 'ui_card_answers', 'ask_answered', 'ask_multi_select', 'open_loops', 'email_label', 'email_send', 'email_files', 'email_keep_unread', 'hard_floor', 'hard_floor_rules_2', 'mission_goal_loop', 'mission_goal_uncapped', 'mission_pause', 'stop_pauses_mission', 'person_lanes', 'lane_memory_rpc', 'model_effort_picker', 'message_threads', 'thread_sessions', 'asides', 'group_threads', 'personal_feed'],
   )
+})
+
+test('personal_feed is the last word of every shape, so the capabilities fetch and its 32 words stay what they were', () => {
+  let full = 0
+  for (const canInjectGoal of SHAPES) for (const on of [true, false]) for (const authMode of ['pairing', 'apikey'] as const) {
+    const declared = declaredCapabilities({ canInjectGoal, floorHook: on, personLanes: on, modelEffortPicker: on, threads: on, authMode, platform: 'darwin' })
+    assert.equal(declared.indexOf('personal_feed'), declared.length - 1, `${canInjectGoal} ${on} ${authMode}`)
+    const others = declared.slice(0, -1)
+    if (others.length < 32) continue
+    full += 1
+    assert.equal(capabilitiesFetchPath('0.92.100', declared), capabilitiesFetchPath('0.92.100', others))
+  }
+  assert.ok(full > 0, 'some shape fills the 32')
 })
 
 test('server.ts declares threads from the live claude lookup, its threads CLI probe and the platform, at every declaration', () => {

@@ -578,6 +578,7 @@ describe('declared capabilities on the heartbeat', () => {
       'mission_goal_uncapped',
       'mission_pause',
       'stop_pauses_mission',
+      'personal_feed',
     ])
     expect([...declaredCapabilities({ canInjectGoal: false, floorHook: true, authMode: 'pairing' })]).toEqual([
       'mission_events',
@@ -608,6 +609,7 @@ describe('declared capabilities on the heartbeat', () => {
       'email_keep_unread',
       'hard_floor',
       'hard_floor_rules_2',
+      'personal_feed',
     ])
   })
 

@@ -115,6 +115,8 @@ export interface PlanCardPayload {
   supersedes?: number
   state: PlanCardState
   note?: string
+  /** The mission this plan is about (mission_id, lib/job-question.ts). */
+  missionId?: number
   agent_route: string
 }
 
@@ -371,6 +373,8 @@ export interface PlanCardInput {
   door?: unknown
   note?: unknown
   supersedes?: unknown
+  /** Checked by the caller (lib/job-question.ts askedMission). */
+  missionId?: number
 }
 
 export interface PlanCardIdentity {
@@ -507,6 +511,7 @@ export function buildPlanCardPayload(
   const note = clamp(input.note, PLAN_NOTE_MAX)
   if (note) payload.note = note
   if (supersedes !== undefined) payload.supersedes = supersedes
+  if (input.missionId !== undefined) payload.missionId = input.missionId
   return { ok: true, payload }
 }
 

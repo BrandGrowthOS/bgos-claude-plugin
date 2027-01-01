@@ -25,6 +25,7 @@
  * Run with: npx tsx --test test/mission-private.test.ts
  */
 import { createScheduleGrantRuns, requireBoardsTurn } from '../lib/schedule-grant-run.mjs'
+import { TurnMissions } from '../lib/job-question.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -193,6 +194,7 @@ function rig(privateCall: { actingUserId: string; chatId: string; headers: Recor
     resolveAuthorizedChat: (chatId: string) => ({ ok: true, chatId }),
     formatMissionSummary: () => 'summary',
     rememberMissionSelfWrite: () => {}, noteMissionPendingSelfWrite: () => {}, noteOwnMissionCreate: () => () => {},
+    turnMissions: new TurnMissions(), ownerTurnNow: () => null,
     bgosGetCachedOn304: async (path: string) => { sent.push({ method: 'GET cached', path, headers: {} }); onRead?.(); return answer },
     bgosGet: async (path: string, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'GET', path, headers: headersOf(opts?.headers) }); onRead?.(); return answer },
     bgosPost: async (path: string, body: unknown, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'POST', path, body, headers: headersOf(opts?.headers) }); return answer },

@@ -79,6 +79,7 @@ import {
 } from './email-send-approval.js'
 import { isEmailSendBlock } from './email-send-binding.mjs'
 import { hideEmailFilePaths } from './email-outbound-files.js'
+import { jobQuestionMeta } from './job-question.js'
 
 export type PermissionBehavior = 'allow' | 'deny'
 export type PermissionChoice = 'once' | 'session' | 'permanent' | 'deny'
@@ -423,6 +424,8 @@ export interface PermissionRequestBodyInput {
    * the owner's floor (the hook's record, or the preview's own match).
    */
   floorEvidence?: string
+  /** The one mission the turn that asks works on, when there is one (lib/job-question.ts). */
+  missionId?: number
 }
 
 /** How much of the floor's evidence leads a card's `tool` (see below). */
@@ -647,6 +650,7 @@ export function buildPermissionRequestBody(
       wait_seconds: PERMISSION_HOLD_SECONDS,
       ...(isEmailSendBlock(input.emailSend) && isOwnSendingTool(input.toolName) ? { email_send: input.emailSend } : {}),
     },
+    ...jobQuestionMeta(input.missionId),
   }
 }
 

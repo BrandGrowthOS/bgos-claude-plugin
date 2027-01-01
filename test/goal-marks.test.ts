@@ -37,6 +37,7 @@ import { OWN_MCP_TOOLS } from '../lib/hook-events.ts'
 import { PRIVATE_TOOL_MATCHER } from '../lib/private-turn.mjs'
 import { PRIVATE_TOOL_MATCHER as PRESEED_MATCHER } from '../lib/claude-preseed.mjs'
 import { createMissionSelfWriteLedger } from '../lib/mission-events.ts'
+import { TurnMissions } from '../lib/job-question.ts'
 
 const m = missions as any
 const source = readFileSync('server.ts', 'utf8').replace(/\r\n/g, '\n')
@@ -84,6 +85,7 @@ function rig(privateCall: { actingUserId: string; chatId: string; headers: Recor
     formatMissionSummary: () => 'summary',
     rememberMissionSelfWrite: (mission: { id: number }) => { remembered.push(mission.id) },
     noteMissionPendingSelfWrite: (id: number) => { stamped.push(id) },
+    turnMissions: new TurnMissions(), ownerTurnNow: () => null,
     bgosGetCachedOn304: async (path: string) => { sent.push({ method: 'GET cached', path, headers: {} }); return read },
     bgosGet: async (path: string, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'GET', path, headers: headersOf(opts?.headers) }); return read },
     bgosPost: async (path: string, body: unknown, opts?: { headers?: Record<string, string> }) => { sent.push({ method: 'POST', path, body, headers: headersOf(opts?.headers) }); return answer },
@@ -360,6 +362,7 @@ test("after a mark the owner's next Pause and Resume are still heard (found in r
         formatMissionSummary: () => 'summary',
         rememberMissionSelfWrite: (mission: unknown) => ledger.noteWritten(mission),
         noteMissionPendingSelfWrite: (id: unknown) => ledger.notePending(id),
+        turnMissions: new TurnMissions(), ownerTurnNow: () => null,
         bgosGetCachedOn304: async () => ({ mission: MISSION }), bgosGet: async () => ({ mission: MISSION }),
         bgosPatch: async () => ({ mission: { ...MISSION, updatedAt: '2026-10-31T10:00:00.000Z' } }),
         name, rawArgs,

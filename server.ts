@@ -227,6 +227,8 @@ import { ARTIFACT_TOOL_DECLS, handleArtifactTool } from './lib/artifacts-tools.j
 import { VAULT_TOOL_DECLS, handleVaultTool } from './lib/vault-tools.js'
 import { MAKE_ASSIGNED_IMAGE, VAULT_KEY_TOOL_DECLS, admitAssignedImageTurn, assignedImageSwitchedOff, createAssignedImageTool, vaultKeyUseEnabled } from './lib/vault-key/tool.mjs'
 import { LOOP_TOOL_DECLS, handleLoopTool, loopPreviewRefusal } from './lib/open-loops.js'
+import { FEED_TOOL_DECLS, FeedStops, feedPreviewRefusal, handleFeedTool } from './lib/personal-feed.js'
+import { JOB_MISSION_FIELD, TurnMissions, askedMission, jobQuestionMeta } from './lib/job-question.js'
 import { redactLoopGrants } from './lib/loop-grant.mjs'
 import { agentSigningSecret, APPS_TOOL_DECLS, handleAppsTool } from './lib/apps-tools.js'
 import { WATCH_TOOL_DECLS, handleWatchTool } from './lib/watch-service.js'
@@ -4531,14 +4533,16 @@ function handlePermissionRequest(params: PermissionRequestParams): Promise<void>
   const { request_id, tool_name, description, input_preview } = params
 
   const loopWrite = /^mcp__(.*_)?bgos__loop_(?:set|close|open)$/.test(tool_name)
-  log(`Permission request: ${tool_name} [${request_id}], ${loopWrite ? 'loop change' : description}`)
+  const feedWrite = /^mcp__(.*_)?bgos__feed_(?:post|update)_card$/.test(tool_name)
+  log(`Permission request: ${tool_name} [${request_id}], ${loopWrite ? 'loop change' : feedWrite ? 'feed card' : description}`)
 
   // An email_send the tool itself would refuse (a secret in it, an address that
   // is not plain letters, a key it does not take) never reaches the owner's
   // card, which would carry it into a chat row and a push: denied here, before
   // the floor, and the line says why without repeating it.
   const emailRefusal = emailSendPreflight(tool_name, input_preview, [AUTH.mode === 'pairing' ? AUTH.pairingToken : AUTH.apiKey], outboundFileCtx())
-  const refusal = emailRefusal ?? (loopWrite ? loopPreviewRefusal(input_preview, Object.values(authHeaders(AUTH))) : null)
+  const previewRefusal = loopWrite ? loopPreviewRefusal : feedWrite ? feedPreviewRefusal : null
+  const refusal = emailRefusal ?? previewRefusal?.(input_preview, Object.values(authHeaders(AUTH))) ?? null
   if (refusal) {
     // Take (delete) the hook's record for this call too, so it can never pair
     // with a later request and lend that card this email's start.
@@ -4899,6 +4903,7 @@ function relayPermissionToOwner(
         description,
         inputPreview: input_preview,
         emailSend: emailCard?.block ?? null,
+        missionId: approvalMission(request_id, String(chatId)),
         floorEvidence,
       }),
     )
@@ -5827,6 +5832,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               "agent message so the initiating agent's wait_for_reply resolves. " +
               'Same-chat constraint enforced server-side (400 otherwise).',
           },
+          mission_id: JOB_MISSION_FIELD,
         },
         required: ['chat_id'],
       },
@@ -5934,6 +5940,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               'the kicker. "Dropped the migration, kept the index" tells the user their feedback ' +
               'landed.',
           },
+          mission_id: JOB_MISSION_FIELD,
         },
         required: ['chat_id', 'title', 'steps'],
       },
@@ -6127,6 +6134,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               'never invented skips, and the answers arrive later as ask_answered. ' +
               'Prefer wait_seconds; wait_seconds wins when both are given.',
           },
+          mission_id: JOB_MISSION_FIELD,
         },
         required: ['chat_id', 'questions'],
       },
@@ -7285,6 +7293,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     ...VAULT_KEY_TOOLS_LISTED,
     ...APPS_TOOL_DECLS,
     ...LOOP_TOOL_DECLS,
+    ...FEED_TOOL_DECLS,
     ...WATCH_TOOL_DECLS,
     // Agent email (outgoing email modes, HOAI board row 2dd04488): save a
     // draft for the owner, or send on the owner's own instruction
@@ -7484,7 +7493,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
   const replyChat = req.params.name === 'reply' ? req.params.arguments?.chat_id : null
   const replyAuth = replyChat ? resolveAuthorizedChat(String(replyChat)) : null
   const replyMeeting = replyAuth?.ok ? meetingIdByChatId.get(replyAuth.chatId) : undefined
-  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'watch_service', 'trigger_event_read'].includes(req.params.name)) {
+  if (req.params.name.startsWith('boards_') || req.params.name.startsWith('artifact_') || req.params.name.startsWith('vault_') || req.params.name.startsWith('apps_') || ['schedule', 'list_schedules', 'cancel_schedule', 'loops_due', 'loop_set', 'loop_close', 'loop_open', 'feed_post_card', 'feed_update_card', 'watch_service', 'trigger_event_read'].includes(req.params.name)) {
     try {
       if (!lockHeld) throw new Error('This private action did not start because this daemon does not hold the active agent connection.')
       // A boards call in a granted scheduled run carries its grant, and is admitted on it alone after another
@@ -7785,6 +7794,10 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         }
       }
 
+      // A reply that asks nothing is ordinary words, so its mission_id counts for nothing.
+      const job = rawArgs.mission_id == null || options.length === 0 ? {} : jobMission(rawArgs.mission_id, String(resolvedChatId), questionTurn || null)
+      if (job.error) return job.error
+
       let sendingVoiceReply = false
       let voiceSendStartedAt = 0
       let voiceSendFloorId = 0
@@ -7825,6 +7838,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           // hardened backend treats it as authoritative for chat resolution.
           ...(replySessionHandle ? { sessionHandle: replySessionHandle } : {}),
           ...(reply_to_id !== undefined && { replyToId: reply_to_id }),
+          ...job.meta,
         }
         // Default: inline when buttons present (matches backend + n8n defaults).
         // Agents can still force modal via render_mode = 'modal'.
@@ -8099,6 +8113,8 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       // record of the plan it is revising, and nextPlanIdentity says what
       // happens then (a new plan id, revision 1, the old card still retired).
       const openPlan = openPlansByChat.get(planChatId) ?? null
+      const job = rawArgs.mission_id == null ? {} : jobMission(rawArgs.mission_id, planChatId, questionTurn || null)
+      if (job.error) return job.error
       const parsedSupersedes = parsePlanSupersedes(rawArgs.supersedes)
       if (!parsedSupersedes.ok) {
         return {
@@ -8121,6 +8137,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
           door: rawArgs.door,
           note: rawArgs.note,
           supersedes: rawArgs.supersedes,
+          missionId: job.missionId,
         },
         identity,
       )
@@ -8501,6 +8518,8 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       if (a2aRouteRefusedChats.has(String(askChatId))) {
         return a2aRouteRequiredResult(String(askChatId), 'these questions')
       }
+      const job = rawArgs.mission_id == null ? {} : jobMission(rawArgs.mission_id, String(askChatId), questionTurn || null)
+      if (job.error) return job.error
       // Hoisted for the catch: a card whose post failed half way retires what it posted.
       const postedIds: number[] = []
       let registered = false
@@ -8521,6 +8540,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
             allowSkip: q.allow_skip ?? true,
             // Sent only when asked for: only a flagged row carries the field.
             ...(q.multi_select === true && { multiSelect: true }),
+            ...job.meta,
             // Namespace-escape agent option values (same isolation as `reply`).
             options: q.options.map((o) => ({
               text: o.label,
@@ -9287,6 +9307,28 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
       }
     }
 
+    case 'feed_post_card':
+    case 'feed_update_card': {
+      const turnId = privateCall!.cliTurn ?? privateCall!.turnId
+      return handleFeedTool(req.params.name, rawArgs ?? {}, {
+        assistantId: ASSISTANT_ID,
+        ownerId: USER_ID,
+        actingUserId: privateCall!.actingUserId,
+        turnId,
+        stops: feedStops,
+        stillRuns: () => {
+          const turn = ownerTurnNow()
+          return turn !== null && (turn.cliTurn ?? turn.turnId) === turnId
+        },
+        apiBase: API_BASE,
+        timeoutMs: HTTP_TIMEOUT_MS,
+        authHeaders: authHeaders(AUTH),
+        call: bgosCall,
+        sleep: sleepMs,
+        log,
+      })
+    }
+
     case 'loops_due':
     case 'loop_set':
     case 'loop_close':
@@ -9489,6 +9531,7 @@ mcp.setRequestHandler(CallToolRequestSchema, (req, extra) => {
         // of the mission it replaced says clear_reason 'replaced', and neither
         // is narrated on either count.
         rememberMissionSelfWrite(result.mission)
+        turnMissions.note(privateCall!.actingUserId === USER_ID ? privateCall : null, result.mission.id)
         settleOwnCreate(result.mission.id)
         log(`create_mission: #${result.mission.id} "${result.mission.title}"`)
         return {
@@ -12008,6 +12051,39 @@ function privateClaudeStartMs(): number | null {
   return privateClaudeStart.ms
 }
 const privateTurns = createPrivateTurnTracker({ ownerUserId: USER_ID, markerPaths: PRIVATE_MARKER_PATHS, fires: privateFires, onBasisChange: publishBrowserPrivateTurn, onRevoke: (info) => { log(privateRevokeLine(info)); publishBrowserPrivateTurn(); quietTurns.recheck() }, onRepeat: (repeat) => log(privateRepeatLine(repeat)), onReplay: (replay) => log(privateReplayLine(replay)), onUnrecorded: (info) => log(privateUnrecordedLine(info)), onEnded: (info) => log(privateEndedLine(info)), voiceCardsUntrusted: () => serverQuiet.on(), inheritsTurn: () => privateLifeInherits(privatePriorLifeSeen, privateClaudeStartMs()), isOwnerWake: ownerWakes.has })
+const feedStops = new FeedStops()
+const turnMissions = new TurnMissions()
+
+/** The owner's own turn that runs now, or null: nobody's, another person's, or this daemon does not hold the lock. */
+function ownerTurnNow() {
+  const turn = lockHeld ? privateTurns.current({ markerPaths: PRIVATE_MARKER_PATHS }) : null
+  return turn?.actingUserId === USER_ID ? turn : null
+}
+
+/**
+ * The mission an ask, a reply with buttons or a plan names (mission_id), for
+ * its row. Only in a chat of the owner's with this agent: in a side thread, a
+ * group or a meeting another agent would read such a row as a machine event.
+ */
+function jobMission(raw: unknown, chatId: string, turn: Parameters<TurnMissions['note']>[0]): {
+  missionId?: number
+  meta?: ReturnType<typeof jobQuestionMeta>
+  error?: { content: Array<{ type: 'text'; text: string }>; isError: true }
+} {
+  const missionId = askedMission(raw)
+  if (missionId === null) {
+    return { error: { content: [{ type: 'text', text: 'Error: mission_id must be a whole number above 0. Nothing was posted.' }], isError: true } }
+  }
+  if ([peerSideThreadChats, peerConvByChat, closedPeerChats, groupChatIds, meetingChatIds].some((chats) => chats.has(chatId)) || chatOwnership.isOthers(chatId)) return {}
+  if (turn && ownerTurnNow()) turnMissions.note(turn, missionId)
+  return { missionId, meta: jobQuestionMeta(missionId) }
+}
+
+/** The mission of an approval card in the owner's main chat: the one its turn works on. A group lane's request is of no such turn. */
+function approvalMission(requestId: string, chatId: string): number | undefined {
+  return groupPermissionVerdicts.has(requestId) || !mainChatIds.includes(chatId) ? undefined : turnMissions.single(ownerTurnNow())
+}
+
 // A trusted turn is quiet (lib/quiet-turn.mjs, 2026-11-11): while the owner's own turn is bound in the tracker above (a
 // stamped voice ask, the owner's typed message, the owner's scheduled wake), every other channel card waits in the
 // notification chain below, five minutes at most, so nobody else's words reach that turn and end its trust. It reads
@@ -13110,7 +13186,12 @@ async function resolveMissionId(
     Number.isInteger(rawMissionId) &&
     rawMissionId > 0
   const personal = Object.keys(privateHeaders).length > 0
-  if (named && !personal) return rawMissionId
+  // An approval card raised in this turn names the mission its tools work on (approvalMission).
+  const turn = personal ? null : ownerTurnNow()
+  if (named && !personal) {
+    turnMissions.note(turn, rawMissionId)
+    return rawMissionId
+  }
   const builtPath = buildMissionActivePath(ASSISTANT_ID, chatId)
   if (!builtPath.ok) return null
   const result = (personal
@@ -13120,6 +13201,7 @@ async function resolveMissionId(
   }
   const open = result?.mission?.id ?? null
   if (named && open !== rawMissionId) return null
+  if (open !== null) turnMissions.note(turn, open)
   return open
 }
 
