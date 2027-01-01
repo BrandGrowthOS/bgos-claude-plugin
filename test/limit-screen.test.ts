@@ -168,11 +168,11 @@ test('recorded on 2.1.354: the menu under the command that opens it is pressed a
   assert.deepEqual(pick(readLimitScreen(rows.join('\n'))), [true, 'limit_picker_on_safe_option'])
   assert.ok(rows.includes('─'.repeat(100)) && rows.some((row) => row.includes('/rate-limit-options')), 'the layout as recorded')
   // Above the limit line stands the conversation, in any words. The command that opened the menu and the rule may be gone or shorter
-  // (another window); every other row from the limit line on counts.
+  // (another window), and the last choice may be missing: that is a whole menu too, of a plan with fewer choices. Every other row counts.
   const limit = rows.findIndex((row) => row.includes("You've hit your"))
   for (let at = limit; at < rows.length; at++) {
     if (!rows[at]!.trim()) continue
-    const drawn = rows[at]!.includes('/rate-limit-options') || /^─+$/.test(rows[at]!)
+    const drawn = rows[at]!.includes('/rate-limit-options') || /^─+$/.test(rows[at]!) || /^\s+3\. Upgrade your plan$/.test(rows[at]!)
     for (const changed of [...(drawn ? [] : [[]]), ['One more row nobody read.'], [rows[at]!, 'One more row nobody read.'], ...(at > limit ? [['One more row nobody read.', rows[at]!]] : [])]) {
       assert.equal(readLimitScreen([...rows.slice(0, at), ...changed, ...rows.slice(at + 1)].join('\n')).ok, false, `row ${at}: ${changed.join(' | ') || 'gone'}`)
     }

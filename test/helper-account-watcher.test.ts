@@ -2871,6 +2871,22 @@ test('the real watcher reads the agent limit line from its transcript and switch
   assert.equal(readFileSync(transcriptPathFor({ configDir: profileB, cwd, sessionId: pin }), 'utf8'), readFileSync(transcript, 'utf8'))
 })
 
+for (const when of ['before the move', 'while the move is checked'] as const) {
+  test(`Switch at limit never ends a session that asks its owner which account to go on with: the question comes up ${when}, and the move is refused and said`, async (t) => {
+    const { job, watcher, b, calls, row, write, beforeLimit } = await limitSwitchRig(t, async (env) => ({ read: true, signedIn: true, account: folderAccount(env) }))
+    const before = row.recipe.claudeConfigDir
+    await beforeLimit()
+    let checks = 0
+    const ask = () => write(join(row.stateDir, 'account-stop.json'), '{}')
+    Object.defineProperty(calls, 'limitEligible', { get: () => checks, set: (n: number) => { checks = n; ask() } })
+    if (when === 'before the move') ask()
+    await job({ action: 'assign', mode: 'limit', accountId: b, assistantId: 11 }, [{ assistantId: 11, pairingId: 19 }])
+    await watcher.tick()
+    assert.deepEqual([checks, row.recipe.claudeConfigDir], [when === 'before the move' ? 0 : 1, before])
+    assert.equal((await watcher.snapshot()).agents[0].status, 'failed')
+  })
+}
+
 test('end to end on fakes, rule A: a saved login on the SAME Claude account is never switched to at the limit', async (t) => {
   const same = seatToken('same')
   const { job, watcher, a, b, calls, beforeLimit } = await limitSwitchRig(t, async () => ({ read: true, signedIn: true, account: same }))

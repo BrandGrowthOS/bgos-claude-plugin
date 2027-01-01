@@ -4888,7 +4888,7 @@ test('an idle update restart reads the session again after its last await: a tur
 
 // -- The account question is its owner's (data_plugin_accountscreen) ---------------------------------
 
-test('no update, no upgrade and no deaf restart ends a session that stands on the account question: it waits, and goes ahead once the question is answered', async () => {
+test('no update ends a session that stands on the account question: it waits, and goes ahead once the question is answered', async () => {
   const stop = `${HOME}/.bgos-agent/912/account-stop.json`
   const body = JSON.stringify({ schemaVersion: 1, key: 'a'.repeat(32), claudePid: 5912, login: null, source: null, actionable: false, sessionId: null, sessionGeneration: null, frame: null, validFrom: T0 })
   const fs = machine([{ id: '912', cwd: AVA, service: 'canonical', state: {} }])
@@ -4911,4 +4911,30 @@ test('no update, no upgrade and no deaf restart ends a session that stands on th
   assert.equal(JSON.parse(fs.files.get(keepAliveStatePath(HOME))!).agents['912'].attempts, 0, 'no attempt is spent')
   const free = await runKeepAliveSweep(ctx as any)
   assert.deepEqual(free.agents.map((a: any) => [a.state, a.reason]), [['restarted', 'service']])
+})
+
+test('no upgrade of its service and no deaf restart ends a session that stands on the account question', async () => {
+  const stop = `${HOME}/.bgos-agent/912/account-stop.json`
+  const old = machine([{ id: '912', cwd: AVA, service: 'canonical', generation: null, state: { runningVersion: '0.62.1' } }])
+  const rec = recorder({ ps: IDLE_PS })
+  const clock = fakeClock()
+  answerProbes(old, clock, ['912'])
+  const { ctx } = ctxFor(old, rec, clock)
+  old.writeFile(stop, '{}')
+  assert.deepEqual((await runKeepAliveSweep(ctx as any)).agents.map((a: any) => [a.state, a.reason]), [['waiting_idle', 'account_question']])
+  assert.equal(rec.calls.some((c) => c.file === 'bash'), false)
+  old.rm(stop)
+  assert.deepEqual((await runKeepAliveSweep(ctx as any)).agents.map((a: any) => [a.state, a.reason]), [['restarted', 'reinstall']])
+
+  const deafClock = fakeClock()
+  const deaf = deafMachine({ missing: ['bin/bgos-launch.mjs'], beaconAt: T0 - 11 * 60 * MIN })
+  const deafRec = recorder({ ps: deafPs(T0 - 30 * MIN) })
+  const { ctx: deafCtx } = ctxFor(deaf, deafRec, deafClock, { pidAlive: (pid: number) => [5912, 4100].includes(pid) })
+  deaf.writeFile(stop, '{}')
+  const held = await confirmedSweep(deafCtx, deafClock)
+  assert.equal(kicks(deafRec), 0)
+  assert.match(held.agents[0].reason, /^no-channel-heartbeat: .*\(account_question\)$/, 'the deaf channel is still named, with why nothing is restarted')
+  deaf.rm(stop)
+  await sweepFor(deafCtx, deafClock, 2)
+  assert.equal(kicks(deafRec), 1)
 })

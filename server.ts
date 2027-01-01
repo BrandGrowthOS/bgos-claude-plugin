@@ -2441,8 +2441,9 @@ function lookAfterLimit(stop: { atMs: number } | null, tail: string, now: number
   try {
     // Only the agent's own session, by the daemon that holds its channel: one that stood down, or is draining for an
     // update, gives its session no turn and spends no wake. It forgets what it knew and reads the record again when
-    // it holds the channel: the daemon that held it meanwhile may have spent the wake.
-    if (!channelArmed || !lockHeld || updateDrainMode) {
+    // it holds the channel: the daemon that held it meanwhile may have spent the wake. Nor while the account question stands: the
+    // owner has its card, a turn could not start, and the wake is still owed once they answered.
+    if (!channelArmed || !lockHeld || updateDrainMode || accountQuestionWaits()) {
       limitWake.standDown()
       return
     }
@@ -2773,7 +2774,9 @@ async function sendConnectionNotice(chatId: string, text: string, button?: { tex
 /** Does Claude Code's account question stand on this agent, by its stop file or by what its last start left up? */
 function accountQuestionWaits(): boolean {
   const dir = agentStateDir(homedir(), ASSISTANT_ID)
-  return !!dir && (accountStopPending(nodeFs(), dir, agentClaudePid()) || startAsksOwner(nodeFs(), dir))
+  if (!dir) return false
+  // Asked before every key and every restart: which claude is here is looked up only where a stop is written down.
+  return (nodeFs().exists(pathJoin(dir, ACCOUNT_STOP_FILE_NAME)) && accountStopPending(nodeFs(), dir, agentClaudePid())) || startAsksOwner(nodeFs(), dir)
 }
 
 async function runTmux(argv: string[]): Promise<string> {

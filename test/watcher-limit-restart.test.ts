@@ -2803,3 +2803,33 @@ test('a restart that comes up on the account question is made once and never cal
   await w.pass()
   assert.equal(w.restarts.length, 1, 'not made again')
 })
+
+test('a start held closed on the account question, where no card can be shown, is not started three times more and then called a failure', async () => {
+  const w = world(['912'], { over: { tmuxPath: null } })
+  w.fs.writeFile(`${dir('912')}/launch-status`, '2026-12-21 07:00:00 outcome=gate-held:account why=gate-refused:account answered=[] tries=3 killed=1 compact=on\n')
+  for (let look = 0; look < 6; look++) {
+    assert.equal((await w.pass())['912'].reason, 'account_held')
+    w.set(w.now() + 40 * MIN)
+  }
+  assert.deepEqual([w.restarts.length, w.notice('912')], [0, null])
+  assert.match(freeLimitResult({ outcome: 'not_pressed', reason: 'account_held' } as any).detail, /only you can answer that\. In a terminal, open the agent's folder, run hoai and choose\.$/)
+  // Its owner started it by hand: that line is over, whatever it still says.
+  daemonSays(w, '912')
+  await w.pass()
+  w.set(w.now() + 10 * MIN)
+  daemonSays(w, '912')
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+})
+
+test('the question stood already at the first look at the limit: once it is answered, main\'s own recovery goes on as if nothing had been missed', async () => {
+  const w = world(['912'], { seen: false, screen: pointerMoved })
+  daemonSays(w, '912', { claudePid: 4242 })
+  w.fs.writeFile(stopOf('912'), JSON.stringify(ASKING))
+  assert.equal((await w.pass())['912'].reason, 'account_pending')
+  const plain = world(['912'], { seen: false, screen: pointerMoved })
+  const want = (await plain.pass())['912'].outcome
+  w.fs.rm(stopOf('912'))
+  w.set(w.now() + MIN)
+  daemonSays(w, '912', { claudePid: 4242 })
+  assert.equal((await w.pass())['912'].outcome, want)
+})

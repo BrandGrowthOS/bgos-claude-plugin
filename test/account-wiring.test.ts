@@ -6,12 +6,13 @@
  * Run: npx tsx --test test/account-wiring.test.ts
  */
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import ts from 'typescript'
 
 import { createAccountSessionTracker } from '../lib/agent-state.ts'
-import { ACCOUNT_STOP_TEND_MS, accountStopPending, startAsksOwner } from '../lib/watcher-account.mjs'
+import { ACCOUNT_STOP_FILE_NAME, ACCOUNT_STOP_TEND_MS, accountStopPending, startAsksOwner } from '../lib/watcher-account.mjs'
 import { memoryFs } from './helpers/memory-fs.ts'
 
 const server = () => readFileSync(new URL('../server.ts', import.meta.url), 'utf8')
@@ -41,6 +42,8 @@ test('round 5 V2: runTmux refuses every tmux key while an account stop is pendin
     nodeFs: () => fs,
     accountStopPending,
     startAsksOwner,
+    ACCOUNT_STOP_FILE_NAME,
+    pathJoin: join,
     agentClaudePid: () => claude,
     execFileAsync: async (file: string, args: string[]) => { ran.push([file, ...args]); return { stdout: 'ok' } },
   }
@@ -107,4 +110,22 @@ test('the daemon restarts itself for no update, no hook and no roll back while t
   assert.match(serverFunction('function restartDrainSnapshot() {'), /updateDrainSnapshot\(\)/)
   assert.equal(server().match(/\.\.\.(?:updateDrainSnapshot|restartDrainSnapshot)\(\),/g)?.length, 2, 'the hook restart and the idle update')
   assert.equal(server().match(/drainSnapshot: restartDrainSnapshot,/g)?.length, 2, 'the clicked update and the scheduled one')
+})
+
+test('the turn owed after a usage limit waits while the account question stands, and is still owed once it is answered', () => {
+  const source = ts.transpileModule(serverFunction('function lookAfterLimit(stop:'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+  let waits = true
+  const did: string[] = []
+  const names = {
+    channelArmed: true, lockHeld: true, updateDrainMode: false, accountQuestionWaits: () => waits, process, homedir: () => '/home/ava', CLAUDE_CONFIG_DIR: '/home/ava/.claude',
+    limitWake: { standDown: () => did.push('stood down'), look: () => (did.push('looked'), { endedAtMs: null, wake: true }) },
+    readFileSync: () => '{}', claudeAccountFile: () => 'x', loginTokenOf: () => 'b', lastFailureMs: () => null, endRefusedTurn: () => {}, log: () => {},
+    channelNotify: async (make: () => unknown) => { make() }, limitWakeCard: () => did.push('wake'),
+  }
+  const look = new Function(...Object.keys(names), `${source}\nreturn lookAfterLimit`)(...Object.values(names)) as (stop: object, tail: string, now: number) => void
+  look({ atMs: 1 }, '', 2)
+  assert.deepEqual(did, ['stood down'], 'nothing is given and nothing is spent')
+  waits = false
+  look({ atMs: 1 }, '', 3)
+  assert.deepEqual(did, ['stood down', 'looked', 'wake'])
 })
