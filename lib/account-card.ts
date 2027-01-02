@@ -59,12 +59,17 @@ type Receipt = Posted & {
   told?: boolean
 }
 
+/**
+ * What says that no connection came about: bun's own two codes (the daemon runs on bun), on the error itself and with no syscall, for
+ * a refused connection as for a name nobody knows; and node's, on the error's cause.
+ */
+const NEVER_CONNECTED = new Set(['ConnectionRefused', 'FailedToOpenSocket', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
+
 // Only a failed connection establishment proves the request never arrived.
 // Resets, deadlines, invalid replies and empty history are all inconclusive.
-function neverConnected(error: unknown): boolean {
-  const failure = (error instanceof Error && error.cause ? error.cause : error) as NodeJS.ErrnoException | null
-  return (failure?.syscall === 'connect' && failure.code === 'ECONNREFUSED') ||
-    (failure?.syscall === 'getaddrinfo' && (failure.code === 'ENOTFOUND' || failure.code === 'EAI_AGAIN'))
+export function neverConnected(error: unknown): boolean {
+  const failure = (error instanceof Error && error.cause ? error.cause : error) as { code?: unknown } | null | undefined
+  return typeof failure?.code === 'string' && NEVER_CONNECTED.has(failure.code)
 }
 
 type CardRow = {
@@ -126,6 +131,8 @@ export function createAccountCardIntake(deps: {
   login: () => string | null
   claude: () => number | null
   session: () => { sessionId: string; sessionGeneration: string } | null
+  /** Reads something of this chat from the server, and throws when it gives no good answer. */
+  reach: (chat: string) => Promise<void>
   post: (chat: string, text: string, button: { text: string; callbackData: string }) => Promise<number | null | 'rejected'>
   findCard: (chat: string, callbackData: string) => Promise<CardRow | null>
   readMessage: (chat: string, id: number) => Promise<CardRow | null>
@@ -157,6 +164,23 @@ export function createAccountCardIntake(deps: {
     return name && !name.includes('@') ? name : 'Your agent'
   }
   /**
+   * Does the server answer for this chat now? Asked before every card and every notice, for a request that fails while the server is
+   * away may have arrived all the same (a proxy's 503, a deadline), and is then never sent again. So nothing is sent until a read went
+   * well. The owner's main chat may have changed meanwhile: then it is not the one to send to.
+   */
+  const answers = async (chat: string) => {
+    try {
+      await deps.reach(chat)
+    } catch {
+      return false
+    }
+    return deps.ownerChat() === chat
+  }
+  /** Is this still the stop that stands, in the same conversation, claude, login and main chat? */
+  const unchanged = (stop: NonNullable<ReturnType<typeof readAccountStop>>, chat: string, login: string) =>
+    deps.ownerChat() === chat && deps.claude() === stop.claudePid && deps.login() === login &&
+    sameAccountSession(stop, deps.session()) && readAccountStop(deps.fs, deps.dir)?.key === stop.key
+  /**
    * The one way out for a card that cannot be used any more: it is over from here on, whatever its row says later, and the owner
    * is owed one notice. Both are on disk before anything is sent.
    */
@@ -167,13 +191,17 @@ export function createAccountCardIntake(deps: {
   }
   let nextOwed = 0
   /**
-   * Sends what the owner is owed, to their main chat of now, one a time. It is taken off the list first and put back only when it
-   * surely never arrived (refused, or no connection): so it is tried until the server took it, and never said twice.
+   * Sends what the owner is owed, to their main chat of now, one a time, once the server answers. It is taken off the list first and put
+   * back only when it surely never arrived (refused, or no connection): so it is tried until the server took it, and never said twice.
    */
   const tellOwed = async () => {
     for (let card = readReceipt()?.card; card?.owed?.length && deps.now() >= nextOwed; card = readReceipt()?.card) {
       const chat = deps.ownerChat()
       if (!chat) return
+      if (!(await answers(chat))) {
+        nextOwed = deps.now() + RETRY_MS
+        return
+      }
       const [why, ...rest] = card.owed
       save({ ...card, owed: rest })
       let sent: void | 'rejected' = undefined
@@ -245,6 +273,9 @@ export function createAccountCardIntake(deps: {
     const card = receipt.card?.key === stop.key ? receipt.card : null
     if (card && (card.told || card.manualNotice || (card.id !== 0 && card.settled))) return
     unoffered.nextMs = now + RETRY_MS
+    if (!(await answers(chat))) return
+    const stands = readAccountStop(deps.fs, deps.dir)
+    if (stands?.key !== stop.key || stands.claudePid !== deps.claude()) return
     const before: Receipt = card ?? { key: stop.key, id: 0, chat, digest: '', settled: false, rejected: true, ...carried(receipt.card, stop.key) }
     save({ ...before, told: true })
     let sent: void | 'rejected' = undefined
@@ -304,6 +335,7 @@ export function createAccountCardIntake(deps: {
       if (card?.key !== stop.key || card.rejected === true) {
         const text = accountScreenText(agentLabel())
         nextTry = deps.now() + RETRY_MS
+        if (!(await answers(chat)) || !unchanged(stop, chat, login) || readAccountStop(deps.fs, deps.dir)?.actionable !== true) return
         // Persist intent before handing anything to the network. An id of zero and
         // no acknowledgement means reconcile, even after a crash or a lost reply.
         const pending: Receipt = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false, attemptedAt: deps.now(), ...(serial ? { serial } : {}), ...(card?.key === stop.key && card.told ? { told: true } : {}), ...carried(card, stop.key) }
@@ -338,14 +370,18 @@ export function createAccountCardIntake(deps: {
       if (!Number.isSafeInteger(card.id) || card.id < 0) return
       nextTry = deps.now() + POLL_MS
       if (card.id === 0) {
-        const found = await deps.findCard(chat, callbackData).catch(() => null)
+        let found
+        try {
+          found = await deps.findCard(chat, callbackData)
+        } catch {
+          // A history nobody can read says nothing of the card.
+          return
+        }
         if (!found || !Number.isSafeInteger(found.id) || found.id <= 0 || String(found.chatId) !== chat ||
             found.sender !== 'assistant' || !found.text || sha256Hex(found.text) !== card.digest) {
           // Keep looking even after giving the owner a way out. An uncertain
           // delivery never permits another card or a key.
-          if (!card.manualNotice && deps.now() - (card.attemptedAt ?? 0) >= RETRY_MS &&
-              deps.ownerChat() === chat && deps.claude() === stop.claudePid && deps.login() === login &&
-              sameAccountSession(stop, deps.session()) && readAccountStop(deps.fs, deps.dir)?.key === stop.key) {
+          if (!card.manualNotice && deps.now() - (card.attemptedAt ?? 0) >= RETRY_MS && unchanged(stop, chat, login)) {
             nextTry = deps.now() + RETRY_MS
             // The card may still turn up, so it is not used up.
             save({ ...card, manualNotice: true, owed: [...(card.owed ?? []), 'undelivered'] })

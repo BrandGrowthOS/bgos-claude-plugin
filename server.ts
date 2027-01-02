@@ -23235,6 +23235,9 @@ async function main(): Promise<void> {
         ownerChat: () => lockHeld && !updateDrainMode
           ? mainChatIds.find(id => chatOwnership.isOwners(id) && !groupChatIds.has(id) && !meetingChatIds.has(id) && !humanMessageEdits.isChatDeleted(id)) ?? null
           : null,
+        reach: async (chat) => {
+          await bgosGet(`chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&limit=1`, { conditional: false })
+        },
         post: sendAccountNotice,
         findCard: async (chat, callbackData) => {
           const raw = await bgosGet(

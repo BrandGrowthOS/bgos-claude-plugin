@@ -53,8 +53,8 @@ test('a key goes only to the claude the walk began with: its pid and start are a
   const write = press.indexOf('return WriteConsoleInputW(input, recs, 2, out written) && written == 2 ? 0 : 1;')
   assert.ok(check > 0, 'the claude is asked for inside Press')
   assert.ok(write > check, 'and before the one write')
-  // Immediately before: nothing between the check and the write but the count the write fills in.
-  assert.deepEqual(press.slice(check, write).split('\n').slice(1).map((row) => row.trim()), ['uint written;', ''])
+  // Immediately before: nothing is asked between the check and the write.
+  assert.deepEqual(press.slice(check, write).split('\n').slice(1).map((row) => row.trim()), ['if (!here) return 3;', 'uint written;', ''])
   assert.ok(press.indexOf('long now = StartOf(claudePid);') > 0 && press.indexOf('long now = StartOf(claudePid);') < check)
   // A process that still runs (its handle not signalled), by the time it was created; 0 otherwise.
   const startOf = /public static long StartOf\(uint pid\) \{[\s\S]*?\n  \}\n/.exec(script)?.[0] ?? ''
@@ -68,6 +68,46 @@ test('a key goes only to the claude the walk began with: its pid and start are a
   assert.ok(exits.indexOf('if ($written -eq 2) { exit 8 }') > 0)
   assert.ok(exits.indexOf('if ($written -eq 2) { exit 8 }') < exits.indexOf('if ($written -ne 0) { exit 3 }'))
   assert.ok(script.includes('$claude = [uint32]$ClaudePid') && script.includes('$start = [long]$ClaudeStart'))
+})
+
+test('a key is written only while the claude is on the very console this helper reads and writes', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
+  // The helper's own Press, with Windows played: the calls it makes are answered below, and every write is counted.
+  const script = source()
+  const src = script.slice(script.indexOf("$src = @'\n") + 9, script.indexOf("\n'@\n"))
+  const windows: Record<string, string> = {
+    CreateFileW: 'return new IntPtr(5);', CloseHandle: 'return true;', OpenProcess: 'return new IntPtr(6);', WaitForSingleObject: 'return 0x102;',
+    GetProcessTimes: 'created = 777; exited = kernel = user = 0; return true;',
+    WriteConsoleInputW: 'Keys++; written = n; return true;',
+    // as Windows: how many there are, and the list only when it has room for all of them
+    GetConsoleProcessList: 'if (OnIt.Length <= count) Array.Copy(OnIt, list, OnIt.Length); return (uint)OnIt.Length;',
+  }
+  const played = src.replace(/^.*\[DllImport\([^\n]*extern (\w+) (\w+)\((.*)\);[^\n]*$/gm, (_all, type: string, name: string, args: string) =>
+    `public static ${type} ${name}(${args}) { ${windows[name] ?? `throw new Exception("${name}");`} }`)
+    .replace('public static class HoaiAccountConsole {', 'public static class HoaiAccountConsole {\n  public static uint[] OnIt = new uint[0]; public static int Keys = 0;')
+  assert.doesNotMatch(played, /DllImport/)
+  const dir = scratchDir('hoai-press-')
+  const file = join(dir, 'press.ps1')
+  const crowd = Array.from({ length: 200 }, (_, i) => 1000 + i)
+  const cases: [string, number[], string, string][] = [
+    ['on it', [9, 42], '777', '0 1'],
+    ['on it, among two hundred', [...crowd, 42], '777', '0 1'],
+    ['on another console', [9, 41, 420], '777', '3 0'],
+    ['on another console, this one with two hundred on it', crowd, '777', '3 0'],
+    ['the list cannot be read', [], '777', '3 0'],
+    ['on it, and another process since', [9, 42], '778', '2 0'],
+  ]
+  writeFileSync(file, [
+    `$src = @'\n${played}\n'@`, 'Add-Type -TypeDefinition $src -ErrorAction Stop',
+    ...cases.flatMap(([, on, start]) => [
+      `[HoaiAccountConsole]::Keys = 0; [HoaiAccountConsole]::OnIt = [uint32[]]@(${on.join(',')})`,
+      `$said = [HoaiAccountConsole]::Press(0x0D, 0x1C, 13, 0x0, 42, ${start}); "$said $([HoaiAccountConsole]::Keys)"`,
+    ]),
+  ].join('\n'))
+  const run = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', file], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.stdout.split(/\r?\n/).filter(Boolean).map((said, i) => `${cases[i]![0]}: ${said}`), cases.map(([what, , , want]) => `${what}: ${want}`))
+  // and that answer leaves the helper as "no console": nothing was sent
+  assert.match(code(), /if \(\$written -eq 3\) \{ exit 2 \}\n(?:.*\n)*?if \(\$written -ne 0\) \{ exit 3 \}/)
 })
 
 test('the watch says once, before its first look, when the claude it is for started, or that it could not read it', () => {
@@ -279,9 +319,10 @@ test('the watch calls a screen with no heading what Node makes of it: live, a po
 
 test('the C# twin calls the same rows under a message box a question as Node does', { skip: powershell ? false : 'no PowerShell here', timeout: 120_000 }, () => {
   const rows = underBoxRows()
-  const want = rows.map((row) => (questionRow(row) ? '1' : '0'))
-  assert.ok(want.includes('0') && want.includes('1'))
-  const got = askTwin(rows, "  if ([HoaiAccountConsole]::QuestionRow($text)) { '1' } else { '0' }")
+  // on its own, and over the row of a mode
+  const want = rows.map((row) => `${Number(questionRow(row))}${Number(questionRow(row, true))}`)
+  assert.ok(['00', '10', '11'].every((answer) => want.includes(answer)), String(new Set(want)))
+  const got = askTwin(rows, "  '' + [int][HoaiAccountConsole]::QuestionRow($text, $false) + [int][HoaiAccountConsole]::QuestionRow($text, $true)")
   assert.deepEqual(got.map((answer, i) => `${answer} ${rows[i]}`), want.map((answer, i) => `${answer} ${rows[i]}`))
 })
 

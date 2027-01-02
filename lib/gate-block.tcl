@@ -975,7 +975,9 @@ proc hoai_shown {raw} {
 # hoai_shown has just read, with no row under it that looks like a question? That box is a chat, and the heading a quote
 # in it, whatever else stands under the box: the same rule as lib/account-screen.mjs sessionUp.
 proc hoai_box_below {} {
+  global hoai_mode_row
   upvar #0 hoai_paint_grid grid
+  set mode 0
   set at {}
   foreach k [array names grid L*] { lappend at [string range $k 1 end] }
   set rows {}
@@ -987,7 +989,8 @@ proc hoai_box_below {} {
   for {set end [expr {[llength $rows] - 1}]} {$end >= 0} {incr end -1} {
     set bottom [string trim [lindex $rows $end]]
     if {[regexp {^\u2500{10,}$} $bottom]} { break }
-    if {[hoai_question_row [lindex $rows $end]]} { return 0 }
+    if {[hoai_question_row [lindex $rows $end] $mode]} { return 0 }
+    if {[regexp $hoai_mode_row [lindex $rows $end]]} { set mode 1 }
   }
   for {set top [expr {$end - 1}]} {$top >= 0} {incr top -1} {
     set row [string trim [lindex $rows $top]]
@@ -1000,6 +1003,10 @@ proc hoai_box_below {} {
 # Does a row UNDER the message box look like one of a question? Row for row the same answer as lib/account-screen.mjs
 # questionRow: words of a known screen, or the first part of one of its rows, a marker, a numbered choice, a line or a frame,
 # a key that answers, a sentence that asks, or anything at the very first column, where Claude Code draws nothing there.
+# `over_mode`: the row of a mode (hoai_mode_row) stands under this one, so it is where the owner's status line stands, and
+# only hoai_question_over_mode and the words of a known screen count.
+set hoai_mode_row {^\s*(?:[\u23f5\u25b6]{1,2}|\u23f8) (?:bypass permissions|accept edits|plan mode|manual mode|auto mode) on(?![A-Za-z0-9_])}
+set hoai_question_over_mode {^\s*(?:[\u276f>\u25cf\u23fa]\s*(?:[0-9]{1,2}[.)]\s|(?:Yes|No)(?![A-Za-z0-9_]))|[0-9]{1,2}[.)]\s+(?:Yes|No)(?![A-Za-z0-9_]))|^\s*(?:\u2500{8,}|\u2501{8,})\s*$|\u2594{8}|^\s*[\u256d\u256e\u2570\u256f\u2502\u250c\u2514\u251c]|another account|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Rr]eturn|[YyNn]) to [a-z]|[Pp]ress (?:[Ee]nter|any key)|[(\[][Yy]/[Nn][)\]]|^\s*[A-Z][^?]*\s[^?]*[A-Za-z]\?\s*$|Paste code here|\[hoai\]}
 set hoai_question_words {This session belongs|Started as another|Copy this session|Logged in as|Exit Claude Code|Change login|Copy to \S+ and continue|don't ask again for|Continuing this conversation in a new account|Go Back|Do you want to (?:proceed|make this edit|create|allow|continue)|Trust this (?:folder|repository|directory|plugin)|Quick safety check|Accessing workspace|Resuming the full session|Select (?:model|login method)|Choose the text style|WARNING: (?:Loading development|Claude Code running)|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Ee]sc|[Tt]ab|[Ss]pace|[Aa]rrow keys?) to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)(?![A-Za-z0-9_])|\u2191/?\u2193? to (?:confirm|select|cancel|exit|go back|navigate|choose|toggle|continue|accept|submit)(?![A-Za-z0-9_])}
 set hoai_question_signs {^\S|\u276f|^\s*>|^\s*(?:[\u25cf\u23fa] )?[0-9]{1,2}[.)]\s|[\u2500\u2501\u2594]{8}|^\s*[\u256d\u256e\u2570\u256f\u2502\u250c\u2514\u251c]|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Rr]eturn|[YyNn]) to [a-z]|[Pp]ress (?:[Ee]nter|any key)|[(\[][Yy]/[Nn][)\]]|^\s*[A-Z][^?]*\s[^?]*\?\s*$|Paste code here|\[hoai\]}
 set hoai_question_rows {
@@ -1009,14 +1016,14 @@ set hoai_question_rows {
   "Do you want to proceed?" "Trust this folder?" "Trust this repository?" "Select model" "Accessing workspace:"
   "Quick safety check" "WARNING:" "Resuming the full session" "Select login method" "Choose the text style"
 }
-proc hoai_question_row {row} {
-  global hoai_question_words hoai_question_signs hoai_question_rows
+proc hoai_question_row {row {over_mode 0}} {
+  global hoai_question_words hoai_question_signs hoai_question_rows hoai_question_over_mode
   if {[regexp {[\u0000-\u0008\u000b-\u001f\u007f]} $row] || $row eq "\ufffd"} { return 1 }
   regsub -all {\s+} [string trim $row] " " text
   regsub -all {Not logged in(?! as)|Continuing automatically at [^\u00b7?]+ \u00b7 esc to cancel} $text "" text
   if {$text eq ""} { return 0 }
-  if {[regexp -- $hoai_question_signs $row] || [regexp -- $hoai_question_words $text]} { return 1 }
-  regsub {^[\u25cf\u23fa\u23bf] ?} $text "" words
+  if {[regexp -- [expr {$over_mode ? $hoai_question_over_mode : $hoai_question_signs}] $row] || [regexp -- $hoai_question_words $text]} { return 1 }
+  regsub [expr {$over_mode ? {^[\u25cf\u23fa\u23bf\u276f>] ?} : {^[\u25cf\u23fa\u23bf] ?}}] $text "" words
   if {$words eq ""} { return 0 }
   if {[regexp {^(?:(?:Started as|Logged in as):? \S+|Copy this session to \S+|Continue, and don't ask again for \S+(?: \S+(?: \S+)?)?)$} $words]} { return 1 }
   if {[regexp {^Copy to \S+( .*)?$} $words -> rest] && [string first $rest " and continue"] == 0 || [regexp {^Copy to \S+$} $words]} { return 1 }

@@ -20,7 +20,7 @@ import { agentServiceNamesFor, buildLaunchRecipe } from '../lib/agent-inventory.
 import { createAccountCardIntake } from '../lib/account-card.ts'
 import { createAccountSessionTracker } from '../lib/agent-state.ts'
 import { ACCOUNT_ANSWER_FILE_NAME, ACCOUNT_WATCH_FILE_NAME, START_WINDOW_MS, accountQuestionStands, accountStopPending, copyAccountForOwner, decideAccountLook, dropEndedAccountStop, loginToken, runAccountPass, tendAccountStop } from '../lib/watcher-account.mjs'
-import { recoveredChat } from '../lib/account-screen.mjs'
+import { holdsQuestion, recoveredChat } from '../lib/account-screen.mjs'
 import { hookSpoolPathFor, transcriptPathFor } from '../lib/watcher-keepalive.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { CHAT, LIVE_354, LOGIN_354, LOGIN_A, LOGIN_B, LOGIN_C, UNDER_BOX, accountScreen, chatUnder, confirmScreen, looks354, pretendClaude, pretendClock, shown } from './helpers/account-screens'
@@ -50,6 +50,14 @@ type Opts = {
 const STARTED = { linux: '777123', darwin: 'Mon Jan  1 00:00:00 2001', win32: '133790000000007001' }
 const TAKEN = { linux: '901234', darwin: 'Mon Jan  1 00:00:01 2001', win32: '133790000000009999' }
 const procStat = (start: string) => `${CLAUDE} (claude) S ${PANE_PID} ${CLAUDE} ${CLAUDE} 0 -1 4194560 100 0 0 0 5 1 0 0 20 0 9 0 ${start} 1000 50\n`
+
+/** A screen as tmux hands it over: every row of the window, the empty ones too (200 by 50, as an agent's own), then the width row. */
+const captured = (screen: string) => (/^hoai-pane-width:\d+$/m.test(screen) ? screen : [...screen.split('\n'), ...Array(Math.max(0, 50 - screen.split('\n').length)).fill(''), 'hoai-pane-width:200'].join('\n'))
+/** The same screen in a window of so many rows: what is at the bottom of it. */
+const inWindow = (screen: string, rows: number, width = 120) => {
+  const all = screen.split('\n').filter((row) => !/^hoai-pane-width:/.test(row))
+  return [...all, ...Array(Math.max(0, rows - all.length)).fill('')].slice(-rows).concat(`hoai-pane-width:${width}`).join('\n')
+}
 
 /** One computer with agent 912 on it, signed in to LOGIN_A. `pass()` is one round of the watcher, a minute later. */
 function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, command = '"C:\\node.exe" "C:\\p\\bin\\hoai-core.mjs" --keep-alive', ids = ['912'], pidTaken = false, startUnreadable = false }: Opts = {}) {
@@ -130,7 +138,7 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
       return out(0, `${columns.join(' ')}\n`)
     }
     if (args[1] !== socket) return out(1)
-    if (args[2] === 'capture-pane') return out(0, `${(shown = claude.screen())}\n`)
+    if (args[2] === 'capture-pane') return out(0, `${(shown = captured(claude.screen()))}\n`)
     // Where the cursor is, is asked of the screen that was read last; a key meets the one that stands there now.
     const did = tmuxKey(args, args[2] === 'if-shell' ? claude.screen() : shown)
     if (!did) return out(1)
@@ -154,7 +162,8 @@ function computer({ platform = 'linux', claude: pretend = { start: 'chat' }, com
         const text = claude.screen()
         const up = /This session belongs to another account|Started as another account|Copy this session to /.test(text)
         // as bin/win32-account-screen.ps1: no word of the chat, only that a session is up
-        const clear = recoveredChat(text) ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : 'HOAI-SCREEN-CLEAR\r\n'
+        const window = captured(text).split('\n')
+        const clear = recoveredChat(text) ? 'HOAI-SCREEN-CLEAR LIVE\r\n' : `HOAI-SCREEN-CLEAR ${window.length - 1}x${window.at(-1)!.split(':')[1]}\r\n`
         child.stdout.emit('data', Buffer.from(up ? `HOAI-SCREEN ${hash(text)} ${Buffer.from(text, 'utf8').toString('base64')}\r\n` : clear))
         await new Promise((resolve) => setImmediate(resolve))
         await clock.sleep(400)
@@ -431,7 +440,7 @@ for (const start of ['account', 'legacy', 'confirm'] as const) {
     switched(c)
     const posts: Array<{ text: string; callbackData: string }> = []
     let tapped = false
-    const card = createAccountCardIntake({
+    const card = createAccountCardIntake({ reach: async () => {},
       dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
       agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: line => c.logs.push(line),
       post: async (_chat, text, button) => { posts.push({ text, callbackData: button.callbackData }); return 200 },
@@ -853,7 +862,7 @@ test('a live recovery during the walk retires the stop before a same-PID recurre
   await c.pass()
   const first = c.stop().key
   const callbacks: string[] = []
-  const card = createAccountCardIntake({
+  const card = createAccountCardIntake({ reach: async () => {},
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
     agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async (_chat, _text, button) => callbacks.push(button.callbackData),
@@ -893,7 +902,7 @@ async function stopped354(over: { session?: () => any } = {}) {
   const posts: Array<{ text: string; callbackData: string }> = []
   const notices: string[] = []
   let answered = false
-  const card = createAccountCardIntake({
+  const card = createAccountCardIntake({ reach: async () => {},
     dir: c.stateDir, fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12', agentName: () => 'Ava', login: () => LOGIN_354,
     claude: () => CLAUDE, session: over.session ?? c.session, log: () => {},
     post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
@@ -1084,9 +1093,10 @@ async function stoppedAgent() {
   switched(c)
   c.daemon({ ownerWaitingSince: new Date(c.clock.now() - 15 * MIN).toISOString() })
   await c.pass()
+  const notices: string[] = []
   const posts: Array<{ text: string; callbackData: string }> = []
   let tapped = 0
-  const card = createAccountCardIntake({
+  const card = createAccountCardIntake({ reach: async () => {},
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
     agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
@@ -1094,11 +1104,11 @@ async function stoppedAgent() {
       id, chatId: 12, sender: 'assistant', text: posts[id - 1]!.text, answeredAt: new Date(c.clock.now()).toISOString(),
       humanPrincipal: true, answerPayload: { answeredByUserId: '7', callbackData: posts[id - 1]!.callbackData },
     } : null,
-    findCard: async () => null, notify: async () => {}, copy: key => c.copy(key),
+    findCard: async () => null, notify: async (_chat, text) => { notices.push(text) }, copy: key => c.copy(key),
   })
   await card.tick()
   assert.equal(posts.length, 1)
-  return { c, card, posts, tap: async () => { tapped = posts.length; await c.clock.sleep(MIN); await card.tick() } }
+  return { c, card, posts, notices, tap: async () => { tapped = posts.length; await c.clock.sleep(MIN); await card.tick() } }
 }
 
 for (const liveReads of [4, 5]) {
@@ -1168,7 +1178,7 @@ for (const platform of ['darwin', 'win32'] as const) {
       const first = c.stop().key
       const posts: Array<{ text: string; callbackData: string }> = []
       let answeredAt = ''
-      const card = createAccountCardIntake({
+      const card = createAccountCardIntake({ reach: async () => {},
         dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
         agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
         post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
@@ -1258,7 +1268,7 @@ for (const fragment of ['This sess', 'Copy thi', '▔', '未知']) {
 test('round 4 a tap delayed across a redraw expires even if the original menu comes back', async () => {
   const { c, posts } = await stoppedAgent()
   const answeredAt = new Date(c.clock.now()).toISOString()
-  const card = createAccountCardIntake({
+  const card = createAccountCardIntake({ reach: async () => {},
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
     agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async () => assert.fail('duplicate card'), findCard: async () => null, notify: async () => {},
@@ -1367,7 +1377,7 @@ test('round 4 the original approval cannot be handed to a reactivated stop', asy
 
 /** The agent's own card intake over the stop on disk, as its daemon runs it. A daemon that starts again gets a new one. */
 function ownCard(c: ReturnType<typeof computer>, posts: string[] = [], notices: string[] = []) {
-  const card = createAccountCardIntake({
+  const card = createAccountCardIntake({ reach: async () => {},
     dir: c.stateDir, fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12', agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE,
     session: () => {
       const state = c.session()
@@ -1617,6 +1627,74 @@ test('a question that has not been on the window for some minutes is gone, and i
   }
 })
 
+test('a window too low for the whole question does not end its stop, however long: one stop, one card, and it is over only when something else shows', async () => {
+  for (const platform of ['linux', 'darwin', 'win32'] as const) {
+    for (const rows of [4, 6, 8, 11]) {
+      const c = computer({ platform, claude: { start: 'account' } })
+      await c.settle()
+      switched(c)
+      c.daemon({ ownerWaitingSince: new Date(c.clock.now() - 15 * MIN).toISOString() })
+      await c.pass()
+      const { key } = c.stop()
+      const whole = c.claude.screen
+      c.claude.screen = () => inWindow(whole(), rows)
+      for (let i = 0; i < 20; i++) await c[i % 2 || platform === 'win32' ? 'pass' : 'tend']()
+      assert.deepEqual([c.stop()?.key, c.stop()?.actionable], [key, false], `${platform}, ${rows} rows: it stands, and no key can go out`)
+      // high again: the same question, so the same card
+      c.claude.screen = whole
+      await c.pass()
+      assert.deepEqual([c.stop()?.key, c.stop()?.actionable], [key, true], `${platform}, ${rows} rows, high again`)
+      // answered in the window while it is low: the chat is known by its box
+      c.claude.screen = () => inWindow(CHAT, Math.max(rows, 6))
+      await c.pass()
+      assert.equal(c.stop(), null, `${platform}, ${rows} rows, the chat`)
+      assert.deepEqual(c.keyOrder, [])
+    }
+  }
+})
+
+test('the owner taps the card while the window is too low to read: no key, and they are not told that the question is over', async () => {
+  const { c, tap, notices } = await stoppedAgent()
+  const whole = c.claude.screen
+  c.claude.screen = () => inWindow(whole(), 8)
+  for (let i = 0; i < 10; i++) await c.tend()
+  await tap()
+  assert.deepEqual(c.keyOrder, [])
+  assert.equal(notices.length, 1)
+  assert.doesNotMatch(notices[0]!, /is over/)
+  assert.match(notices[0]!, /Open the agent window/)
+})
+
+test('how high a window must be is as high as the question can get at its width, with long logins too', () => {
+  const long = (name: string) => `${name}${'x'.repeat(56)}@example.com`
+  for (let width = 24; width <= 220; width++) {
+    for (const look of [accountScreen({ above: [], from: long('a'), now: long('b') }), confirmScreen({ above: [], to: long('b') }), ...looks354()]) {
+      const rows = look.replace(/\s*hoai-pane-width:\d+\s*$/, '').split('\n')
+      const head = rows.map((row) => /another account$|^  Copy this session to/.test(row)).lastIndexOf(true)
+      assert.ok(head >= 0)
+      // as Claude Code wraps: whole words, the rest under the first word of an option, a word longer than the row cut
+      const wrappedRows = (row: string) => {
+        const lead = /^ *(?:❯ *)?/.exec(row)![0].length
+        const room = width - lead
+        let [count, used] = [1, 0]
+        for (const word of row.slice(lead).split(' ')) {
+          if (used && used + 1 + word.length > room) [count, used] = [count + 1, 0]
+          const cells = used + (used ? 1 : 0) + word.length
+          count += Math.max(0, Math.ceil(cells / room) - 1)
+          used = cells % room || cells
+        }
+        return count
+      }
+      const high = rows.slice(head).reduce((sum, row) => sum + wrappedRows(row.trimEnd()), 0)
+      if (holdsQuestion({ rows: high - 1, width })) assert.fail(`${width} wide: ${high} rows are needed, and ${high - 1} count as enough`)
+    }
+  }
+  assert.equal(holdsQuestion({ rows: 24, width: 80 }), true, 'an ordinary terminal is high enough')
+  assert.equal(holdsQuestion({ rows: 50, width: 200 }), true)
+  assert.equal(holdsQuestion({ rows: 12, width: 200 }), false)
+  assert.deepEqual([12, 21, 22].map((rows) => holdsQuestion({ rows, width: null })), [false, false, true], 'a width nobody told is an ordinary one')
+})
+
 test('a window nobody could read says nothing: no number of such looks ends a stop', async () => {
   const { c } = await stoppedAgent()
   for (let i = 0; i < 30; i++) await c.tend({ exec: async () => ({ code: 1, stdout: '' }) })
@@ -1681,6 +1759,29 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
     }
   })
 }
+
+test('a login that changes on the question in the very step of the key: the one step does not see it, and the chat is still not shared with that account', async () => {
+  for (const platform of ['linux', 'darwin'] as const) {
+    const c = computer({ platform, claude: { start: 'account', confirm: { to: LOGIN_C } } })
+    await c.settle()
+    switched(c)
+    c.daemon({ ownerWaitingSince: new Date(c.clock.now() - 15 * MIN).toISOString() })
+    await c.pass()
+    const drawn = c.claude.screen
+    const { exec } = c.context({})
+    const out = await c.copy(c.stop().key, { exec: async (file: string, args: string[], opts: any) => {
+      // tmux takes the step: in that moment the question names another login, as long as the one the owner was asked about
+      if (args[2] === 'if-shell' && / Enter ; /.test(args.join(' '))) c.claude.screen = () => drawn().replaceAll(LOGIN_B, LOGIN_C)
+      return exec(file, args, opts)
+    } })
+    assert.deepEqual(c.keyOrder, ['down', 'down', 'enter'], 'the key went out: logins stand for any sign in that step')
+    assert.ok(!c.claude.picked.includes('Continue'), `${c.claude.picked}`)
+    assert.deepEqual(out, { outcome: 'refused', why: 'copy:other_login' }, 'the confirmation is read anew, and its login is not the owner\'s choice')
+    assert.ok(c.stop(), 'the question still stands')
+    // why the step cannot look at the login: none may reach a command line, which everybody on the computer can read
+    assert.doesNotMatch(JSON.stringify(c.execs), /owner-[abc]|@/)
+  }
+})
 
 test('one try for a stop: the same card never walks the question twice, whatever became of the first time', async () => {
   const { c } = await stoppedAgent()

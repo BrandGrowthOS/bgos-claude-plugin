@@ -236,7 +236,25 @@ export const CHAT = ['  ● Done. The report is in the folder.', '', '───�
  * shell, plan mode, auto mode, usage words. HAND BUILT: the words are Claude Code's or a status line's, the layout is not recorded.
  */
 const BYPASS = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+const EDITS = '  ⏵⏵ accept edits on (shift+tab to cycle)'
+const PLAN = '  ⏸ plan mode on (shift+tab to cycle)'
+/** Every mode row Claude Code draws under the box: the row that says a status line may stand above it. */
+export const MODE_ROWS = [BYPASS, EDITS, PLAN, '  ⏸ manual mode on', '  ⏵⏵ auto mode on (shift+tab to cycle)']
+/** Status lines with a sign that questions have too. Above a mode row they are a status line, and anywhere else a possible question. */
+export const SIGNED_STATUS_LINES: Record<string, string[]> = {
+  'arrows between the parts': ['  ava ❯ main ❯ 42%'],
+  'an arrow first': ['  ❯ ~/agents/ava  main'],
+  'an arrow alone on the second row': ['  ~/agents/ava  main', '  ❯'],
+  'a bar of thick lines': ['  ━━━━━━━━━━━━────── 42%'],
+  'a bar of thin lines': ['  5h ──────────── 31%'],
+  'git\'s sign for new files': ['  Ava main ?'],
+  'a number and a dot first': ['  3. main  42%'],
+  'the very first column': ['ava@host ~/agents/ava main'],
+  'an arrow in the first column': ['❯ ~/agents/ava'],
+  'three rows with a sign each': ['➜  ava git:(main)', '━━━━━━━━────────  42%', '  Opus main* ?'],
+}
 export const UNDER_BOX: Record<string, string[]> = {
+  ...Object.fromEntries(Object.entries(SIGNED_STATUS_LINES).flatMap(([what, rows]) => MODE_ROWS.map((mode) => [`${what}, over${mode.slice(4).replace(/ \(.*/, '')}`, [...rows, mode]]))),
   'a status line alone': ['  opus-5 | main | 42% context | $1.20'],
   'a status line over the mode': ['  ~/agents/ava  main*  42%', BYPASS],
   'a status line of three rows': ['  ava@host ~/agents/ava', '  ▓▓▓░░ 42% · 5h 31% · 7d 92%', '  14:02:11', BYPASS],

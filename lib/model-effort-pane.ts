@@ -40,7 +40,7 @@
  * prompt's first input column, on that row. Anything else remains unknown.
  */
 
-import { EXACT_MODEL_LABELS, PANE_STATE_SEPARATOR, TITLED_RULE_RE, isModelFamily, standsUnderBox, topsBox } from './compact-inject.ts'
+import { EXACT_MODEL_LABELS, PANE_STATE_SEPARATOR, TITLED_RULE_RE, isModelFamily, noQuestionUnder, topsBox } from './compact-inject.ts'
 
 export interface PaneState {
   /** tmux pane id, %N. */
@@ -299,7 +299,9 @@ function locateComposer(capture: string): Composer | null {
         break
       }
     }
-    if (end < 0 || !lines.slice(end + 1).every(standsUnderBox)) return null
+    // A row with an arrow right under a whole box is a status line's, where noQuestionUnder lets it stand.
+    if (end < 0 && ruled) continue
+    if (end < 0 || !noQuestionUnder(lines.slice(end + 1))) return null
     if (!boxed && titled && !topsBox(above.trimEnd(), lines[end]!.trimEnd())) return null
     const read = (raw: string) => (boxed ? unframe(glyphs(raw)) : glyphs(raw))
     const first = afterPrompt(read(raws[i]!))

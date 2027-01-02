@@ -19,21 +19,22 @@
 #                              account headings is on the screen; otherwise HOAI-SCREEN-CLEAR LIVE
 #                              when a live session shows (its footer row, or its message box: the
 #                              same two signs as lib/account-screen.mjs recoveredChat), else
-#                              HOAI-SCREEN-PARTIAL on fragments, else HOAI-SCREEN-CLEAR. An agent's chat never leaves this process. Sends
-#                              nothing.
+#                              HOAI-SCREEN-PARTIAL on fragments, else HOAI-SCREEN-CLEAR <rows>x<columns>, the
+#                              size of the window: a low one may hide the heading. An agent's chat never
+#                              leaves this process. Sends nothing.
 #   -Mode press -Key K -ExpectHash H -ClaudeStart S
 #                              read the screen again; ONLY if its sha256 is still H, and,
 #                              asked right before the write, the process P still runs with
-#                              the start S, write one key event (down and up) of K: up, down
-#                              or enter. There is no parameter for another key or for any
+#                              the start S and is on this very console, write one key event
+#                              (down and up) of K: up, down or enter. There is no parameter for another key or for any
 #                              text. HOAI_ACCOUNT_BINDING (JSON) names the stop and the session the
 #                              owner's tap was for, and the two files that say what they are now;
 #                              without it, or when they differ, nothing is sent.
 #
 # Exit codes: 0 done (the key is written; the time is up; nobody reads the watch
-# any more), 2 no console (it could not be attached, or the agent is gone), 3 the
-# console did not take the key as a whole, 4 the screen could not be read,
-# 5 add-type failed, 7 the screen is not the approved one (nothing was sent),
+# any more), 2 no console (it could not be attached, the agent is gone, or the claude
+# of a press is not on it: nothing was sent), 3 the console did not take the key as a
+# whole, 4 the screen could not be read, 5 add-type failed, 7 the screen is not the approved one (nothing was sent),
 # 8 the claude is not the one any more: it ended, its start cannot be read, or its
 # pid has another start, or the stop or session of the binding is not the one any more,
 # or there is no binding (nothing was sent), 9 live session before a key,
@@ -57,6 +58,7 @@ using System.Text;
 public static class HoaiAccountConsole {
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool FreeConsole();
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AttachConsole(uint pid);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern uint GetConsoleProcessList([Out] uint[] list, uint count);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetConsoleScreenBufferInfo(IntPtr h, out CSBI info);
@@ -83,6 +85,8 @@ public static class HoaiAccountConsole {
 
   // The visible rows of the console's ACTIVE screen buffer. CONOUT$ is opened on every read: the
   // TUI may switch buffers, and a handle opened before the switch keeps reading the old one.
+  // `WindowSize`: the rows and columns of that read, as <rows>x<columns>.
+  public static string WindowSize = "";
   public static string Snapshot() {
     IntPtr output = CreateFileW("CONOUT$", GENERIC_RW, SHARE_RW, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
     if (output == IntPtr.Zero || output == new IntPtr(-1)) return null;
@@ -91,6 +95,7 @@ public static class HoaiAccountConsole {
       if (!GetConsoleScreenBufferInfo(output, out info)) return null;
       int width = info.Win.R - info.Win.L + 1;
       if (width <= 0) return null;
+      WindowSize = String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}x{1}", info.Win.B - info.Win.T + 1, width);
       StringBuilder all = new StringBuilder();
       for (int y = info.Win.T; y <= info.Win.B; y++) {
         char[] row = new char[width];
@@ -137,7 +142,13 @@ public static class HoaiAccountConsole {
     string[] rows = text.Split('\n');
     int after = UnderBox(rows);
     if (after < 0) return false;
-    for (int i = after; i < rows.Length; i++) if (!ComposerFooter(rows[i]) && QuestionRow(rows[i])) return false;
+    return NoQuestionUnder(rows, after);
+  }
+  // As lib/account-screen.mjs noQuestionUnder: the rows from `from` on, all that stands under the message box, hold no question.
+  static bool NoQuestionUnder(System.Collections.Generic.IList<string> rows, int from) {
+    int mode = -1;
+    for (int i = from; i < rows.Count; i++) if (Is(rows[i], ModeRow)) mode = i;
+    for (int i = from; i < rows.Count; i++) if (!ComposerFooter(rows[i]) && QuestionRow(rows[i], i < mode)) return false;
     return true;
   }
 
@@ -188,11 +199,15 @@ public static class HoaiAccountConsole {
   // As lib/account-screen.mjs questionRow: what a row UNDER the message box looks like when it belongs to a question.
   // Any other row may stand there: a status line, a mode, a shell that runs, usage words.
   const string Question = @"^\S|\u276f|^\s*>|^\s*(?:[\u25cf\u23fa] )?[0-9]{1,2}[.)]\s|[\u2500\u2501\u2594]{8}|^\s*[\u256d\u256e\u2570\u256f\u2502\u250c\u2514\u251c]|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Rr]eturn|[YyNn]) to [a-z]|[Pp]ress (?:[Ee]nter|any key)|[(\[][Yy]/[Nn][)\]]|^\s*[A-Z][^?]*\s[^?]*\?\s*$|Paste code here|\[hoai\]";
-  public static bool QuestionRow(string row) {
+  // `overMode`: the row of a mode stands under this one, where the owner's status line stands (QuestionOverMode).
+  const string ModeRow = @"^\s*(?:[\u23f5\u25b6]{1,2}|\u23f8) (?:bypass permissions|accept edits|plan mode|manual mode|auto mode) on(?![A-Za-z0-9_])";
+  const string QuestionOverMode = @"^\s*(?:[\u276f>\u25cf\u23fa]\s*(?:[0-9]{1,2}[.)]\s|(?:Yes|No)(?![A-Za-z0-9_]))|[0-9]{1,2}[.)]\s+(?:Yes|No)(?![A-Za-z0-9_]))|^\s*(?:\u2500{8,}|\u2501{8,})\s*$|\u2594{8}|^\s*[\u256d\u256e\u2570\u256f\u2502\u250c\u2514\u251c]|another account|(?:^|[^A-Za-z0-9_])(?:[Ee]nter|[Rr]eturn|[YyNn]) to [a-z]|[Pp]ress (?:[Ee]nter|any key)|[(\[][Yy]/[Nn][)\]]|^\s*[A-Z][^?]*\s[^?]*[A-Za-z]\?\s*$|Paste code here|\[hoai\]";
+  public static bool QuestionRow(string row, bool overMode) {
     if (row == "\ufffd" || Is(row, @"[\x00-\x08\x0b-\x1f\x7f]")) return true;
     string text = System.Text.RegularExpressions.Regex.Replace(row.Trim(), @"\s+", " ");
     text = System.Text.RegularExpressions.Regex.Replace(text, @"Not logged in(?! as)|Continuing automatically at [^\u00b7?]+ \u00b7 esc to cancel", "");
     if (text.Length == 0) return false;
+    if (overMode) return Is(row, QuestionOverMode) || KnownWords(text, System.Text.RegularExpressions.Regex.Replace(text, @"^[\u25cf\u23fa\u23bf\u276f>] ?", ""));
     return Is(row, Question) || KnownWords(text, System.Text.RegularExpressions.Regex.Replace(text, @"^[\u25cf\u23fa\u23bf] ?", ""));
   }
   // The last row of a message box: its rule, hoai's launch line over it, or the bottom of a frame.
@@ -260,11 +275,8 @@ public static class HoaiAccountConsole {
       if (transcript) return true;
     }
     int end = rows.Count;
-    while (end > 0 && !ClosesBox(rows[end - 1])) {
-      end--;
-      if (!ComposerFooter(rows[end]) && QuestionRow(rows[end])) return false;
-    }
-    if (end < 3) return false;
+    while (end > 0 && !ClosesBox(rows[end - 1])) end--;
+    if (end < 3 || !NoQuestionUnder(rows, end)) return false;
     string bottom = rows[end - 1];
     int p = end - 2;
     while (p > 0 && Is(rows[p], @"^  [^ \u276f>\u2594\u2500]")) p--;
@@ -302,9 +314,24 @@ public static class HoaiAccountConsole {
     }
   }
 
+  // Is this process on the console this helper is attached to, the one it reads and writes? Windows gives no list at all
+  // when it has no room for the whole one, and 0 when it cannot say: no proof.
+  static bool OnThisConsole(uint pid) {
+    uint[] list = new uint[64];
+    uint count = GetConsoleProcessList(list, (uint)list.Length);
+    if (count > list.Length) {
+      list = new uint[count + 16];
+      count = GetConsoleProcessList(list, (uint)list.Length);
+    }
+    if (count > list.Length) return false;
+    for (int i = 0; i < count; i++) if (list[i] == pid) return true;
+    return false;
+  }
+
   // One key: a key down and a key up, and nothing else, for the claude the walk began with only. It is
   // asked for right before the write, by its pid and its start: a claude that ended while this helper
-  // started, and another process that has its pid since, get nothing (2). 1: not written.
+  // started, and another process that has its pid since, get nothing (2). Nor does one that is not on
+  // this console (3): the key would reach whatever reads here. 1: not written.
   public static int Press(ushort virtualKey, ushort scan, int character, uint state, uint claudePid, long claudeStart) {
     IntPtr input = CreateFileW("CONIN$", GENERIC_RW, SHARE_RW, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
     if (input == IntPtr.Zero || input == new IntPtr(-1)) return 1;
@@ -321,8 +348,10 @@ public static class HoaiAccountConsole {
         r.ControlKeyState = state;
         recs[i] = r;
       }
+      bool here = OnThisConsole(claudePid);
       long now = StartOf(claudePid);
       if (now <= 0 || now != claudeStart) return 2;
+      if (!here) return 3;
       uint written;
       return WriteConsoleInputW(input, recs, 2, out written) && written == 2 ? 0 : 1;
     } finally {
@@ -374,6 +403,8 @@ if ($Mode -eq 'watch') {
     $line = Get-ScreenState $text
     if ($line -eq 'HOAI-SCREEN') {
       $line = 'HOAI-SCREEN ' + [HoaiAccountConsole]::Sha256Hex($text) + ' ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
+    } elseif ($line -eq 'HOAI-SCREEN-CLEAR') {
+      $line = $line + ' ' + [HoaiAccountConsole]::WindowSize
     }
     $bytes = [System.Text.Encoding]::ASCII.GetBytes($line + "`n")
     try {
@@ -416,7 +447,8 @@ $written = switch ($Key) {
   'down' { [HoaiAccountConsole]::Press(0x28, 0x50, 0, 0x100, $claude, $start) }
   'enter' { [HoaiAccountConsole]::Press(0x0D, 0x1C, 13, 0x0, $claude, $start) }
 }
-# 2: that claude is not the one any more, and nothing was written.
+# 2: that claude is not the one any more; 3: it is not on this console. Nothing was written.
 if ($written -eq 2) { exit 8 }
+if ($written -eq 3) { exit 2 }
 if ($written -ne 0) { exit 3 }
 exit 0

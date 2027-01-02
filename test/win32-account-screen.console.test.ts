@@ -213,7 +213,9 @@ for (const [label, chat, said] of [
       const [first, ...lines] = out.stdout.split(/\r?\n/).filter(Boolean)
       assert.match(first ?? '', /^HOAI-CLAUDE [1-9][0-9]{0,17}$/, 'first, once: when the claude started')
       assert.ok(lines.length >= 3, `${lines.length} looks`)
-      assert.deepEqual([...new Set(lines)], [said])
+      // a screen that is neither comes with the size of the window, and nothing else
+      const size = said === 'HOAI-SCREEN-CLEAR' ? / [1-9]\d*x[1-9]\d*$/ : /$/
+      assert.deepEqual([...new Set(lines.map((row) => (size.test(row) ? row.replace(size, '') : `no size: ${row}`)))], [said])
       const stale = await run(win32AccountHelperArgs({ helperDir: BIN_DIR, consolePid: claude.pid, claudePid: claude.pid, mode: 'press', key: 'enter', expectHash: 'a'.repeat(64), claudeStart: '133790123456789012' })!)
       assert.equal(stale.code, said === 'HOAI-SCREEN-CLEAR LIVE' ? 9 : 7, stale.stderr)
       assert.deepEqual(claude.keys(), [], 'a watch sends nothing')
@@ -253,6 +255,9 @@ test('a key goes only to the claude the walk began with: a start that is not its
     // its pid, with a start that is not its own: another process, as when the pid was given again
     const wrong = await press(other.pid, String(BigInt(theirs.start) + BigInt(1)), theirs.hash)
     assert.equal(wrong.code, 8, wrong.stdout + wrong.stderr)
+    // itself, by its pid and its start, and alive: but it is on a console of its own, and this one is the owner's
+    const elsewhere = await press(other.pid, theirs.start, theirs.hash)
+    assert.equal(elsewhere.code, 2, elsewhere.stdout + elsewhere.stderr)
     other.stop()
     let after = await look(other.pid)
     for (let i = 0; i < 10 && after.said !== 'HOAI-CLAUDE UNREADABLE'; i++) after = await look(other.pid)

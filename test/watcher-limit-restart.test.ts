@@ -124,7 +124,8 @@ function world(
         if (key.pressed) entered[id] = (entered[id] ?? 0) + 1
         return { ...none, code: 0, stdout: key.stdout }
       }
-      return typeof shown === 'string' ? { code: 0, stdout: `${shown}\n`, stderr: '', error: null, timedOut: false } : { ...none, code: shown.code }
+      // as tmux does: every row of the window, the empty ones at its foot too
+      return typeof shown === 'string' ? { code: 0, stdout: `${shown}${'\n'.repeat(Math.max(1, 51 - shown.split('\n').length))}`, stderr: '', error: null, timedOut: false } : { ...none, code: shown.code }
     },
     execSync: () => ({ code: 1, stdout: '' }),
     now: () => nowMs,

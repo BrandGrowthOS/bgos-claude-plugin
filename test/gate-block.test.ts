@@ -1653,8 +1653,11 @@ test('account rule: a whole message box below the heading is a live chat whateve
   assert.deepEqual(await runAccountProcs([up(`${quote}\r\n  opus-5 | main`), up(pane([]).replace(/─{8,}(?!.*─{8,})/s, ''))]), ['', ''])
   // row by row, the same answer as Node
   const rows = underBoxRows()
-  const [got] = await runAccountProcs([{ raw: rows.join('\n'), tcl: 'each_row $raw' }], ['proc each_row {raw} { set out ""; foreach row [split $raw "\\n"] { append out [hoai_question_row $row] }; return $out }'])
-  assert.deepEqual([...got!].map((answer, i) => `${answer} ${rows[i]}`), rows.map((row) => `${questionRow(row) ? 1 : 0} ${row}`))
+  // on its own, and over the row of a mode
+  for (const over of [false, true]) {
+    const [got] = await runAccountProcs([{ raw: rows.join('\n'), tcl: `each_row $raw ${Number(over)}` }], ['proc each_row {raw over} { set out ""; foreach row [split $raw "\\n"] { append out [hoai_question_row $row $over] }; return $out }'])
+    assert.deepEqual([...got!].map((answer, i) => `${answer} ${rows[i]}`), rows.map((row) => `${questionRow(row, over) ? 1 : 0} ${row}`), over ? 'over a mode row' : 'on its own')
+  }
 })
 
 test('the reader recognizes the three positions of the unnamed destination menu', async () => {

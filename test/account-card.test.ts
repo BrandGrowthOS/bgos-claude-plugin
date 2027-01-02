@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { TAP_EXPIRED_RETIRED, createAccountCardIntake, findAccountCardRow } from '../lib/account-card.ts'
 import { loginToken } from '../lib/watcher-account.mjs'
+import { OUTAGE_CASES } from './helpers/account-outage.ts'
 import { LOGIN_B, LOGIN_C } from './helpers/account-screens.ts'
 import { memoryFs } from './helpers/memory-fs.ts'
 
@@ -19,6 +20,8 @@ function rig() {
   let now = Date.UTC(2026, 0, 2)
   const state = { chat: '12' as string | null, login: LOGIN_B, pid: 42, answer: null as any, fail: false, lost: false, hidden: false, outcome: 'answered', noId: false, onRead: () => {},
     transportError: null as Error | null, attempts: 0, lookups: 0, historyDown: false, notifyError: null as Error | null, notifyRefused: false,
+    /** What happens while the daemon asks whether the server answers; a throw: it does not. */
+    onReach: (): void | Promise<void> => {},
     /** The notice is at the server, and its answer never comes: the daemon ends there. */
     notifyHangs: false,
     /** How far the server's clock is ahead of this computer's, in ms, once it is known to differ. */
@@ -27,6 +30,7 @@ function rig() {
   const intake = () => createAccountCardIntake({
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
     login: () => state.login, claude: () => state.pid, session: () => session,
+    reach: async () => { await state.onReach() },
     post: async (chat, text, button) => {
       state.attempts++
       if (state.transportError) throw state.transportError
@@ -177,6 +181,37 @@ test('unresolved delivery offers one manual path across six polls and restarts, 
   assert.deepEqual(h.copies, [])
 })
 
+for (const [what, run] of Object.entries(OUTAGE_CASES)) test(`on node: ${what}`, run)
+
+test('what changed while the daemon asked whether the server answers gets no card and no notice', async () => {
+  for (const [what, change] of Object.entries({
+    'the stop is over': h => { h.fs.rm(STOP) },
+    'another stop stands': h => { h.stop('b'.repeat(32)) },
+    'its screen cannot be read now': h => { changeStop(h, { actionable: false }) },
+    'another claude': h => { h.state.pid++ },
+    'another login': h => { h.state.login = LOGIN_C },
+    'another main chat': h => { h.state.chat = '13' },
+    'no main chat': h => { h.state.chat = null },
+  } satisfies Record<string, (h: ReturnType<typeof rig>) => void>)) {
+    const h = rig()
+    h.state.onReach = () => change(h)
+    await h.intake().tick()
+    assert.deepEqual([h.state.attempts, h.fs.files.has('/agent/account-card.json')], [0, false], what)
+  }
+  for (const [what, change] of Object.entries({
+    'the stop is over': h => { h.fs.rm(STOP) },
+    'another claude': h => { h.state.pid++ },
+    'no main chat': h => { h.state.chat = null },
+  } satisfies Record<string, (h: ReturnType<typeof rig>) => void>)) {
+    const h = rig()
+    changeStop(h, { actionable: false })
+    let asked = 0
+    h.state.onReach = () => { asked++; change(h) }
+    await polls(h, h.intake())
+    assert.deepEqual([asked, h.state.notifyCalls], [1, 0], what)
+  }
+})
+
 test('an owner, a human click, the original card, the same session, stop and destination are all required', async () => {
   for (const change of [
     (h: ReturnType<typeof rig>) => { h.state.answer.answerPayload.answeredByUserId = '8' },
@@ -213,6 +248,7 @@ test('the active daemon reads the original card and hands verified consent to th
   const block = server.slice(server.indexOf('createAccountCardIntake({'), server.indexOf('createAccountNoticeIntake({'))
   assert.match(block, /lockHeld/)
   assert.match(block, /chatOwnership\.isOwners/)
+  assert.match(block, /reach: async \(chat\) => \{\n\s+await bgosGet\(`chats\/\$\{encodeURIComponent\(chat\)\}\/messages\?[^`]+`, \{ conditional: false \}\)\n\s+\},/)
   assert.match(block, /post: sendAccountNotice,/)
   assert.match(server, /const sendAccountNotice = async \([^]{0,160}?try \{\n\s+return await sendConnectionNotice\(chat, text, button\)/)
   assert.match(block, /conditional: false/)

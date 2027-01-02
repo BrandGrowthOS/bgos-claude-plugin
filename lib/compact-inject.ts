@@ -47,7 +47,7 @@
 //                      path from $TMUX. Zero supervisor changes needed.
 //   BGOS_REMOTE_COMPACT=off  hard opt-out, wins over everything.
 
-import { composerOf, plainComposer, standsUnderBox, TITLED_RULE_RE, topsBox, withoutLooseRows } from './account-screen.mjs'
+import { composerOf, noQuestionUnder, plainComposer,TITLED_RULE_RE, topsBox, withoutLooseRows } from './account-screen.mjs'
 import { GOAL_CONDITION_MAX } from './goal-status.ts'
 
 /** The runtime's own cap on a /goal condition, shared with the lane's mapper
@@ -249,7 +249,7 @@ export function buildProbeArgs(t: TmuxTarget): string[] {
 // its exact switch dialog). The other controls use a plain composer capture.
 type ExpectedPane = { approvedPane: string } | { composer: string; afterSubmit?: boolean }
 
-export { standsUnderBox, TITLED_RULE_RE, topsBox }
+export { noQuestionUnder,TITLED_RULE_RE, topsBox }
 
 function tmuxCommandIndex(argv: readonly string[]) {
   return argv[1] === '-L' || argv[1] === '-S' ? 3 : 1

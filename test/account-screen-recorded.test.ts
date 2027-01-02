@@ -19,7 +19,7 @@ import {
   buildGoalSetInjectionSteps, buildInjectionSteps, buildInterruptSteps, buildSetEffortInjectionSteps, buildSetModelInjectionSteps,
   guardedTmux, type TmuxTarget,
 } from '../lib/compact-inject.ts'
-import { LIVE_354, LOGIN_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, QUESTION_UNDER_BOX, RECORDED_LOGIN, UNDER_BOX, chatUnder, looks354, questionLookalikes, recordedLooks, recordedStart, shown } from './helpers/account-screens.ts'
+import { LIVE_354, LOGIN_354, MAC_ORDINARY_ROWS, MAC_PARTIAL_ROWS, MODE_ROWS, ORDINARY_ROWS, PARTIAL_ROWS, QUESTION_UNDER_BOX, RECORDED_LOGIN, SIGNED_STATUS_LINES, UNDER_BOX, chatUnder, looks354, questionLookalikes, recordedLooks, recordedStart, shown } from './helpers/account-screens.ts'
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;:]*m/g, '')
 /** The index of the last row that matches, or -1 (the typecheck's library has no findLastIndex). */
@@ -609,13 +609,47 @@ test('the message box is the proof of a chat: every control goes out whole whate
 test('a row under the box that looks like a question still stops every control, alone and under every row that passes', async () => {
   const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
   const bad = [...QUESTION_UNDER_BOX, [`${mode} · esc to cancel`], [`${mode} · esc to interrupt · y to approve`], [`${mode} · esc…`, 'more'], [mode, '  ❯ medium · /effort'], [mode, '  1. medium · /effort']]
+  // what only has a sign that status lines have too, and says nothing a question says: fine over the row of a mode, and only there
+  const signOnly = [['❯ '], ['unrecognized'], ['中'], ['ava@host ~ %'], ['➜  ava'], [`${mode} · esc…`, 'more'], [mode, '  ❯ medium · /effort'], [mode, '  1. medium · /effort']].map(String)
+  let passed = 0
   for (const rows of bad) {
-    for (const under of [rows, [mode, ...rows], ['  opus-5 | main | 42% context', ...rows, mode]]) {
+    const over = ['  opus-5 | main | 42% context', ...rows, mode]
+    const fine = signOnly.includes(String(rows))
+    for (const under of [rows, [mode, ...rows], ...(fine ? [[...over, ...rows]] : [over, [...rows, mode, '  ? for shortcuts'], [...rows, mode, mode]])]) {
       const pane = chatUnder(under)
       assert.equal(plainComposer(pane), null, JSON.stringify(under))
       assert.equal(recoveredChat(pane), false, JSON.stringify(under))
       await noKeys(pane, JSON.stringify(under))
     }
+    if (!fine) continue
+    passed++
+    assert.equal(recoveredChat(chatUnder(over)), true, JSON.stringify(over))
+  }
+  assert.equal(passed, signOnly.length)
+})
+
+test('a status line with a question\'s sign needs the row of a mode under it: alone, under that row, or over another footer it proves no chat', () => {
+  for (const [what, rows] of Object.entries(SIGNED_STATUS_LINES)) {
+    for (const mode of MODE_ROWS) {
+      assert.equal(recoveredChat(chatUnder([...rows, mode])), true, `${what}, ${mode}`)
+      for (const under of [rows, [mode, ...rows], [...rows, '  ? for shortcuts'], [...rows, mode.replace(' on', ' one')], [...rows, `  see ${mode.trim()}`]]) assert.equal(recoveredChat(chatUnder(under)), false, `${what}, ${JSON.stringify(under)}`)
+    }
+  }
+})
+
+test('every recorded question stays one over the row of a mode too, whole or from any of its rows on', async () => {
+  const mode = '  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  for (const look of [...looks354(), ...recordedLooks()]) {
+    const rows = look.split('\n').filter((row) => !/^hoai-pane-width:/.test(row))
+    const head = rows.map((row) => /^\s*(?:This session belongs to another account|Started as another account|Copy this session to )/.test(row)).lastIndexOf(true)
+    assert.ok(head >= 0)
+    const last = rows.map((row) => !!row.trim()).lastIndexOf(true)
+    for (let from = head; from <= last; from++) {
+      const pane = chatUnder([...rows.slice(from, last + 1), mode])
+      assert.equal(recoveredChat(pane), false, pane.slice(-300))
+      assert.equal(plainComposer(pane), null)
+    }
+    await noKeys(chatUnder([...rows.slice(head), mode]), 'the question over a mode row')
   }
 })
 
