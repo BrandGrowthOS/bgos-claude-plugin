@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { TAP_EXPIRED_RETIRED, createAccountCardIntake, findAccountCardRow } from '../lib/account-card.ts'
+import { TAP_EXPIRED_RETIRED, createAccountCardIntake, findAccountCardRow, noticeArrived } from '../lib/account-card.ts'
 import { loginToken } from '../lib/watcher-account.mjs'
 import { OUTAGE_CASES } from './helpers/account-outage.ts'
 import { LOGIN_B, LOGIN_C } from './helpers/account-screens.ts'
@@ -24,13 +24,26 @@ function rig() {
     onReach: (): void | Promise<void> => {},
     /** The notice is at the server, and its answer never comes: the daemon ends there. */
     notifyHangs: false,
+    /** The server takes the notice, and its answer is lost. */
+    notifyLost: false,
+    /** Chats whose history cannot be read, and how often somebody looked for a notice. */
+    unreadable: new Set<string>(), looks: 0,
     /** How far the server's clock is ahead of this computer's, in ms, once it is known to differ. */
     serverAhead: null as number | null, reads: 0, notifyCalls: 0, rows: new Map<number, any>() }
   const toldIn: string[] = []
   const intake = () => createAccountCardIntake({
     dir: '/agent', fs, now: () => now, ownerId: '7', ownerChat: () => state.chat, agentName: () => 'Ava',
     login: () => state.login, claude: () => state.pid, session: () => session,
-    reach: async () => { await state.onReach() },
+    reach: async (chat) => {
+      await state.onReach()
+      if (state.unreadable.has(chat)) throw new Error('no answer')
+      return 1000 + notices.length
+    },
+    said: async (chat, text, after) => {
+      state.looks++
+      if (state.unreadable.has(chat)) throw new Error('no history')
+      return notices.some((notice, i) => notice === text && toldIn[i] === chat && 1001 + i > after)
+    },
     post: async (chat, text, button) => {
       state.attempts++
       if (state.transportError) throw state.transportError
@@ -40,7 +53,7 @@ function rig() {
       return state.noId ? null : 200 + posts.length
     },
     readMessage: async (chat, id) => {
-      assert.equal(chat, '12')
+      assert.equal(chat, posts[id - 201]?.chat ?? '12', 'the chat its card stands in')
       state.reads++
       if (state.rows.has(id)) return state.rows.get(id)
       if (id !== 200 + posts.length) return null
@@ -61,6 +74,7 @@ function rig() {
       if (state.notifyRefused) return 'rejected' as const
       notices.push(text)
       toldIn.push(chat)
+      if (state.notifyLost) throw new Error('its answer was lost')
       if (state.notifyHangs) await new Promise(() => {})
     },
     log: () => {},
@@ -248,7 +262,9 @@ test('the active daemon reads the original card and hands verified consent to th
   const block = server.slice(server.indexOf('createAccountCardIntake({'), server.indexOf('createAccountNoticeIntake({'))
   assert.match(block, /lockHeld/)
   assert.match(block, /chatOwnership\.isOwners/)
-  assert.match(block, /reach: async \(chat\) => \{\n\s+await bgosGet\(`chats\/\$\{encodeURIComponent\(chat\)\}\/messages\?[^`]+`, \{ conditional: false \}\)\n\s+\},/)
+  // what these two read from a real server is played in test/account-notice-kept.daemon.test.ts
+  assert.match(block, /reach: async \(chat\) => \{\n\s+const raw = await bgosGet\(`chats\/\$\{encodeURIComponent\(chat\)\}\/messages\?[^`]+`, \{ conditional: false \}\)/)
+  assert.match(block, /said: \(chat, text, after\) => noticeArrived\(text, after, async \(beforeId\) => \{[^]*?\{ conditional: false \},/)
   assert.match(block, /post: sendAccountNotice,/)
   assert.match(server, /const sendAccountNotice = async \([^]{0,160}?try \{\n\s+return await sendConnectionNotice\(chat, text, button\)/)
   assert.match(block, /conditional: false/)
@@ -515,27 +531,31 @@ test('rvplug533 3: a card nobody can use any more, because the login here change
   assert.deepEqual([h.posts.length, h.notices.length, h.copies], [1, 1, []])
 })
 
-test('rvplug533 3: a notice the server refused, or that never left, is tried again; one that may have arrived is not', async () => {
-  for (const [what, set, clear, want] of [
-    ['refused', (h: ReturnType<typeof rig>) => { h.state.notifyRefused = true }, (h: ReturnType<typeof rig>) => { h.state.notifyRefused = false }, 1],
-    ['no connection', (h: ReturnType<typeof rig>) => { h.state.notifyError = refusedConnection() }, (h: ReturnType<typeof rig>) => { h.state.notifyError = null }, 1],
-    ['lost answer', (h: ReturnType<typeof rig>) => { h.state.notifyError = new Error('timeout') }, (h: ReturnType<typeof rig>) => { h.state.notifyError = null }, 0],
-  ] as const) {
+/** Every way a notice can fail: is it at the server all the same? */
+const FAILS: [what: string, set: (h: ReturnType<typeof rig>, on: boolean) => void, arrives: boolean][] = [
+  ['refused', (h, on) => { h.state.notifyRefused = on }, false],
+  ['no connection', (h, on) => { h.state.notifyError = on ? refusedConnection() : null }, false],
+  ['a 503, and it did not arrive', (h, on) => { h.state.notifyError = on ? new Error('503') : null }, false],
+  ['its answer was lost, and it did arrive', (h, on) => { h.state.notifyLost = on }, true],
+]
+
+test('rvplug533 3: a notice that failed is kept and said once, whatever the failure said of it', async () => {
+  for (const [what, set, arrives] of FAILS) {
     const h = rig()
     changeStop(h, { actionable: false })
-    set(h)
+    set(h, true)
     const card = h.intake()
     for (let i = 0; i < 7; i++) {
       await card.tick()
       h.advance()
     }
-    assert.equal(h.notices.length, 0, what)
-    clear(h)
+    assert.equal(h.notices.length, arrives ? 1 : 0, what)
+    set(h, false)
     for (let i = 0; i < 7; i++) {
       await card.tick()
       h.advance()
     }
-    assert.equal(h.notices.length, want, what)
+    assert.equal(h.notices.length, 1, what)
   }
 })
 
@@ -605,13 +625,9 @@ test('a card that cannot be used any more is told once, in the main chat of now,
   }
 })
 
-test('that notice is tried again until the server took it, by a daemon that starts again too, and one that may have arrived is not', async () => {
+test('that notice is kept until it is surely said, by a daemon that starts again too, and is said once', async () => {
   for (const [what, { does }] of Object.entries(USED_UP)) {
-    for (const [how, fail, want] of [
-      ['refused', (h: Rig, on: boolean) => { h.state.notifyRefused = on }, 1],
-      ['no connection', (h: Rig, on: boolean) => { h.state.notifyError = on ? refusedConnection() : null }, 1],
-      ['its answer was lost', (h: Rig, on: boolean) => { h.state.notifyError = on ? new Error('timeout') : null }, 0],
-    ] as const) {
+    for (const [how, fail, arrives] of FAILS) {
       const h = rig()
       let card = h.intake()
       await card.tick()
@@ -619,15 +635,241 @@ test('that notice is tried again until the server took it, by a daemon that star
       fail(h, true)
       await card.tick()
       await polls(h, card)
-      assert.deepEqual([h.notices.length, h.state.notifyCalls > 1], [0, want === 1], `${what}, ${how}`)
+      assert.deepEqual([h.notices.length, h.state.notifyCalls > 1], [arrives ? 1 : 0, !arrives], `${what}, ${how}`)
       fail(h, false)
       card = h.intake()
       await polls(h, card)
       await polls(h, card)
-      assert.equal(h.notices.length, want, `${what}, ${how}`)
+      assert.equal(h.notices.length, 1, `${what}, ${how}`)
       assert.equal(h.posts.length, 1)
     }
   }
+})
+
+/** A notice is owed (the copy the owner asked for failed), and its one send got a 503. `arrived`: the server took it all the same. */
+async function inDoubt(arrived = false) {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  h.state.outcome = 'no_question'
+  h.state.answer = h.answer()
+  if (arrived) h.state.notifyLost = true
+  else h.state.notifyError = new Error('503')
+  await card.tick()
+  h.state.notifyLost = false
+  h.state.notifyError = null
+  assert.deepEqual([h.state.notifyCalls, h.notices.length], [1, arrived ? 1 : 0])
+  return h
+}
+
+test('a notice that may have arrived waits a minute before anybody looks for it, and as long as the chat cannot be read', async () => {
+  const h = await inDoubt()
+  for (let i = 0; i < 5; i++) {
+    h.advance(10_000)
+    // a daemon that starts again keeps to the same minute
+    await h.intake().tick()
+  }
+  assert.deepEqual([h.state.looks, h.state.notifyCalls], [0, 1], 'it can still be on its way')
+  // a clock that is set back does not end the wait, and does not make it endless
+  h.advance(-60 * 60_000)
+  const card = h.intake()
+  await card.tick()
+  assert.deepEqual([h.state.looks, h.state.notifyCalls], [0, 1])
+  h.state.unreadable.add('12')
+  for (let i = 0; i < 60; i++) {
+    h.advance()
+    await card.tick()
+  }
+  assert.deepEqual([h.state.looks, h.state.notifyCalls, h.notices.length], [60, 1, 0], 'nobody knows: it is not said again')
+  h.state.unreadable.clear()
+  h.advance()
+  await card.tick()
+  assert.equal(h.notices.length, 1)
+  await polls(h, card)
+  assert.equal(h.notices.length, 1)
+})
+
+test('a notice that came late, after it was looked for and sent again, is found as well: no third one', async () => {
+  const h = await inDoubt()
+  const card = h.intake()
+  h.state.notifyError = new Error('503')
+  h.advance()
+  await card.tick()
+  assert.deepEqual([h.state.looks, h.state.notifyCalls], [1, 2])
+  // the very first one turns up now
+  h.state.notifyError = null
+  h.notices.push('something else', (JSON.parse(h.fs.readFile('/agent/account-card.json')!) as { doubt: { text: string } }).doubt.text)
+  h.toldIn.push('12', '12')
+  await polls(h, card)
+  assert.deepEqual([h.state.notifyCalls, h.notices.length], [2, 2])
+})
+
+test('a kept notice whose main chat changed is looked for where it was sent, and said in the main chat of now only if it is not there', async () => {
+  for (const arrived of [true, false]) {
+    const h = await inDoubt(arrived)
+    h.state.chat = '13'
+    await polls(h, h.intake())
+    await polls(h, h.intake())
+    assert.deepEqual([h.notices.length, h.toldIn], [1, [arrived ? '12' : '13']], `arrived: ${arrived}`)
+  }
+})
+
+test('a kept notice does not wait for ever for an old main chat that cannot be read any more, and restarts do not start that wait again', async () => {
+  const h = await inDoubt()
+  h.state.chat = '13'
+  h.state.unreadable.add('12').add('13')
+  for (let i = 0; i < 10; i++) {
+    h.advance()
+    await h.intake().tick()
+  }
+  assert.equal(h.state.notifyCalls, 1, 'the server reads nothing at all: that says nothing of the old chat')
+  h.state.unreadable.delete('13')
+  for (let i = 0; i < 2; i++) {
+    h.advance()
+    await h.intake().tick()
+  }
+  assert.equal(h.state.notifyCalls, 1, 'once or twice can be chance')
+  h.advance()
+  await h.intake().tick()
+  assert.deepEqual([h.notices.length, h.toldIn], [1, ['13']])
+  await polls(h, h.intake())
+  assert.equal(h.notices.length, 1)
+})
+
+test('a notice is not sent again while the card it speaks of can be used, and not for a question that is over', async () => {
+  // "I cannot offer the choice here": its one send got a 503, and then the screen can be read.
+  const h = rig()
+  changeStop(h, { actionable: false })
+  const card = h.intake()
+  await card.tick()
+  h.state.notifyError = new Error('503')
+  for (let i = 0; i < 3; i++) {
+    h.advance()
+    await card.tick()
+  }
+  assert.equal(h.state.notifyCalls, 1)
+  h.state.notifyError = null
+  changeStop(h, { actionable: true })
+  await polls(h, card)
+  await polls(h, card)
+  assert.deepEqual([h.posts.length, h.notices], [1, []])
+  // the login here changes: now that card is no use, and the owner has not been told anything yet
+  h.state.login = LOGIN_C
+  await polls(h, card)
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0]!, /cannot offer the choice here/)
+})
+
+test('a screen that can be read again while the daemon asks whether the server answers gets its card, and no notice that there is none', async () => {
+  const h = rig()
+  changeStop(h, { actionable: false })
+  const card = h.intake()
+  await card.tick()
+  h.state.onReach = () => changeStop(h, { actionable: true })
+  await polls(h, card)
+  await polls(h, card)
+  assert.deepEqual([h.posts.length, h.state.notifyCalls, h.notices], [1, 0, []])
+})
+
+test('no notice for a question that was over before it could go out; the owner\'s own tap still gets its answer', async () => {
+  const over: Record<string, (h: Rig) => void> = {
+    'answered in the window': h => { h.fs.rm(STOP) },
+    'claude was started again': h => { h.state.pid++ },
+    'another question stands': h => { h.stop('b'.repeat(32)) },
+  }
+  for (const [end, ends] of Object.entries(over)) {
+    for (const [what, { does }] of Object.entries(USED_UP)) {
+      const h = rig()
+      const card = h.intake()
+      await card.tick()
+      does(h)
+      h.state.onReach = () => { throw new Error('no answer') }
+      await card.tick()
+      h.advance()
+      await card.tick()
+      assert.equal(h.state.notifyCalls, 0, `${what}, ${end}`)
+      ends(h)
+      await polls(h, card)
+      h.state.onReach = () => {}
+      await polls(h, h.intake())
+      await polls(h, h.intake())
+      const says = what === 'the tap came too late' ? /^The question behind that account choice is over/ : what === 'the copy failed' ? /could not confirm/ : null
+      assert.equal(h.notices.length, says ? 1 : 0, `${what}, ${end}: ${h.notices}`)
+      if (says) assert.match(h.notices[0]!, says)
+    }
+    // A card in doubt, and "undelivered" owed.
+    const h = rig()
+    h.state.transportError = new Error('503')
+    const card = h.intake()
+    await card.tick()
+    h.state.transportError = null
+    h.state.onReach = () => { throw new Error('no answer') }
+    await polls(h, card)
+    assert.match(h.fs.readFile('/agent/account-card.json')!, /"owed":\["undelivered"\]/)
+    ends(h)
+    await polls(h, card)
+    h.state.onReach = () => {}
+    await polls(h, card)
+    await polls(h, h.intake())
+    assert.deepEqual(h.notices, [], `undelivered, ${end}`)
+  }
+})
+
+test('a kept notice whose question is followed by another one: what arrived is not said again in other words, and what did not is said only for the owner\'s own tap', async () => {
+  for (const arrived of [true, false]) {
+    for (const [what, says] of [['the tap came too late', /is over/], ['the copy failed', /could not confirm/], ['a teammate tapped it', null]] as const) {
+      const h = rig()
+      const card = h.intake()
+      await card.tick()
+      USED_UP[what]!.does(h)
+      if (arrived) h.state.notifyLost = true
+      else h.state.notifyError = new Error('503')
+      await card.tick()
+      assert.equal(h.state.notifyCalls, 1, what)
+      h.state.notifyLost = false
+      h.state.notifyError = null
+      h.stop('b'.repeat(32))
+      await card.tick()
+      await polls(h, h.intake())
+      await polls(h, h.intake())
+      assert.deepEqual([h.posts.length, h.notices.length], [2, arrived || says ? 1 : 0], `${what}, arrived: ${arrived}: ${h.notices}`)
+      if (!arrived && says) assert.match(h.notices[0]!, says)
+    }
+  }
+})
+
+test('a stop file that cannot be read ends no question: what is owed is said', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  h.state.onReach = () => { throw new Error('no answer') }
+  USED_UP['a teammate tapped it']!.does(h)
+  await card.tick()
+  h.fs.writeFile(STOP, '{')
+  h.state.onReach = () => {}
+  await polls(h, card)
+  assert.equal(h.notices.length, 1)
+})
+
+test('a chat is read page by page down to the notice, and one that cannot be read so far says nothing', async () => {
+  const row = (id: number, text = `message ${id}`, sender = 'assistant') => ({ id, sender, text })
+  /** As the server: the newest `limit` rows above `after` and below `before`, oldest first. */
+  const chat = (rows: ReturnType<typeof row>[], after: number, limit = 2) => async (before: number | null) => {
+    const all = rows.filter(({ id }) => id > after && id < (before ?? Infinity))
+    return { rows: all.slice(-limit), mayHaveOlder: all.length > limit }
+  }
+  const rows = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => row(id))
+  rows[3] = row(4, 'the notice\n')
+  assert.equal(await noticeArrived('the notice', 2, chat(rows, 2)), true, 'on the third page')
+  assert.equal(await noticeArrived('the notice', 4, chat(rows, 4)), false, 'an earlier one with the same words')
+  assert.equal(await noticeArrived('the notice', 4, chat(rows, 0)), false, 'a server that gives older rows too')
+  assert.equal(await noticeArrived('the notice', 0, chat([], 0)), false)
+  assert.equal(await noticeArrived('the notice', 0, chat([row(9, 'the notice', 'user')], 0)), false, 'the owner quotes it')
+  let pages = 0
+  await assert.rejects(noticeArrived('the notice', 0, async () => {
+    assert.ok(++pages < 5, 'it ends')
+    return { rows: [row(7), row(8)], mayHaveOlder: true }
+  }), /could not be read down/)
 })
 
 test('a daemon that ends while the notice is on its way does not say it again when it is back', async () => {

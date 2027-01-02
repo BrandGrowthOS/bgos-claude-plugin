@@ -440,7 +440,7 @@ for (const start of ['account', 'legacy', 'confirm'] as const) {
     switched(c)
     const posts: Array<{ text: string; callbackData: string }> = []
     let tapped = false
-    const card = createAccountCardIntake({ reach: async () => {},
+    const card = createAccountCardIntake({ reach: async () => 0, said: async () => false,
       dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
       agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: line => c.logs.push(line),
       post: async (_chat, text, button) => { posts.push({ text, callbackData: button.callbackData }); return 200 },
@@ -862,7 +862,7 @@ test('a live recovery during the walk retires the stop before a same-PID recurre
   await c.pass()
   const first = c.stop().key
   const callbacks: string[] = []
-  const card = createAccountCardIntake({ reach: async () => {},
+  const card = createAccountCardIntake({ reach: async () => 0, said: async () => false,
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
     agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async (_chat, _text, button) => callbacks.push(button.callbackData),
@@ -902,7 +902,7 @@ async function stopped354(over: { session?: () => any } = {}) {
   const posts: Array<{ text: string; callbackData: string }> = []
   const notices: string[] = []
   let answered = false
-  const card = createAccountCardIntake({ reach: async () => {},
+  const card = createAccountCardIntake({ reach: async () => 0, said: async () => false,
     dir: c.stateDir, fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12', agentName: () => 'Ava', login: () => LOGIN_354,
     claude: () => CLAUDE, session: over.session ?? c.session, log: () => {},
     post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
@@ -1096,7 +1096,7 @@ async function stoppedAgent() {
   const notices: string[] = []
   const posts: Array<{ text: string; callbackData: string }> = []
   let tapped = 0
-  const card = createAccountCardIntake({ reach: async () => {},
+  const card = createAccountCardIntake({ reach: async () => 0, said: async () => false,
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
     agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
@@ -1178,7 +1178,7 @@ for (const platform of ['darwin', 'win32'] as const) {
       const first = c.stop().key
       const posts: Array<{ text: string; callbackData: string }> = []
       let answeredAt = ''
-      const card = createAccountCardIntake({ reach: async () => {},
+      const card = createAccountCardIntake({ reach: async () => 0, said: async () => false,
         dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
         agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
         post: async (_chat, text, button) => posts.push({ text, callbackData: button.callbackData }),
@@ -1268,7 +1268,7 @@ for (const fragment of ['This sess', 'Copy thi', '▔', '未知']) {
 test('round 4 a tap delayed across a redraw expires even if the original menu comes back', async () => {
   const { c, posts } = await stoppedAgent()
   const answeredAt = new Date(c.clock.now()).toISOString()
-  const card = createAccountCardIntake({ reach: async () => {},
+  const card = createAccountCardIntake({ reach: async () => 0, said: async () => false,
     dir: c.at('.bgos-agent', '912'), fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12',
     agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE, session: c.session, log: () => {},
     post: async () => assert.fail('duplicate card'), findCard: async () => null, notify: async () => {},
@@ -1377,7 +1377,7 @@ test('round 4 the original approval cannot be handed to a reactivated stop', asy
 
 /** The agent's own card intake over the stop on disk, as its daemon runs it. A daemon that starts again gets a new one. */
 function ownCard(c: ReturnType<typeof computer>, posts: string[] = [], notices: string[] = []) {
-  const card = createAccountCardIntake({ reach: async () => {},
+  const card = createAccountCardIntake({ reach: async () => 0, said: async () => false,
     dir: c.stateDir, fs: c.fs, now: c.clock.now, ownerId: '7', ownerChat: () => '12', agentName: () => 'Ava', login: () => LOGIN_B, claude: () => CLAUDE,
     session: () => {
       const state = c.session()

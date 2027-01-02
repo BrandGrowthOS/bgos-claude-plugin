@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { createAccountCardIntake, findAccountCardRow } from '../../lib/account-card.ts'
+import { createAccountCardIntake, findAccountCardRow, noticeArrived } from '../../lib/account-card.ts'
 import { boundedFetch } from '../../lib/bounded-fetch.ts'
 import { loginToken } from '../../lib/watcher-account.mjs'
 import { LOGIN_B } from './account-screens.ts'
@@ -15,6 +15,9 @@ import { memoryFs } from './memory-fs.ts'
 /** How a server can be away. The first three never get the request; of the others nobody here can know. */
 export const AWAY = ['refused', 'unknown name', 'unknown name, https', 'answers 503', 'never answers', 'drops the connection'] as const
 export type Away = (typeof AWAY)[number]
+/** How a server that answers every read can fail a send: whether it took the message, nobody here can know. */
+export const AWAY_ON_SEND = ['answers 503', 'never answers', 'drops the connection'] as const satisfies readonly Away[]
+export type AwayOnSend = (typeof AWAY_ON_SEND)[number]
 
 const USER = '7'
 const CHAT = 12
@@ -34,28 +37,45 @@ export async function outageRig() {
   const stored: Stored[] = []
   const state = {
     away: null as Away | null,
+    /** The server answers every read, and fails so many sends this way. `stores`: it takes the message all the same. */
+    sends: null as { how: AwayOnSend; stores: boolean; times: number } | null,
     /** The server stores the next message, and its answer never comes. */
     losesAnswer: false,
     outcome: 'answered', onCopy: (): void | Promise<void> => {}, now: Date.UTC(2026, 0, 2),
     /** Runs once, right after the server answered the look that comes before a card or a notice. */
     afterReach: null as (() => Promise<void>) | null,
+    /** How many sends came to the server. */
+    posts: 0,
   }
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     let body = ''
     for await (const chunk of req) body += chunk
-    if (state.away === 'drops the connection') return void res.destroy()
-    if (state.away === 'never answers') return
+    const away = state.away ?? (req.method === 'POST' ? state.sends?.how : null)
+    const store = () => {
+      const sent = JSON.parse(body) as { text: string; options?: { callbackData: string }[] }
+      const id = 201 + stored.length
+      stored.push({ message: { id, chatId: CHAT, sender: 'assistant', text: sent.text }, messageOptions: (sent.options ?? []).map(({ callbackData }) => ({ messageId: id, callbackData })) })
+      return id
+    }
+    if (req.method === 'POST') {
+      state.posts++
+      if (!state.away && state.sends?.stores) store()
+      if (!state.away && state.sends && --state.sends.times <= 0) state.sends = null
+    }
+    if (away === 'drops the connection') return void res.destroy()
+    if (away === 'never answers') return
     const json = (value: unknown, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify(value))
-    if (state.away) return json({}, 503)
+    if (away) return json({}, 503)
     if (req.method === 'GET') {
       const url = new URL(req.url!, 'http://server')
       const after = Number(url.searchParams.get('afterId') ?? 0)
       const before = Number(url.searchParams.get('beforeId') ?? Number.MAX_SAFE_INTEGER)
-      return json({ messages: stored.filter(({ message }) => message.id > after && message.id < before) })
+      const limit = Number(url.searchParams.get('limit') ?? 50)
+      // As the real one: the newest `limit` rows of what is asked for, oldest first.
+      const rows = stored.filter(({ message }) => message.id > after && message.id < before)
+      return json({ messages: rows.slice(-limit), hasMore: rows.length > limit })
     }
-    const sent = JSON.parse(body) as { text: string; options?: { callbackData: string }[] }
-    const id = 201 + stored.length
-    stored.push({ message: { id, chatId: CHAT, sender: 'assistant', text: sent.text }, messageOptions: (sent.options ?? []).map(({ callbackData }) => ({ messageId: id, callbackData })) })
+    const id = store()
     if (state.losesAnswer) {
       state.losesAnswer = false
       return void res.destroy()
@@ -87,7 +107,7 @@ export async function outageRig() {
 
   const call = (path: string, init?: RequestInit) => {
     const base = state.away === 'unknown name' ? 'http://no-such-server.invalid' : state.away === 'unknown name, https' ? 'https://no-such-server.invalid' : `http://127.0.0.1:${port}`
-    return boundedFetch({ url: `${base}${path}`, init, timeoutMs: DEADLINE_MS * (state.away === 'never answers' ? 1 : 100), label: path }, async (response) => {
+    return boundedFetch({ url: `${base}${path}`, init, timeoutMs: DEADLINE_MS * ((state.away ?? (init?.method === 'POST' ? state.sends?.how : null)) === 'never answers' ? 1 : 100), label: path }, async (response) => {
       if (!response.ok) throw new HttpStatus(response.status)
       return await response.json() as any
     })
@@ -114,11 +134,16 @@ export async function outageRig() {
     dir: '/agent', fs, now: () => state.now, ownerId: USER, ownerChat: () => String(CHAT), agentName: () => 'Ava',
     login: () => LOGIN_B, claude: () => PID, session: () => session, log: () => {},
     reach: async () => {
-      await call('/messages?limit=1')
+      const { messages } = await call('/messages?limit=1') as { messages: Stored[] }
       const then = state.afterReach
       state.afterReach = null
       await then?.()
+      return messages[0]?.message.id ?? 0
     },
+    said: (_chat, text, after) => noticeArrived(text, after, async (before) => {
+      const { messages, hasMore } = await call(`/messages?afterId=${after}${before === null ? '' : `&beforeId=${before}`}&limit=3`) as { messages: Stored[]; hasMore: boolean }
+      return { rows: messages.map(({ message }) => message), mayHaveOlder: hasMore }
+    }),
     post: send,
     notify: async (chat, text) => { if (await send(chat, text) === 'rejected') return 'rejected' },
     findCard: async (_chat, callbackData) => findAccountCardRow<Row>((await call('/messages?limit=100')).messages, callbackData),
@@ -137,7 +162,11 @@ export async function outageRig() {
   const cards = () => stored.filter(({ messageOptions }) => messageOptions.length)
   return {
     state, stored, copies, failures, goAway, comeBack, ask, pass, cards,
-    notices: () => stored.filter(({ messageOptions }) => !messageOptions.length).map(({ message }) => message.text),
+    notices: () => stored.filter(({ message, messageOptions }) => message.sender === 'assistant' && !messageOptions.length).map(({ message }) => message.text),
+    /** So many messages of the owner. */
+    chatter: (count: number) => {
+      for (let i = 0; i < count; i++) stored.push({ message: { id: 201 + stored.length, chatId: CHAT, sender: 'user', text: 'Are you there?' }, messageOptions: [] })
+    },
     restart: () => { daemon = intake() },
     tap: () => {
       const { message, messageOptions } = cards().at(-1)!
@@ -249,3 +278,36 @@ OUTAGE_CASES['the server took a notice and its answer was lost: it is not said t
   await h.pass(60)
   assert.deepEqual([h.notices().length, h.cards().length, h.copies.length], [1, 1, 1])
 })
+
+for (const how of AWAY_ON_SEND) {
+  for (const stores of [false, true]) {
+    OUTAGE_CASES[`the server answers every read and fails the sends (${how}${stores ? ', and takes them all the same' : ''}), once or for a while: the owner hears of the stop, once`] = async () => {
+      // `actionable`: the card's own send fails first, and then the notice that says so. Without it the one notice there is.
+      for (const actionable of [true, false]) {
+        for (const times of [actionable ? 2 : 1, Infinity]) {
+          await withRig(async (h) => {
+            const what = JSON.stringify({ actionable, 'for a while': times === Infinity })
+            h.state.sends = { how, stores, times }
+            h.ask({ actionable })
+            for (let minute = 0; minute < 12; minute++) {
+              await h.pass(1)
+              // The chat goes on meanwhile: what is looked for is not on the newest page.
+              h.chatter(2)
+              // A stop that cannot be offered is told after three minutes.
+              if (minute >= 4 && minute % 3 === 0) h.restart()
+            }
+            assert.ok(h.state.posts >= 1, `${what}: a send was tried`)
+            h.state.sends = null
+            await h.pass(3)
+            h.restart()
+            await h.pass(12)
+            // A card the server took is a card: then nothing else is said.
+            const card = actionable && stores
+            assert.deepEqual([h.cards().length, h.notices().length, h.copies], [card ? 1 : 0, card ? 0 : 1, []], what)
+            if (!card) assert.match(h.notices()[0]!, actionable ? /could not verify delivery.*Open the agent window/ : /^Ava may be waiting on/)
+          })
+        }
+      }
+    }
+  }
+}

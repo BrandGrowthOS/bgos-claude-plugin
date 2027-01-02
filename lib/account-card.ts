@@ -38,7 +38,13 @@ const USED_UP = {
   over: 'The question behind that account choice is over: it was answered in the agent window, or Claude was started again. Nothing was copied by your tap.',
   undelivered: `I could not verify delivery of the account choice. ${LOOK_THERE}`,
 }
-type Why = keyof typeof USED_UP
+/** `window`: this stop cannot be offered as a card, so the owner is told to finish in the agent's window (its words name the agent). */
+type Why = keyof typeof USED_UP | 'window'
+/** What the owner is still told once the question itself is over: how their own tap ended. Everything else would send them to a
+ *  question that is not there any more. */
+const ONCE_OVER: Partial<Record<Why, Why>> = { failed: 'failed', late: 'over', over: 'over' }
+/** How often, a minute apart, a chat that is not the owner's main chat any more may refuse to be read, before its notice is said in the one that is. */
+const LOST_CHAT_LOOKS = 3
 type Posted = { key: string; chat: string; id: number; digest: string; serial?: number; attemptedAt?: number }
 type Receipt = Posted & {
   settled: boolean
@@ -47,15 +53,18 @@ type Receipt = Posted & {
   usedAt?: number
   /** Its copy went well, so nobody has been told anything: a stop that stands on is still to be told (OUTLIVED_MS). */
   outlives?: boolean
-  /** What the owner has still to be told: taken off before it is sent, put back when it surely did not arrive. */
+  /** What the owner has still to be told, the first one first: taken off once the server took it, or once it was found in the chat. */
   owed?: Why[]
+  /** The first of `owed` was sent, and nobody knows yet whether it arrived: its chat, its words, the newest message there before it,
+   *  when it was sent, and how often that chat could not be read since. */
+  doubt?: { chat: string; text: string; after: number; atMs: number; misses?: number }
   /** Earlier cards nobody tapped while their question stood. */
   over?: Posted[]
   /** Only on a receipt of 0.92.76, which could post a stop's card again after an expired tap: that card's number, in its callback. */
   serial?: number
   /** The owner tapped this card too late and was told; the card is retired (settled). */
   expired?: boolean
-  /** The owner was told to finish in the agent's window, because this stop could not be offered as a card. */
+  /** The owner was told, or is owed it (`window`), to finish in the agent's window, because this stop could not be offered as a card. */
   told?: boolean
 }
 
@@ -121,6 +130,25 @@ export function findAccountCardRow<T extends CardRow>(
   return matches.length === 1 ? matches[0]!.message : null
 }
 
+/**
+ * Is a notice with these words among the agent's messages after the one numbered `after`? The server gives the newest rows of what is
+ * asked for, so the chat is read page by page, down to there. Throws when it cannot be read that far: then nobody knows.
+ */
+export async function noticeArrived(
+  text: string,
+  after: number,
+  page: (beforeId: number | null) => Promise<{ rows: Pick<CardRow, 'id' | 'sender' | 'text'>[]; mayHaveOlder: boolean }>,
+): Promise<boolean> {
+  for (let before: number | null = null; ;) {
+    const { rows, mayHaveOlder } = await page(before)
+    const since = rows.filter(({ id }) => id > after && (before === null || id < before))
+    if (since.some((row) => row.sender === 'assistant' && row.text?.trim() === text.trim())) return true
+    if (!mayHaveOlder || rows.some(({ id }) => id <= after)) return false
+    if (!since.length) throw new Error('the chat could not be read down to the notice')
+    before = Math.min(...since.map(({ id }) => id))
+  }
+}
+
 export function createAccountCardIntake(deps: {
   dir: string
   fs: { exists(path: string): boolean; readFile(path: string): string | null; writeFile(path: string, text: string, opts?: { mode?: number }): void; rename(from: string, to: string): void }
@@ -131,8 +159,10 @@ export function createAccountCardIntake(deps: {
   login: () => string | null
   claude: () => number | null
   session: () => { sessionId: string; sessionGeneration: string } | null
-  /** Reads something of this chat from the server, and throws when it gives no good answer. */
-  reach: (chat: string) => Promise<void>
+  /** The number of this chat's newest message, read from the server (0: it has none). Throws when it gives no good answer. */
+  reach: (chat: string) => Promise<number>
+  /** Did a notice with these words arrive in this chat after that message (noticeArrived)? Throws when its history cannot be read. */
+  said: (chat: string, text: string, after: number) => Promise<boolean>
   post: (chat: string, text: string, button: { text: string; callbackData: string }) => Promise<number | null | 'rejected'>
   findCard: (chat: string, callbackData: string) => Promise<CardRow | null>
   readMessage: (chat: string, id: number) => Promise<CardRow | null>
@@ -164,17 +194,17 @@ export function createAccountCardIntake(deps: {
     return name && !name.includes('@') ? name : 'Your agent'
   }
   /**
-   * Does the server answer for this chat now? Asked before every card and every notice, for a request that fails while the server is
-   * away may have arrived all the same (a proxy's 503, a deadline), and is then never sent again. So nothing is sent until a read went
-   * well. The owner's main chat may have changed meanwhile: then it is not the one to send to.
+   * Does the server answer for this chat now, and what is the newest message there? Asked before every card and every notice, for a
+   * request that fails while the server is away may have arrived all the same (a proxy's 503, a deadline). So nothing is sent until a
+   * read went well. Null: it does not answer, or the owner's main chat changed meanwhile and this is not the one to send to.
    */
-  const answers = async (chat: string) => {
+  const answers = async (chat: string): Promise<number | null> => {
     try {
-      await deps.reach(chat)
+      const newest = await deps.reach(chat)
+      return deps.ownerChat() === chat ? newest : null
     } catch {
-      return false
+      return null
     }
-    return deps.ownerChat() === chat
   }
   /** Is this still the stop that stands, in the same conversation, claude, login and main chat? */
   const unchanged = (stop: NonNullable<ReturnType<typeof readAccountStop>>, chat: string, login: string) =>
@@ -189,38 +219,120 @@ export function createAccountCardIntake(deps: {
     nextOwed = 0
     await tellOwed()
   }
+  /** Is this card used, or was the owner told that it may not have arrived? Then they know that they have to look in the window. */
+  const heardOf = (card: Receipt) => !!card.manualNotice || (card.id !== 0 && card.settled)
+  /** Can this stop stand behind a card: are its login, conversation and screen known, and the ones here? */
+  const isHere = (stop: NonNullable<ReturnType<typeof readAccountStop>>, login = deps.login()) =>
+    sameAccountSession(stop, deps.session()) && !!stop.frame && Number.isFinite(stop.validFrom) && !!login && loginToken(login) === stop.login
+  /** Is this stop surely of another conversation than the one here? Then it is not this one's to speak of. */
+  const isElsewhere = (stop: NonNullable<ReturnType<typeof readAccountStop>>) => {
+    const session = deps.session()
+    return !!stop.sessionId && !!session && !sameAccountSession(stop, session)
+  }
+  /** Can no card be offered for this stop, and does none stand that the owner could use? */
+  const needsWindow = (stop: NonNullable<ReturnType<typeof readAccountStop>>, card: Receipt) => {
+    if (stop.claudePid !== deps.claude() || heardOf(card)) return false
+    return isHere(stop) ? stop.actionable !== true && card.rejected === true : !isElsewhere(stop)
+  }
+  /** The words of the first notice this card owes, as things are now. Null: there is nothing left to say. */
+  const dueWords = (card: Receipt): string | null => {
+    const stop = readAccountStop(deps.fs, deps.dir)
+    const claude = deps.claude()
+    // A stop nobody can read, or a claude nobody can name, ends no question.
+    const over = stop ? stop.key !== card.key || (claude !== null && stop.claudePid !== claude) : !deps.fs.exists(join(deps.dir, ACCOUNT_STOP_FILE_NAME))
+    const why = over ? ONCE_OVER[card.owed![0]!] : card.owed![0]
+    if (!why || (why === 'undelivered' && (card.id !== 0 || card.settled))) return null
+    if (why !== 'window') return USED_UP[why] ?? null
+    return stop && needsWindow(stop, card)
+      ? `${agentLabel()} may be waiting on Claude's account screen. I could not verify that screen, so I cannot offer the choice here. Nothing was copied, and automatic typing is paused. Open the agent window to check the account and choose there.`
+      : null
+  }
   let nextOwed = 0
+  const owedLater = () => { nextOwed = deps.now() + RETRY_MS }
   /**
-   * Sends what the owner is owed, to their main chat of now, one a time, once the server answers. It is taken off the list first and put
-   * back only when it surely never arrived (refused, or no connection): so it is tried until the server took it, and never said twice.
+   * Sends what the owner is owed, to their main chat of now, one a time, once the server answers, until it is surely said, and never
+   * twice. Before it goes out the receipt says that it may have arrived (`doubt`). A server that took it ends that, and so does one
+   * that surely did not (refused, or no connection): that one is tried again. After anything else (a 503, a deadline, a cut line, a
+   * daemon that ended) the chat itself is asked, a minute later: a notice that stands there is done, and one that does not is sent
+   * again. As long as the chat cannot be read, nobody knows, and it is kept.
    */
   const tellOwed = async () => {
     for (let card = readReceipt()?.card; card?.owed?.length && deps.now() >= nextOwed; card = readReceipt()?.card) {
       const chat = deps.ownerChat()
       if (!chat) return
-      if (!(await answers(chat))) {
-        nextOwed = deps.now() + RETRY_MS
+      const { doubt, ...known } = card
+      const done: Receipt = { ...known, owed: card.owed.slice(1) }
+      /** The newest message from before this notice was ever sent: a late one is found after it too. */
+      let after: number | null = null
+      if (doubt) {
+        const waited = deps.now() - doubt.atMs
+        // A clock that was set back: the minute is counted from now on.
+        if (waited < 0) save({ ...card, doubt: { ...doubt, atMs: deps.now() } })
+        if (waited < RETRY_MS) return
+        let arrived: boolean | null = null
+        try {
+          arrived = await deps.said(doubt.chat, doubt.text, doubt.after)
+        } catch {
+          deps.log('account screen: cannot look for a notice in the chat')
+        }
+        if (arrived) {
+          save(done)
+          continue
+        }
+        if (arrived === false && doubt.chat === chat) after = doubt.after
+        if (arrived === null) {
+          const misses = (doubt.misses ?? 0) + 1
+          // The main chat is another one now, and it can be read: the old one will not come back for this notice.
+          const moved = doubt.chat !== chat && (await answers(chat)) !== null
+          if (!moved || misses < LOST_CHAT_LOOKS) {
+            if (moved) save({ ...card, doubt: { ...doubt, misses } })
+            owedLater()
+            return
+          }
+        }
+      }
+      after ??= await answers(chat)
+      if (after === null || deps.ownerChat() !== chat) {
+        owedLater()
         return
       }
-      const [why, ...rest] = card.owed
-      save({ ...card, owed: rest })
+      const text = dueWords(card)
+      if (text === null) {
+        const [why] = card.owed
+        save({ ...done, ...(why === 'window' ? { told: false } : why === 'undelivered' ? { manualNotice: false } : {}) })
+        continue
+      }
+      const sending = (): Receipt => ({ ...card!, doubt: { chat, text, after: after!, atMs: deps.now() } })
+      save(sending())
       let sent: void | 'rejected' = undefined
       try {
-        if (USED_UP[why!]) sent = await deps.notify(chat, USED_UP[why!])
+        sent = await deps.notify(chat, text)
       } catch (err) {
-        if (neverConnected(err)) sent = 'rejected'
-        else deps.log(`account screen: notice unconfirmed (${why})`)
+        if (!neverConnected(err)) {
+          deps.log(`account screen: notice unconfirmed (${card.owed[0]})`)
+          save(sending())
+          return
+        }
+        sent = 'rejected'
       }
       if (sent === 'rejected') {
-        nextOwed = deps.now() + RETRY_MS
+        owedLater()
         save(card)
+        return
       }
+      save(done)
     }
   }
-  /** What a new receipt takes along from the one it replaces. */
-  const carried = (card: Receipt | null, key: string): Pick<Receipt, 'owed' | 'over'> => {
+  /** What a new receipt takes along from the one it replaces. Of a question that is over, only what is still said then. */
+  const carried = (card: Receipt | null, key: string): Pick<Receipt, 'owed' | 'doubt' | 'over'> => {
     const over = overCards(card, key).slice(-OVER_CARDS)
-    return { ...(card?.owed?.length ? { owed: card.owed } : {}), ...(over.length ? { over } : {}) }
+    const still = (why: Why) => (card?.key === key ? why : ONCE_OVER[why])
+    const owed = (card?.owed ?? []).flatMap((why) => still(why) ?? [])
+    return {
+      ...(owed.length ? { owed } : {}),
+      ...(card?.doubt && card.owed?.length && still(card.owed[0]!) ? { doubt: card.doubt } : {}),
+      ...(over.length ? { over } : {}),
+    }
   }
   /** The cards nobody has used whose question no longer stands (`standing`: the key of the stop that does). */
   const overCards = (card: Receipt | null, standing: string | null): Posted[] => [
@@ -260,8 +372,8 @@ export function createAccountCardIntake(deps: {
   /**
    * rvplug533 (finding 3): a stop that cannot stand behind a card is never kept from the owner. Once it has
    * stood for UNOFFERED_MS (a redraw or a screen read wrong is over by then: the watcher and this daemon both
-   * look again every minute), the owner is told once where to finish. The receipt says so before the notice
-   * goes out, so a daemon that restarts does not say it again; a later card for the same stop stays possible.
+   * look again every minute), the owner is owed one notice where to finish (`window`), and the receipt says so before it goes out.
+   * It is not said if the card can be offered after all by then (dueWords); a later card for the same stop stays possible.
    */
   const tellManually = async (stop: { key: string }) => {
     const now = deps.now()
@@ -271,21 +383,12 @@ export function createAccountCardIntake(deps: {
     const receipt = readReceipt()
     if (!chat || !receipt) return
     const card = receipt.card?.key === stop.key ? receipt.card : null
-    if (card && (card.told || card.manualNotice || (card.id !== 0 && card.settled))) return
+    if (card && (card.told || heardOf(card))) return
     unoffered.nextMs = now + RETRY_MS
-    if (!(await answers(chat))) return
-    const stands = readAccountStop(deps.fs, deps.dir)
-    if (stands?.key !== stop.key || stands.claudePid !== deps.claude()) return
     const before: Receipt = card ?? { key: stop.key, id: 0, chat, digest: '', settled: false, rejected: true, ...carried(receipt.card, stop.key) }
-    save({ ...before, told: true })
-    let sent: void | 'rejected' = undefined
-    try {
-      sent = await deps.notify(chat, `${agentLabel()} may be waiting on Claude's account screen. I could not verify that screen, so I cannot offer the choice here. Nothing was copied, and automatic typing is paused. Open the agent window to check the account and choose there.`)
-    } catch (err) {
-      if (neverConnected(err)) sent = 'rejected'
-      else deps.log('account screen: window notice unconfirmed')
-    }
-    if (sent === 'rejected') save(before)
+    save({ ...before, told: true, owed: [...(before.owed ?? []), 'window'] })
+    nextOwed = 0
+    await tellOwed()
   }
   return {
     async tick() {
@@ -302,12 +405,9 @@ export function createAccountCardIntake(deps: {
         if (used.outlives && deps.now() - used.usedAt >= OUTLIVED_MS) await useUp({ ...used, outlives: false }, 'outlived')
         return
       }
-      const session = deps.session()
       const login = deps.login()
-      const same = sameAccountSession(stop, session)
-      // Whether this stop can stand behind a card: its login, conversation and screen are known and are the ones here.
-      if (!same || !stop.frame || !Number.isFinite(stop.validFrom) || !login || loginToken(login) !== stop.login) {
-        if (!stop.sessionId || !session || same) await tellManually(stop)
+      if (!login || !stop.frame || !isHere(stop, login)) {
+        if (!isElsewhere(stop)) await tellManually(stop)
         return
       }
       if (stop.actionable) unoffered = null
@@ -335,7 +435,7 @@ export function createAccountCardIntake(deps: {
       if (card?.key !== stop.key || card.rejected === true) {
         const text = accountScreenText(agentLabel())
         nextTry = deps.now() + RETRY_MS
-        if (!(await answers(chat)) || !unchanged(stop, chat, login) || readAccountStop(deps.fs, deps.dir)?.actionable !== true) return
+        if ((await answers(chat)) === null || !unchanged(stop, chat, login) || readAccountStop(deps.fs, deps.dir)?.actionable !== true) return
         // Persist intent before handing anything to the network. An id of zero and
         // no acknowledgement means reconcile, even after a crash or a lost reply.
         const pending: Receipt = { key: stop.key, id: 0, chat, digest: sha256Hex(text), settled: false, attemptedAt: deps.now(), ...(serial ? { serial } : {}), ...(card?.key === stop.key && card.told ? { told: true } : {}), ...carried(card, stop.key) }

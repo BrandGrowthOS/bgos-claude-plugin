@@ -547,7 +547,7 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
-import { createAccountCardIntake, findAccountCardRow } from './lib/account-card.js'
+import { createAccountCardIntake, findAccountCardRow, noticeArrived } from './lib/account-card.js'
 import { ACCOUNT_STOP_FILE_NAME, ACCOUNT_STOP_TEND_MS, accountStopPending, copyAccountForOwner, startAsksOwner, tendAccountStop } from './lib/watcher-account.mjs'
 import { agentLoginEmail } from './lib/claude-login-email.mjs'
 import { defaultLimitHelperDir, limitTmuxPath } from './lib/limit-keys.mjs'
@@ -23236,8 +23236,18 @@ async function main(): Promise<void> {
           ? mainChatIds.find(id => chatOwnership.isOwners(id) && !groupChatIds.has(id) && !meetingChatIds.has(id) && !humanMessageEdits.isChatDeleted(id)) ?? null
           : null,
         reach: async (chat) => {
-          await bgosGet(`chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&limit=1`, { conditional: false })
+          const raw = await bgosGet(`chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&limit=1`, { conditional: false }) as ChatHistoryResponse
+          return raw.messages.reduce((newest, { message }) => Math.max(newest, message.id), 0)
         },
+        said: (chat, text, after) => noticeArrived(text, after, async (beforeId) => {
+          const limit = CHAT_OLDER_PAGE_LIMIT
+          const raw = await bgosGet(
+            `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}${after > 0 ? `&afterId=${after}` : ''}${beforeId === null ? '' : `&beforeId=${beforeId}`}&limit=${limit}&withPagination=1`,
+            { conditional: false },
+          ) as ChatHistoryResponse
+          const rows = raw.messages.map(({ message }) => message)
+          return { rows, mayHaveOlder: pageMayHaveOlderRows({ rowCount: rows.length, hasMore: raw.hasMore, limit }) }
+        }),
         post: sendAccountNotice,
         findCard: async (chat, callbackData) => {
           const raw = await bgosGet(
