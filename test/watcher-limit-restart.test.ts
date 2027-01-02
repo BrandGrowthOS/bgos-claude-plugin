@@ -32,11 +32,13 @@ import { oweWakeAfterRelaunch, parseLimitWakeRecord } from '../lib/limit-wake-re
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_WATCH_FILE_NAME, freeLimitFor, limitFreeObservation, runLimitPass } from '../lib/watcher-limit.mjs'
 import { listAgents } from '../lib/agent-inventory.mjs'
 import { freeLimitResult } from '../lib/watcher-core.mjs'
+import { tendAccountStop } from '../lib/watcher-account.mjs'
 import { supervisorFileBody } from '../bin/hoai-core.mjs'
 import { FIXTURE_ORG, seatToken } from './helpers/claude-auth-status.ts'
 import { limitScreen } from './helpers/limit-screens.ts'
 import { memoryFs, type MemoryFs } from './helpers/memory-fs.ts'
 import { tmuxKey } from './helpers/tmux-key.ts'
+import { accountScreen, confirmScreen } from './helpers/account-screens.ts'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -122,7 +124,8 @@ function world(
         if (key.pressed) entered[id] = (entered[id] ?? 0) + 1
         return { ...none, code: 0, stdout: key.stdout }
       }
-      return typeof shown === 'string' ? { code: 0, stdout: `${shown}\n`, stderr: '', error: null, timedOut: false } : { ...none, code: shown.code }
+      // as tmux does: every row of the window, the empty ones at its foot too
+      return typeof shown === 'string' ? { code: 0, stdout: `${shown}${'\n'.repeat(Math.max(1, 51 - shown.split('\n').length))}`, stderr: '', error: null, timedOut: false } : { ...none, code: shown.code }
     },
     execSync: () => ({ code: 1, stdout: '' }),
     now: () => nowMs,
@@ -2729,4 +2732,165 @@ test('round 16: the first look at a second stop, and nothing says yet whose it i
     assert.equal((await look(stopAt + 20_000)).outcome, 'limited', screen)
     assert.equal(w.notice('912'), null, screen)
   }
+})
+
+// -- The account question is its owner's (data_plugin_accountscreen) -----------------------------------
+// A login change proves that usage is back, and it is also what brings up "This session belongs to another account". A restart then
+// would end the session the card in the chat asks about, and ask again on a second card.
+
+const stopOf = (id: string) => `${dir(id)}/account-stop.json`
+const ASKING = { schemaVersion: 1, key: 'a'.repeat(32), claudePid: 4242, login: `login:${'b'.repeat(32)}`, source: null, actionable: true, sessionId: sidOf('912'), sessionGeneration: 'c'.repeat(32), frame: 'd'.repeat(64), validFrom: SWAP_AT }
+
+test('the login changed and the account question stands: no Enter, no restart, no try spent and no second notice, in a pass, in a check up and with the limit picker under it; the stop keeps its key', async () => {
+  for (const [name, stop] of [['a stop that was read', JSON.stringify(ASKING)], ['a stop nobody can read', '{']] as const) {
+    for (const screen of [() => limitScreen('week-picker-far'), pointerMoved, () => limitScreen('week-resumed'), () => ({ code: 1 })]) {
+      const w = world(['912'], { screen })
+      daemonSays(w, '912', { claudePid: 4242 })
+      w.fs.writeFile(stopOf('912'), stop)
+      for (const look of [() => w.pass().then((out) => out['912']), () => freeLimitFor(rowOf(w, '912'), w.ctx, { asked: true })]) {
+        const out = await look()
+        assert.deepEqual([out.outcome, out.reason], ['not_pressed', 'account_pending'], name)
+        w.set(w.now() + 10 * MIN)
+        daemonSays(w, '912', { claudePid: 4242 })
+      }
+      assert.deepEqual([w.entered['912'], w.restarts.length, w.notice('912')], [undefined, 0, null], name)
+      assert.equal(w.watch('912').limitRestart, undefined, `${name}: no try is spent`)
+      assert.equal(w.fs.readFile(stopOf('912')), stop, `${name}: the same stop, so the same card`)
+    }
+  }
+  assert.match(freeLimitResult({ outcome: 'not_pressed', reason: 'account_pending' } as any).detail, /only you can answer that\. Its card is in the agent's chat\.$/)
+})
+
+test('the question an agent started on counts before its stop is written down, and the question on the pane before anybody wrote anything', async () => {
+  const started = world(['912'], { screen: pointerMoved })
+  daemonSays(started, '912', { claudePid: 4242 })
+  started.fs.writeFile(`${dir('912')}/launch-status`, '2026-12-21 07:00:00 outcome=gate-refused:account answered=[] compact=on\n')
+  assert.equal((await started.pass())['912'].reason, 'account_pending')
+  for (const question of [accountScreen(), confirmScreen(), accountScreen().split('\n').slice(0, -6).join('\n')]) {
+    const w = world(['912'], { screen: () => question })
+    daemonSays(w, '912', { claudePid: 4242 })
+    await w.pass()
+    w.set(w.now() + 10 * MIN)
+    daemonSays(w, '912', { claudePid: 4242 })
+    assert.equal((await w.pass())['912'].reason, 'account_pending', question)
+    assert.deepEqual([w.entered['912'], w.restarts.length], [undefined, 0])
+  }
+})
+
+test('the question comes up while a restart is being got ready: it is not made, and its try is taken back', async () => {
+  const w = world(['912'], { screen: pointerMoved })
+  w.ctx.restart = async (_row: any, opts: any) => {
+    w.fs.writeFile(stopOf('912'), JSON.stringify(ASKING))
+    return { ok: false, back: false, how: 'none', message: 'x', restartedAtMs: w.now(), moved: opts.loginMoved() }
+  }
+  assert.equal((await w.pass())['912'].reason, 'account_pending')
+  assert.equal(w.watch('912').limitRestart, undefined)
+  assert.equal(w.notice('912'), null)
+})
+
+test('the question was answered and the next login is at its limit too: one look ends the stop, and then one Enter or one restart goes out as if it had never stood', async () => {
+  for (const [name, screen, over] of [
+    ['a menu that can be pressed', () => limitScreen('week-picker-far'), 1], ['the marker elsewhere', pointerMoved, 1], ['a limit that ends by itself', () => limitScreen('five-auto'), 1],
+    // an empty window says nothing at one look: some minutes of them do
+    ['an empty window', () => '', 6],
+  ] as const) {
+    const run = async (stop: boolean) => {
+      const w = world(['912'], { screen: (_id, entered) => (entered ? '' : screen()) })
+      const row = { assistantId: '912', stateDir: dir('912') }
+      daemonSays(w, '912', { claudePid: 4242 })
+      if (stop) w.fs.writeFile(stopOf('912'), JSON.stringify(ASKING))
+      for (let look = 0; look < over; look++) {
+        if (stop) {
+          assert.equal((await w.pass())['912'].reason, 'account_pending', name)
+          assert.deepEqual([w.entered['912'], w.restarts.length], [undefined, 0])
+        }
+        await tendAccountStop(row, { ...w.ctx, claude: () => 4242 })
+        w.set(w.now() + MIN)
+        daemonSays(w, '912', { claudePid: 4242 })
+      }
+      assert.equal(w.fs.exists(stopOf('912')), false, name)
+      const said = []
+      for (let look = 0; look < 3; look++) {
+        said.push((await w.pass())['912'].outcome)
+        w.set(w.now() + 10 * MIN)
+        daemonSays(w, '912', { claudePid: 4242 })
+      }
+      return [...said, w.entered['912'] ?? 0, w.restarts.length]
+    }
+    const plain = await run(false)
+    assert.ok(plain.at(-2) === 1 || plain.at(-1) === 1, `${name}: something goes out on main's own way (${plain})`)
+    assert.deepEqual(await run(true), plain, name)
+  }
+})
+
+test('the question comes up right before the Enter for a limit: no key, and that Enter is given back, so it goes out at the next look after the answer', async () => {
+  const w = world(['912'])
+  daemonSays(w, '912', { claudePid: 4242 })
+  const exec = w.ctx.exec
+  let asked = false
+  w.ctx.exec = async (file: string, args: string[], opts: any) => {
+    const out = await exec(file, args, opts)
+    if (!asked && args.at(-1) === '#{cursor_x} #{cursor_y}') {
+      asked = true
+      w.fs.writeFile(stopOf('912'), JSON.stringify(ASKING))
+    }
+    return out
+  }
+  assert.equal((await w.pass())['912'].reason, 'account_pending')
+  assert.ok(asked)
+  assert.deepEqual([w.entered['912'], w.watch('912').lastEnterAt, w.fs.readFile(`${dir('912')}/limit-enter.json`)], [undefined, undefined, null], 'nothing is spent')
+  // Answered a minute later: main's own Enter, and not an hour later.
+  w.fs.rm(stopOf('912'))
+  w.set(w.now() + MIN)
+  daemonSays(w, '912', { claudePid: 4242 })
+  await w.pass()
+  assert.equal(w.entered['912'], 1)
+})
+
+test('a stop of a claude that ended holds nobody back: the agent is restarted as ever', async () => {
+  const w = world(['912'], { screen: pointerMoved })
+  w.fs.writeFile(stopOf('912'), JSON.stringify({ ...ASKING, claudePid: 999 }))
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+  assert.equal(w.fs.exists(stopOf('912')), false)
+})
+
+test('a restart that comes up on the account question is made once and never called an answer: the question has its own card, and no notice says "it is back"', async () => {
+  const w = world(['912'], { screen: pointerMoved, restart: () => ({ ok: true, back: true, asksOwner: true }) as any })
+  const out = (await w.pass())['912']
+  assert.equal(out.outcome, 'restarted')
+  assert.equal(w.notice('912'), null)
+  assert.match(freeLimitResult(out).detail, /; it is up, and asks you in its chat which Claude account to go on with\.$/)
+  w.set(w.now() + 45 * MIN)
+  await w.pass()
+  assert.equal(w.restarts.length, 1, 'not made again')
+})
+
+test('a start held closed on the account question, where no card can be shown, is not started three times more and then called a failure', async () => {
+  const w = world(['912'], { over: { tmuxPath: null } })
+  w.fs.writeFile(`${dir('912')}/launch-status`, '2026-12-21 07:00:00 outcome=gate-held:account why=gate-refused:account answered=[] tries=3 killed=1 compact=on\n')
+  for (let look = 0; look < 6; look++) {
+    assert.equal((await w.pass())['912'].reason, 'account_held')
+    w.set(w.now() + 40 * MIN)
+  }
+  assert.deepEqual([w.restarts.length, w.notice('912')], [0, null])
+  assert.match(freeLimitResult({ outcome: 'not_pressed', reason: 'account_held' } as any).detail, /only you can answer that\. In a terminal, open the agent's folder, run hoai and choose\.$/)
+  // Its owner started it by hand: that line is over, whatever it still says.
+  daemonSays(w, '912')
+  await w.pass()
+  w.set(w.now() + 10 * MIN)
+  daemonSays(w, '912')
+  assert.equal((await w.pass())['912'].outcome, 'restarted')
+})
+
+test('the question stood already at the first look at the limit: once it is answered, main\'s own recovery goes on as if nothing had been missed', async () => {
+  const w = world(['912'], { seen: false, screen: pointerMoved })
+  daemonSays(w, '912', { claudePid: 4242 })
+  w.fs.writeFile(stopOf('912'), JSON.stringify(ASKING))
+  assert.equal((await w.pass())['912'].reason, 'account_pending')
+  const plain = world(['912'], { seen: false, screen: pointerMoved })
+  const want = (await plain.pass())['912'].outcome
+  w.fs.rm(stopOf('912'))
+  w.set(w.now() + MIN)
+  daemonSays(w, '912', { claudePid: 4242 })
+  assert.equal((await w.pass())['912'].outcome, want)
 })

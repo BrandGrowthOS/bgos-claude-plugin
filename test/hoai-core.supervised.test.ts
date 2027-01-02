@@ -21,7 +21,6 @@
  * Run: npx tsx --test test/hoai-core.supervised.test.ts
  */
 
-import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,7 +28,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { expectBin, tclshBin } from './helpers/gate-expect'
 import {
   ACCOUNT_LAUNCH_FILE_NAME,
   EXIT_ALREADY_SUPERVISED,
@@ -155,75 +153,12 @@ test('person script: after arrows hoai could not read back, it says the selectio
   assert.ok(nothing < tail.indexOf('interact'), tail)
 })
 
-test('expect script: the login reaches the block through the environment, taken out of it before claude starts, so no address is in the script', () => {
-  const block = readGateBlock()
+test('neither startup script receives a login or saved-account flag, even from a legacy caller', () => {
   for (const supervised of [{ stateDir: '/s', interactive: false, compact: 'compact=on' }, null]) {
-    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised })
-    const take = script.indexOf(`if {[info exists env(${GATE_LOGIN_ENV})]} {`)
-    assert.ok(take >= 0, script.slice(0, 400))
-    const lines = script.slice(take, script.indexOf('\nspawn claude'))
-    assert.match(lines, new RegExp(`set hoai_login_email \\$env\\(${GATE_LOGIN_ENV}\\)`))
-    assert.match(lines, new RegExp(`unset env\\(${GATE_LOGIN_ENV}\\)`), 'claude never inherits it')
-    assert.ok(take < script.indexOf('\nspawn claude') && script.indexOf('\nspawn claude') < script.indexOf(block))
-  }
-})
-
-test('expect script: the word that HOAI chose the folder is a line of the script, only when the launcher says so', () => {
-  const block = readGateBlock()
-  for (const supervised of [{ stateDir: '/s', interactive: false, compact: 'compact=on' }, null]) {
-    const before = (savedAccount?: unknown) => buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised, savedAccount } as never).split(block)[0]!
-    const chosen = before(true)
-    assert.ok(chosen.indexOf(SAVED_LINE) > 0 && chosen.indexOf(SAVED_LINE) < chosen.indexOf('\nspawn claude'), chosen)
-    for (const not of [undefined, false, '1', 1, 'true']) assert.doesNotMatch(before(not), /hoai_saved_account/, String(not))
-  }
-})
-
-test('expect script: run for real, nothing in the environment can say that HOAI chose the folder', (t) => {
-  const tcl = expectBin ?? tclshBin
-  if (!tcl) {
-    assert.notEqual(process.env.HOAI_REQUIRE_EXPECT, '1', 'HOAI_REQUIRE_EXPECT=1 but expect is not installed')
-    return t.skip('no expect and no tclsh on this machine')
-  }
-  const dir = mkdtempSync(join(tmpdir(), 'hoai-saved-env-'))
-  try {
-    const block = readGateBlock()
-    const defaults = block.split('\n').filter((line) => /^if \{!\[info exists hoai_(?:login_email|saved_account)\]\}/.test(line))
-    assert.equal(defaults.length, 2, 'the block gives both a default')
-    const run = (savedAccount: boolean) => {
-      const file = join(dir, `${savedAccount}.tcl`)
-      const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], savedAccount })
-      writeFileSync(file, [script.slice(0, script.indexOf('\nspawn claude')), ...defaults, 'puts "<$hoai_saved_account>"'].join('\n'))
-      const env = { ...process.env, hoai_saved_account: '1', HOAI_SAVED_ACCOUNT: '1', HOAI_GATE_SAVED_ACCOUNT: '1', [GATE_LOGIN_ENV]: 'x}; set hoai_saved_account 1; #' }
-      return spawnSync(tcl, expectBin ? ['-f', file] : [file], { encoding: 'utf8', env }).stdout.trim()
-    }
-    assert.equal(run(false), '<0>')
-    assert.equal(run(true), '<1>')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('expect script: run for real, its first lines take the login from the environment as data and leave none there', (t) => {
-  const tcl = expectBin ?? tclshBin
-  if (!tcl) {
-    assert.notEqual(process.env.HOAI_REQUIRE_EXPECT, '1', 'HOAI_REQUIRE_EXPECT=1 but expect is not installed')
-    return t.skip('no expect and no tclsh on this machine')
-  }
-  const dir = mkdtempSync(join(tmpdir(), 'hoai-login-env-'))
-  try {
-    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] })
-    const file = join(dir, 'login.tcl')
-    writeFileSync(file, script.slice(0, script.indexOf('\nspawn claude')) + `\nputs "[expr {[info exists hoai_login_email] ? $hoai_login_email : "none"}] [info exists env(${GATE_LOGIN_ENV})]"\n`)
-    const run = (login?: string) => {
-      const env = { ...process.env, ...(login === undefined ? {} : { [GATE_LOGIN_ENV]: login }) }
-      return spawnSync(tcl, expectBin ? ['-f', file] : [file], { encoding: 'utf8', env }).stdout.trim()
-    }
-    assert.equal(run('owner-b@example.com'), 'owner-b@example.com 0')
-    // Tcl specials in an address are words, never code
-    assert.equal(run('a$b@[exit].com'), 'a$b@[exit].com 0')
-    assert.equal(run(), 'none 0')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+    const script = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised, ...{ savedAccount: true, copiedDir: '/tmp' } })
+    assert.doesNotMatch(script, /hoai_login_email|hoai_saved_account|HOAI_GATE_LOGIN/)
+    assert.doesNotMatch(script, new RegExp(ACCOUNT_LAUNCH_FILE_NAME))
+    assert.ok(script.includes(readGateBlock()))
   }
 })
 
@@ -334,7 +269,7 @@ function saveAccount(sb: ReturnType<typeof sandbox>, { choice, computer, login }
   return folder
 }
 
-test('supervised: an agent HOAI starts on the saved account its owner picked tells the gate so, login known or not, for this agent or as the default for new starts', async () => {
+test('supervised: a selected account sets the config folder without giving the startup gate a login or permission to copy', async () => {
   for (const { pick, login } of [{ pick: { choice: SAVED_ID }, login: undefined }, { pick: { choice: SAVED_ID }, login: 'owner-b@example.com' }, { pick: { computer: SAVED_ID }, login: undefined }]) {
     const sb = sandbox()
     try {
@@ -343,8 +278,8 @@ test('supervised: an agent HOAI starts on the saved account its owner picked tel
       const r = await runMain(sb, { env: { ...SUPERVISED, ANTHROPIC_API_KEY: 'sk-test-not-a-key' } })
       assert.equal(r.code, 0, r.prints.join('\n'))
       assert.equal(r.spawns[0]!.env?.CLAUDE_CONFIG_DIR, folder)
-      assert.equal(saysSaved(r.spawns[0]!), true)
-      assert.equal(r.spawns[0]!.env?.[GATE_LOGIN_ENV], login)
+      assert.equal(saysSaved(r.spawns[0]!), false)
+      assert.equal(r.spawns[0]!.env?.[GATE_LOGIN_ENV], undefined)
       assert.doesNotMatch(commandLine(r.spawns[0]!), ADDRESS)
       // claude is told nothing of it
       assert.doesNotMatch(Object.keys(r.spawns[0]!.env ?? {}).join(' '), /saved/i)
@@ -388,9 +323,7 @@ test('spoof: an environment that claims it, another config folder, the saved fol
   }
 })
 
-test('each start is told by its own answer: a person\'s hoai never, the app\'s restart onto the saved account yes, the next one, back on its own login, no', async () => {
-  // Its own login with no folder named, and one in a folder set by hand: that one signs in with the
-  // folder's account too, so only this start's own answer can say that HOAI did not choose it.
+test('switching the saved folder twice never authorizes the startup gate', async () => {
   for (const ownFolder of [false, true]) {
     const sb = sandbox()
     try {
@@ -415,7 +348,7 @@ test('each start is told by its own answer: a person\'s hoai never, the app\'s r
         },
       })
       assert.equal(r.code, 0, r.prints.join('\n'))
-      assert.deepEqual(launches.map((l) => [l.env?.CLAUDE_CONFIG_DIR, saysSaved(l)]), [[folder, false], [folder, true], [own, false]], own ? 'own folder' : 'no folder')
+      assert.deepEqual(launches.map((l) => [l.env?.CLAUDE_CONFIG_DIR, saysSaved(l)]), [[folder, false], [folder, false], [own, false]], own ? 'own folder' : 'no folder')
     } finally {
       sb.cleanup()
     }
@@ -426,7 +359,7 @@ test('each start is told by its own answer: a person\'s hoai never, the app\'s r
 const commandLine = (spawned: Spawn) => [spawned.file, ...spawned.args].join(' ')
 const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]/
 
-test('supervised: the launch hands the agent\'s login, from its own .claude.json, to the gate through the environment, never in the started command, and not when a key is in its environment', async () => {
+test('supervised launches strip the gate login even if the config or inherited environment supplies one', async () => {
   const sb = sandbox()
   try {
     mkdirSync(join(sb.home, '.bgos-agent'), { recursive: true })
@@ -435,7 +368,7 @@ test('supervised: the launch hands the agent\'s login, from its own .claude.json
     const r = await runMain(sb)
     assert.equal(r.code, 0, r.prints.join('\n'))
     assert.equal(r.spawns[0]!.file, 'expect')
-    assert.equal(r.spawns[0]!.env?.[GATE_LOGIN_ENV], 'owner-b@example.com')
+    assert.equal(r.spawns[0]!.env?.[GATE_LOGIN_ENV], undefined)
     assert.doesNotMatch(commandLine(r.spawns[0]!), ADDRESS)
     assert.doesNotMatch(commandLine(r.spawns[0]!), /owner-b|example\.com/)
     // a key signs claude in, so the file's login is not its login: and one left in the environment is not passed on
@@ -463,7 +396,7 @@ test('a person who types hoai in a terminal gets no login for the gate, so the a
   }
 })
 
-test('a hoai a person typed answers the account question only for the restarts asked for through it: the app or an update wrote the marker', async () => {
+test('a restart requested by the app or an update still leaves the question to the owner', async () => {
   const sb = sandbox()
   try {
     mkdirSync(join(sb.home, '.bgos-agent'), { recursive: true })
@@ -487,10 +420,9 @@ test('a hoai a person typed answers the account question only for the restarts a
       },
     })
     assert.equal(r.code, 0, r.prints.join('\n'))
-    assert.deepEqual(launches.map((l) => [l.file, l.env?.[GATE_LOGIN_ENV]]), [['expect', undefined], ['expect', 'owner-b@example.com']])
+    assert.deepEqual(launches.map((l) => [l.file, l.env?.[GATE_LOGIN_ENV]]), [['expect', undefined], ['expect', undefined]])
     for (const launch of launches) assert.doesNotMatch(commandLine(launch), ADDRESS)
-    // such a launch writes no launch-status, so it records the answered screen for the owner's notice itself
-    assert.ok(launches[1]!.args[1]!.includes(`${ACCOUNT_LAUNCH_FILE_NAME}" w]`), launches[1]!.args[1]!.slice(-900))
+    assert.doesNotMatch(commandLine(launches[1]!), new RegExp(ACCOUNT_LAUNCH_FILE_NAME))
     assert.equal(sb.statusOf('900'), '')
   } finally {
     sb.cleanup()
@@ -513,48 +445,6 @@ test('a hoai a person typed that starts claude again by itself, with no marker, 
   } finally {
     sb.cleanup()
   }
-})
-
-test('person script: run for real, a copied chat is recorded only when Continue was pressed and the session came up, and a supervised launch never writes that file', (t) => {
-  const tcl = expectBin ?? tclshBin
-  if (!tcl) {
-    assert.notEqual(process.env.HOAI_REQUIRE_EXPECT, '1', 'HOAI_REQUIRE_EXPECT=1 but expect is not installed')
-    return t.skip('no expect and no tclsh on this machine')
-  }
-  const block = readGateBlock()
-  const dir = mkdtempSync(join(tmpdir(), 'hoai [exit] $x '))
-  try {
-    const tail = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], copiedDir: dir.replace(/\\/g, '/') }).split(block)[1]!
-    const record = tail.slice(tail.indexOf('if {[lsearch -exact $hoai_answered copy] >= 0'), tail.lastIndexOf('set timeout -1'))
-    assert.ok(tail.indexOf(record) + record.length < tail.lastIndexOf('interact'), tail)
-    const procs = block.slice(block.indexOf('set hoai_gap '), block.indexOf('\nhoai_quiet_tty\n'))
-    const path = join(dir, ACCOUNT_LAUNCH_FILE_NAME)
-    // As escapes: Tcl reads a script's own CR LF as one LF, and its other bytes in the system's encoding.
-    const word = (s: string) => `[subst -nocommands -novariables {${s.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}}]`
-    const recorded = (outcome: string, answered: string, pending: string, screen = '') => {
-      rmSync(path, { force: true })
-      const file = join(dir, 'record.tcl')
-      writeFileSync(file, `${procs}\nset hoai_outcome ${outcome}\nset hoai_answered {${answered}}\nset hoai_pending ${word(pending)}\nset hoai_account_raw ${word(screen)}\n${record}`)
-      const run = spawnSync(tcl, expectBin ? ['-f', file] : [file], { encoding: 'utf8' })
-      assert.equal(run.status, 0, run.stderr)
-      return existsSync(path) ? readFileSync(path, 'utf8').trim().replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /, '') : ''
-    }
-    assert.equal(recorded('live', 'channels account copy', ''), 'outcome=live answered=[channels account copy]')
-    assert.equal(recorded('no-live-marker', 'account copy', 'shift+tab to cycle'), 'outcome=no-live-marker answered=[account copy]')
-    // claude drew nothing after Continue, or a question: the chat may not be copied
-    assert.equal(recorded('no-live-marker', 'account copy', ''), '')
-    assert.equal(recorded('no-live-marker', 'account copy', 'Copy this session to owner-b@example.com? Enter to confirm'), '')
-    // only the rows of a confirm screen still up
-    const confirm = 'Copy this session to owner-b@example.com?\r\n  \u276f Continue\r\n    Go Back\r\n'
-    assert.equal(recorded('no-live-marker', 'account copy', '\u001b[2;1H  \u276f Continue', confirm), '')
-    assert.equal(recorded('gate-selection-stuck:copy', 'account', 'x'), '')
-    assert.equal(recorded('live', 'account', ''), '')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-  assert.doesNotMatch(buildGateAutoAcceptExpect({ claudePath: 'claude', args: [] }), new RegExp(ACCOUNT_LAUNCH_FILE_NAME))
-  const supervised = buildGateAutoAcceptExpect({ claudePath: 'claude', args: [], supervised: { stateDir: '/s', interactive: false, compact: 'compact=on' } })
-  assert.doesNotMatch(supervised, new RegExp(ACCOUNT_LAUNCH_FILE_NAME))
 })
 
 test('unattended with NO service id (two paired agents and nothing saying which) still stops with exit 6 instead of guessing', async () => {

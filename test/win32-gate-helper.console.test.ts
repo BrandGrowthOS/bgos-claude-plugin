@@ -46,10 +46,16 @@ const BIN_DIR = fileURLToPath(new URL('../bin/', import.meta.url)).replace(/[\\/
 
 /** Rows as Claude Code leaves them on a screen: the cursor back up on the last marked one. */
 const drawn = (rows: string[]) => `${rows.join('\r\n')}\r\n\u001b[${rows.length - rows.map((row) => /^[\u276f*]/.test(row)).lastIndexOf(true)}A\u001b[2C`
+/** The warning whole, as recorded: the helper presses only on a console that shows all of it and nothing else. */
 const GATE = drawn([
   'WARNING: Loading development channels',
   '',
-  '--dangerously-load-development-channels is for local channel development only.',
+  '--dangerously-load-development-channels is for local channel development only. Do not use',
+  'this option to run channels you have downloaded off the internet.',
+  '',
+  'Please use --channels to run a list of approved channels.',
+  '',
+  'Channels: server:bgos',
   '',
   '\u276f 1. I am using this for local development',
   '  2. Exit',

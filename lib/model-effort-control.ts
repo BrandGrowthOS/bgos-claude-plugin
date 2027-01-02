@@ -186,7 +186,7 @@ export interface ControlDeps {
   /** `claude --help` of the CLI at this version, or null. */
   helpText: (version: string | null) => Promise<string | null>
   /** Runs one argv; resolves stdout, rejects on any failure. */
-  exec: (argv: string[]) => Promise<string>
+  exec: (argv: string[], expected?: InjectionStep['expected']) => Promise<string>
   sleep: (ms: number) => Promise<void>
   now: () => number
   log: (msg: string) => void
@@ -412,7 +412,7 @@ export class ModelEffortControl {
       return { ok: true, op, applied: false, report: this.report(catalog, sessionId)! }
     }
 
-    const pane = await this.checkPane(target)
+    const { pane, capture } = await this.checkPane(target)
 
     // Again, right before typing: the pane reads above took time.
     const late = this.checkIdle()
@@ -426,10 +426,10 @@ export class ModelEffortControl {
     if (!steps) throw new Refusal('unsupported_value')
     const literal = op === 'set_model' ? modelLiteral(value)! : EFFORT_LITERALS[value as keyof typeof EFFORT_LITERALS]
     const [typeLiteral, enter] = steps as [InjectionStep, InjectionStep]
-    await this.run(typeLiteral)
+    await this.run(typeLiteral, capture)
     if (enter.delayMsBefore > 0) await this.deps.sleep(enter.delayMsBefore)
-    await this.checkTyped(pane, literal)
-    await this.run({ ...enter, delayMsBefore: 0 })
+    const typed = await this.checkTyped(pane, literal)
+    await this.run({ ...enter, delayMsBefore: 0 }, typed)
 
     const deadline = Math.min(this.deps.now() + this.opts.confirmTimeoutMs, deadlineAtMs - this.opts.confirmTailMs)
     const isSwitchDialog = (screen: string) => op === 'set_model'
@@ -453,12 +453,13 @@ export class ModelEffortControl {
           if (!state || state.dead || state.paneId !== pane.target) throw new Refusal('pane_lost')
           if (state.inMode) throw new Refusal('pane_in_mode')
           if (!agentOwnsPane(state.tty, state.pid, await this.deps.ancestry())) throw new Refusal('pane_not_agent')
-          if (!isSwitchDialog(await this.deps.exec(buildPaneCaptureArgs(pane)))) continue
+          const dialog = await this.deps.exec(buildPaneCaptureArgs(pane))
+          if (!isSwitchDialog(dialog)) continue
           const finalCheck = this.checkIdle()
           if (finalCheck) throw finalCheck
           if (this.deps.sessionId() !== sessionId) throw new Refusal('session_changed')
           answeredSwitch = true
-          await this.run({ argv: buildModelSwitchConfirmArgs(pane), delayMsBefore: 0 })
+          await this.run({ argv: buildModelSwitchConfirmArgs(pane), delayMsBefore: 0 }, dialog)
         }
       }
     }
@@ -476,10 +477,10 @@ export class ModelEffortControl {
     )
   }
 
-  private async run(step: InjectionStep): Promise<void> {
+  private async run(step: InjectionStep, approvedPane: string): Promise<void> {
     if (step.delayMsBefore > 0) await this.deps.sleep(step.delayMsBefore)
     try {
-      await this.deps.exec(step.argv)
+      await this.deps.exec(step.argv, { approvedPane })
     } catch {
       throw new Refusal('inject_failed')
     }
@@ -498,16 +499,18 @@ export class ModelEffortControl {
    * literal was left. A key pressed in the milliseconds between that read and
    * the BSpaces is the gap no screen read closes (RESULT.md).
    */
-  private async checkTyped(pane: TmuxTarget, literal: string): Promise<void> {
+  private async checkTyped(pane: TmuxTarget, literal: string): Promise<string> {
+    let capture = ''
     let text: string | null
     try {
-      text = composerText(await this.deps.exec(buildPaneCaptureArgs(pane)))
+      capture = await this.deps.exec(buildPaneCaptureArgs(pane))
+      text = composerText(capture)
     } catch {
       text = null
     }
     if (text === literal) {
       const late = this.checkIdle()
-      if (!late) return
+      if (!late) return capture
       throw new Refusal(late.code, `${late.message}${await this.clearTyped(pane, literal, text)}`)
     }
     throw new Refusal('composer_changed', `${REFUSAL_MESSAGES.composer_changed}${await this.clearTyped(pane, literal, text)}`)
@@ -521,7 +524,7 @@ export class ModelEffortControl {
       try {
         const now = await this.deps.exec(buildPaneCaptureArgs(pane))
         if (composerText(now) === text && cursorFollows(now, literal)) {
-          await this.deps.exec(buildClearTypedArgs(pane, literal))
+          await this.deps.exec(buildClearTypedArgs(pane, literal), { approvedPane: now })
           const after = await this.deps.exec(buildPaneCaptureArgs(pane))
           const expected = text.slice(0, -literal.length).replace(/\s+$/u, '')
           // Cleared to nothing, the box draws its placeholder again.
@@ -539,7 +542,7 @@ export class ModelEffortControl {
    * empty. Resolves the PROVEN pane, by its own id, for every later read and
    * key (REVIEW-275 M2).
    */
-  private async checkPane(target: TmuxTarget): Promise<TmuxTarget> {
+  private async checkPane(target: TmuxTarget) {
     let stateOut: string
     try {
       stateOut = await this.deps.exec(buildPaneStateArgs(target))
@@ -579,7 +582,7 @@ export class ModelEffortControl {
     const composer = readComposer(capture, cursorState.cursor)
     if (composer === 'draft') throw new Refusal('composer_not_empty')
     if (composer !== 'empty') throw new Refusal('composer_unknown')
-    return proven
+    return { pane: proven, capture }
   }
 
   private refused(op: ControlOp | null, r: Refusal, report: ModelEffortReport | null): ControlOutcome {

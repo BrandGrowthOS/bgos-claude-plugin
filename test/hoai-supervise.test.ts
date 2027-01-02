@@ -242,11 +242,11 @@ test('buildGateAutoAcceptExpect: a failed launch is never silent (F6)', () => {
   assert.match(tail, /\$hoai_outcome eq "exited-during-startup"/)
   assert.match(tail, /puts stderr "[^"]*exited during startup[^"]*\$hoai_answered/)
   assert.match(tail, /exit 1/)
-  // A screen the block will not answer: say which and what it says, press
+  // A screen the block will not answer: say which, press
   // nothing, and still reach interact, because in a terminal a person may be
   // right there to answer it.
   assert.match(tail, /string match "gate-\*" \$hoai_outcome/)
-  assert.match(tail, /\$hoai_screen/)
+  assert.doesNotMatch(tail, /\$hoai_screen/)
   assert.match(tail, /Nothing was pressed/)
   assert.ok(tail.indexOf('interact') > tail.indexOf('Nothing was pressed'), tail)
   // Tcl would run [hoai] as a command: every bracket in the messages is escaped.
@@ -1066,7 +1066,7 @@ test('win32 gate helper source: only ever presses Enter once the gate is on scre
   const src = readFileSync(new URL('../bin/win32-accept-dev-channels.ps1', import.meta.url), 'utf8')
   assert.match(src, /Loading development channels/)
   // test/win32-old-chat-question.test.ts holds what it reads there, and that its words alone are not enough
-  assert.match(src, /if \(\(QuestionShown \$rows\) -ceq 'channels'\) \{ \$looks\+\+ \} else \{ \$looks = 0 \}\n\s*if \(\$looks -ge 2\) \{\n\s*if \(-not \(PressEnter\)\)/)
+  assert.match(src, /\$known = Test-KnownGate \$text\n\s*if \(\$known -and \$text -ceq \$seen\) \{\n\s*if \(-not \(PressEnter\)\)/)
   assert.match(src, /WriteConsoleInputW/)
   assert.ok(!src.includes('SendKeys'), 'no focus-dependent SendKeys')
   assert.equal(src.includes('\r'), false, 'LF only')

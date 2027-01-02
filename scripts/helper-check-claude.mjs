@@ -49,7 +49,7 @@ const MAX_KEYS = 16
 /** How often in a row the screen may change between a read and its key. */
 const MAX_CHANGES = 20
 /** The terminal a start is painted in unless it asks for another: columns, rows. */
-const TERMINAL = Object.freeze([120, 45])
+export const TERMINAL = Object.freeze([120, 45])
 /** The keys a start up question is answered with, as a terminal sends them; the numbers 1 to 9 are sent as they are. */
 const KEYS = new Map([['enter', '\r'], ['up', '\x1b[A'], ['down', '\x1b[B']])
 const keyBytes = (key) => KEYS.get(key) ?? (/^[1-9]$/.test(key) ? key : null)

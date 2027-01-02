@@ -219,5 +219,5 @@ test('a daemon draining for an update spends no limit wake: the restart and the 
   const server = readFileSync(join(root, 'server.ts'), 'utf8').replace(/\r\n/g, '\n')
   const at = server.indexOf('function lookAfterLimit(')
   const body = server.slice(at, server.indexOf('\n}\n', at))
-  assert.match(body, /if \(!channelArmed \|\| !lockHeld \|\| updateDrainMode\) \{\n\s+limitWake\.standDown\(\)\n\s+return\n\s+\}/)
+  assert.match(body, /if \(!channelArmed \|\| !lockHeld \|\| updateDrainMode \|\| accountQuestionWaits\(\)\) \{\n\s+limitWake\.standDown\(\)\n\s+return\n\s+\}/)
 })

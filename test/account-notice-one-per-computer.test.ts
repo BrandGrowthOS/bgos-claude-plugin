@@ -560,7 +560,7 @@ test('the note says agents when more than one is back, by name where every name 
   }
   assert.equal(await say(['Ava']), ACCOUNT_NOTICE_TEXT, 'one agent: the words as they were')
   assert.equal(await say(['Ava'], true), RUNNING_ACCOUNT_NOTICE_TEXT)
-  assert.match(await say(['Ava', 'Milo']), /^Your agents Ava and Milo are back on the new Claude login on this computer, with their chats\. /)
+  assert.match(await say(['Ava', 'Milo']), /^Your agents Ava and Milo are back on the new Claude login on this computer, with their chats\.$/)
   assert.match(await say(['Ava', 'Milo', 'Zed'], true), /^Your agents Ava, Milo and Zed are back on /)
   assert.match(await say(['Ava', undefined]), /^Your agents are back on /, 'one name is not known')
   assert.match(await say(['Ava', 'someone@example.test']), /^Your agents are back on /, 'a name that could be a login is not said')

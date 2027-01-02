@@ -142,6 +142,45 @@ test('verifyAgent: a marker that predates the restart is NOT proof; the probe is
   )
 })
 
+/** An agent whose session came up after the restart and stands on the question about its account. */
+function askedFs(status: string, over: Record<string, unknown> = {}) {
+  const fs = memoryFs({
+    '/home/kc/.bgos-agent/912/launch-status': status,
+    '/home/kc/.bgos-plugin-state/912/agent-state.json': JSON.stringify({
+      schemaVersion: 1, assistantId: '912', pid: 41, claudePid: 42, runningVersion: '1.0.0', turnInFlight: false, turnSignal: 'none',
+      pendingMessages: 0, pendingPermissions: 0, activeOperations: 0, threadWork: 0, lastActivityAt: null, ownerWaitingSince: null,
+      sessionId: '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b', updatedAt: new Date(T0 + 5_000).toISOString(), ...over,
+    }),
+  })
+  fs.touch('/home/kc/.bgos-agent/912/launch-status', T0 + 4_000)
+  return fs
+}
+const ASKED = '2026-08-25 10:00:04 outcome=gate-refused:account answered=[] compact=on\n'
+const asked = (fs: ReturnType<typeof askedFs>, over = {}) => {
+  const clock = fakeClock(T0 + 6_000)
+  return verifyAgent(agentRow() as any, { restartedAtMs: T0, fs: fs as any, now: clock.now, sleep: clock.sleep, timeoutMs: 30_000, pidAlive: () => true, ...over })
+}
+
+test('verifyAgent: a session that came up and waits for the owner\'s choice of account has arrived; it is named, never called deaf', async () => {
+  const out = await asked(askedFs(ASKED))
+  assert.deepEqual([out.ok, out.message], [true, 'waiting_for_owner'])
+})
+
+test('verifyAgent: only a session of THIS restart, up now, waits for the owner', async () => {
+  const old = askedFs(ASKED)
+  old.touch('/home/kc/.bgos-agent/912/launch-status', T0 - 1)
+  const cases: Array<[string, ReturnType<typeof askedFs>, object?]> = [
+    ['the question of the start before', old],
+    ['a daemon from before the restart', askedFs(ASKED, { updatedAt: new Date(T0 - 1_000).toISOString() })],
+    ['a daemon that ended', askedFs(ASKED), { pidAlive: () => false }],
+    ['a daemon with no claude', askedFs(ASKED, { claudePid: null })],
+    ['a start that was held, with nothing left to answer', askedFs(ASKED.replace('gate-refused', 'gate-held'))],
+    ['another screen', askedFs(ASKED.replace(':account', ':login'))],
+    ['a caller that does not know this session', askedFs(ASKED), { sessionAsking: () => false }],
+  ]
+  for (const [name, fs, over] of cases) assert.equal((await asked(fs, over)).ok, false, name)
+})
+
 test('verifyAgent: no marker at all times out too (never a false positive on absence)', async () => {
   const clock = fakeClock(T0)
   const result = await verifyAgent(agentRow(), { restartedAtMs: T0, fs: memoryFs(), now: clock.now, sleep: clock.sleep, timeoutMs: 9000, pollMs: 3000 })

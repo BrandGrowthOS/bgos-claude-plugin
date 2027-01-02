@@ -41,6 +41,7 @@
  * Run with: node --import tsx --test test/goal-lane-server.test.ts
  */
 import { strict as assert } from 'node:assert'
+import { guardedTmux } from '../lib/compact-inject.ts'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import ts from 'typescript'
@@ -200,7 +201,8 @@ function makeWorld() {
     steerGate: { pressDone: async () => {} },
     // A confirmation watcher parks here until a test lets its sleeps return.
     sleepMs: () => new Promise<void>((resolve) => world.sleepers.push(resolve)),
-    execFileAsync: async (_cmd: string, args: string[]) => {
+    guardedTmux,
+    runTmux: async ([_cmd, ...args]: string[]) => {
       world.typedLines.push(args[0] === 'SET' ? `/goal ${args[1]}` : '/goal clear')
       if (world.dropNext) {
         world.dropNext = false

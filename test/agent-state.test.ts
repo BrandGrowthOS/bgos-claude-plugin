@@ -10,7 +10,7 @@
  *
  * Run: npx tsx --test test/agent-state.test.ts
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -840,6 +840,91 @@ test('server.ts publishes ownerWaitingSince from its pending inbounds, and keeps
   const wiring = server.slice(at, server.indexOf('\n})\n', at))
   assert.match(wiring, /ownerWaitingSinceMs: oldestOwnerWaitMs\(pendingInbounds\.values\(\)\),/)
   assert.match(server, /pendingInbounds\.set\(chatId, \{ messageId, ts: Date\.now\(\), firstTs: existing\?\.firstTs \?\? Date\.now\(\),/)
+})
+
+test('round 4 publish and parse a generation change even when the conversation ID stays the same', async () => {
+  const { parseAgentState } = await import('../lib/keepalive-plan.mjs')
+  for (const sessionGeneration of ['a'.repeat(32), 'b'.repeat(32)]) {
+    const input = { ...baseSnapshot(), sessionGeneration, pid: 123, lastActivityAtMs: T0, nowMs: T0 }
+    const state = parseAgentState(JSON.stringify(buildAgentState(input)), '123')
+    assert.equal(state?.sessionId, SESSION)
+    assert.equal(state?.sessionGeneration, sessionGeneration)
+  }
+})
+
+test('round 4 session hooks invalidate consent immediately even across same-ID resumes', async () => {
+  const { createAccountSessionTracker } = await import('../lib/agent-state.ts')
+  const tracker = createAccountSessionTracker()
+  const id = '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b'
+  const first = tracker.current(id)
+  assert.match(first!.sessionGeneration, /^[a-f0-9]{32}$/)
+  tracker.onHook('Stop', id)
+  assert.deepEqual(tracker.current(id), first)
+  tracker.onHook('SessionEnd', id)
+  assert.equal(tracker.current(id), null)
+  tracker.onHook('SessionStart', id)
+  const resumed = tracker.current(id)
+  assert.notDeepEqual(resumed, first)
+  tracker.onHook('SessionStart', id)
+  assert.notDeepEqual(tracker.current(id), resumed)
+  const before = tracker.current(id)
+  tracker.onHook('UserPromptSubmit', '1' + id.slice(1))
+  tracker.onHook('UserPromptSubmit', id)
+  assert.notDeepEqual(tracker.current(id), before)
+  assert.equal(tracker.current(null), null)
+  assert.notDeepEqual(createAccountSessionTracker().current(id), first)
+})
+
+test('a daemon that starts again under the same claude goes on with the conversation the one before it named, and with nobody else\'s', async () => {
+  const { createAccountSessionStore, createAccountSessionTracker } = await import('../lib/agent-state.ts')
+  const path = join(mkdtempSync(join(tmpdir(), 'hoai-account-session-')), 'account-session.json')
+  const other = '1' + SESSION.slice(1)
+  const started: { claude: { pid: number; startedAtMs: number | null } | null } = { claude: { pid: 42, startedAtMs: T0 } }
+  const daemon = () => createAccountSessionTracker(createAccountSessionStore({ path, claude: () => started.claude }))
+  const first = daemon().current(SESSION)!
+  if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600)
+  assert.deepEqual(daemon().current(SESSION), first, 'the same claude, the same conversation')
+  assert.notDeepEqual(daemon().current(other), first)
+  // what the next daemon hears first: a hook of the same conversation changes nothing, its start or its end does
+  const again = daemon().current(SESSION)!
+  const heard = (name: string, id = SESSION) => {
+    const next = daemon()
+    next.onHook(name, id)
+    return next.current(SESSION)
+  }
+  assert.deepEqual(heard('Stop'), again)
+  assert.notDeepEqual(heard('SessionStart'), again)
+  const later = daemon().current(SESSION)!
+  assert.equal(heard('SessionEnd'), null)
+  assert.notDeepEqual(daemon().current(SESSION), later, 'an end holds for the daemon after it too')
+  // another claude: another pid, the same pid with another start, or a start nobody can read
+  for (const claude of [{ pid: 43, startedAtMs: T0 }, { pid: 42, startedAtMs: T0 + 1000 }, { pid: 42, startedAtMs: null }]) {
+    started.claude = { pid: 42, startedAtMs: T0 }
+    const held = daemon().current(SESSION)
+    started.claude = claude
+    assert.notDeepEqual(daemon().current(SESSION), held, JSON.stringify(claude))
+  }
+})
+
+test('while a daemon cannot say yet which claude it runs under, there is no conversation to answer for, and nothing kept is lost', async () => {
+  const { createAccountSessionStore, createAccountSessionTracker } = await import('../lib/agent-state.ts')
+  const path = join(mkdtempSync(join(tmpdir(), 'hoai-account-session-')), 'account-session.json')
+  const at: { claude: { pid: number; startedAtMs: number } | null } = { claude: { pid: 42, startedAtMs: T0 } }
+  const daemon = () => createAccountSessionTracker(createAccountSessionStore({ path, claude: () => at.claude }))
+  const first = daemon().current(SESSION)
+  at.claude = null
+  const next = daemon()
+  assert.equal(next.current(SESSION), null)
+  next.onHook('Stop', SESSION)
+  assert.equal(next.current(SESSION), null)
+  at.claude = { pid: 42, startedAtMs: T0 }
+  assert.deepEqual(next.current(SESSION), first)
+  // an id nobody can name for a while: no answer meanwhile, and the same conversation after it
+  assert.equal(next.current(null), null)
+  assert.deepEqual(next.current(SESSION), first)
+  // a file nobody can read is no conversation
+  writeFileSync(path, '{')
+  assert.notDeepEqual(daemon().current(SESSION), first)
 })
 
 test('the update deadline reads two more facts from the state: whether updates run by themselves here, and how many questions are open', async () => {

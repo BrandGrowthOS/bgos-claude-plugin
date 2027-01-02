@@ -109,7 +109,7 @@ import { TEACH_WRITE_FIRST, applyOrigins, closingTeachWindows, createCardDeliver
 import { ChangesRpcHandler, normalizeChangesRpc } from './lib/changes-rpc.js'
 import { DoctorRpcHandler, buildDoctorChecks, normalizeDoctorRpc, type DoctorCheck } from './lib/doctor-rpc.ts'
 import { collectChanges, createNodeRunGit, nodeChangesFs } from './lib/git-changes.js'
-import { SESSION_ID_FILE_NAME, defaultPidAlive, pluginStateDirFor, readBootClock } from './lib/agent-inventory.mjs'
+import { SESSION_ID_FILE_NAME, defaultPidAlive, listAgents, pluginStateDirFor, readBootClock } from './lib/agent-inventory.mjs'
 import { createUnboundFrameRouter, createUnboundNoticeHandler } from './lib/agent-unbound.mjs'
 import { cleanIdentityName, identityFilePath, identityFromMe, takeIdentityNotice, writeAgentIdentity } from './lib/agent-identity.mjs'
 import { createMarkerTakeover, currentPluginRootFor, handoffEnv, mcpEnvKeys, nodeTakeoverFs } from './lib/marker-takeover.mjs'
@@ -192,6 +192,8 @@ import { AgentSessionLibrary } from './lib/session-library.js'
 import {
   resolveTmuxTarget,
   buildProbeArgs,
+  guardedTmux,
+  isTmuxKeyCommand,
   buildGoalSetInjectionSteps,
   buildInjectionSteps,
   buildInterruptSteps,
@@ -545,6 +547,10 @@ import {
   LIVENESS_PROBE_POLL_MS,
 } from './lib/boot-hello.js'
 import { LIMIT_NOTICE_FILE_NAME, LIMIT_NOTICE_POLL_MS, createLimitNoticeIntake } from './lib/limit-notice.js'
+import { createAccountCardIntake, findAccountCardRow, noticeArrived } from './lib/account-card.js'
+import { ACCOUNT_STOP_FILE_NAME, ACCOUNT_STOP_TEND_MS, accountStopPending, copyAccountForOwner, startAsksOwner, tendAccountStop } from './lib/watcher-account.mjs'
+import { agentLoginEmail } from './lib/claude-login-email.mjs'
+import { defaultLimitHelperDir, limitTmuxPath } from './lib/limit-keys.mjs'
 import { ACCOUNT_ANSWER_FILE, ACCOUNT_ANSWER_POSTED_FILE_NAME, ACCOUNT_LAUNCH_FILE, ACCOUNT_NOTICE_POLL_MS, ACCOUNT_NOTICE_POSTED_FILE_NAME, LAUNCH_STATUS_FILE, createAccountNoticeIntake, savedClaudeAccount } from './lib/account-notice.js'
 import {
   LOCK_HEARTBEAT_INTERVAL_MS,
@@ -838,6 +844,9 @@ import {
   AGENT_STATE_FILE_NAME,
   AGENT_STATE_MAX_INTERVAL_MS,
   AgentStatePublisher,
+  ACCOUNT_SESSION_FILE_NAME,
+  createAccountSessionStore,
+  createAccountSessionTracker,
   hookTurnSignal,
   memoizeAncestorReading,
   memoizeFor,
@@ -894,7 +903,7 @@ import {
   summarizeAttachScopeEvents,
 } from './lib/attach-scope.mjs'
 import { evaluateMarketplaceAttach } from './lib/marketplace-attach.js'
-import { installWatcherBundle, nodeExec } from './lib/watcher-bundle.mjs'
+import { installWatcherBundle, nodeExec, nodeFs } from './lib/watcher-bundle.mjs'
 import { listProcesses, readProcessCwds } from './lib/process-tree.mjs'
 import { STOPPED_JOBS_FILE_NAME, deadlineAtMs, parseStoppedJobs, stoppedJobsNotice } from './lib/update-deadline.mjs'
 import {
@@ -1806,7 +1815,7 @@ function noteBackendReach(status: number | null): void {
 
 async function bgosGet(
   path: string,
-  opts?: { cacheKey?: string; callerAssistantId?: string; headers?: Record<string, string>; conditional?: boolean },
+  opts?: { cacheKey?: string; callerAssistantId?: string; headers?: Record<string, string>; conditional?: boolean; onServerTime?: (ms: number) => void },
 ): Promise<unknown> {
   const url = `${API_BASE}/${path.replace(/^\//, '')}`
   const cacheKey = opts?.cacheKey ?? path
@@ -1841,6 +1850,8 @@ async function bgosGet(
         throw new Error(`GET ${response.status}: ${errorBodyText(text)}`)
       }
       if (riddenByEtag) bgosEtagCache.record(cacheKey, response.headers.get('etag'))
+      const serverTime = Date.parse(response.headers.get('date') ?? '')
+      if (Number.isFinite(serverTime)) opts?.onServerTime?.(serverTime)
       return response.json()
     },
   )
@@ -2432,8 +2443,9 @@ function lookAfterLimit(stop: { atMs: number } | null, tail: string, now: number
   try {
     // Only the agent's own session, by the daemon that holds its channel: one that stood down, or is draining for an
     // update, gives its session no turn and spends no wake. It forgets what it knew and reads the record again when
-    // it holds the channel: the daemon that held it meanwhile may have spent the wake.
-    if (!channelArmed || !lockHeld || updateDrainMode) {
+    // it holds the channel: the daemon that held it meanwhile may have spent the wake. Nor while the account question stands: the
+    // owner has its card, a turn could not start, and the wake is still owed once they answered.
+    if (!channelArmed || !lockHeld || updateDrainMode || accountQuestionWaits()) {
       limitWake.standDown()
       return
     }
@@ -2746,8 +2758,8 @@ async function sendDaemonText(chatId: string, text: string, replyToId?: number):
  *  to the owner's own command goes through sendDaemonText instead: marked, it
  *  would leave the owner's command row waiting for ever and the sweep would
  *  flag a healthy agent. */
-async function sendConnectionNotice(chatId: string, text: string): Promise<void> {
-  await bgosPost('send-message', markConnectionText({
+async function sendConnectionNotice(chatId: string, text: string, button?: { text: string; callbackData: string }): Promise<number | null> {
+  const result = await bgosPost('send-message', markConnectionText({
     chatId: Number(chatId),
     assistantId: Number(ASSISTANT_ID),
     text,
@@ -2755,7 +2767,24 @@ async function sendConnectionNotice(chatId: string, text: string): Promise<void>
     sentDate: new Date().toISOString(),
     hasAttachment: false,
     files: [],
+    ...(button ? { options: [button], renderMode: 'inline' } : {}),
   }))
+  const id = (result as { message?: { id?: unknown } } | null)?.message?.id
+  return typeof id === 'number' ? id : null
+}
+
+/** Does Claude Code's account question stand on this agent, by its stop file or by what its last start left up? */
+function accountQuestionWaits(): boolean {
+  const dir = agentStateDir(homedir(), ASSISTANT_ID)
+  if (!dir) return false
+  // Asked before every key and every restart: which claude is here is looked up only where a stop is written down.
+  return (nodeFs().exists(pathJoin(dir, ACCOUNT_STOP_FILE_NAME)) && accountStopPending(nodeFs(), dir, agentClaudePid())) ||
+    startAsksOwner({ assistantId: ASSISTANT_ID, stateDir: dir }, { fs: nodeFs(), home: homedir(), env: process.env }, agentClaudePid)
+}
+
+async function runTmux(argv: string[]): Promise<string> {
+  if (isTmuxKeyCommand(argv) && accountQuestionWaits()) throw new Error('account decision pending')
+  return (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout
 }
 
 async function tmuxTargetAlive(t: TmuxTarget): Promise<boolean> {
@@ -3104,7 +3133,8 @@ function planSteerFor(input: {
         signal: hookTurnSignal({ lastEventAtMs: lastHookEventAtMs, endedSessionId: hookEndedSessionId }),
         live: hookTurnLive || hookTurn.carried.size > 0,
       }),
-      dialogOpen: pendingPermissions.size > 0,
+      // The account question too: an Escape or an Enter that met it would end the session.
+      dialogOpen: pendingPermissions.size > 0 || accountQuestionWaits(),
       // Only while the hooks report a live turn does the tracker name ITS chat
       // (turnChat.current returns the turn's record then, whatever was noted
       // since); otherwise there is no knowing, and nothing is refused for it.
@@ -3119,7 +3149,7 @@ async function pressSteerEscape(): Promise<void> {
   if (!target) throw new Error('no tmux target')
   for (const step of buildInterruptSteps(target)) {
     if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-    await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+    await guardedTmux(step.argv, runTmux, step.expected)
   }
 }
 
@@ -3283,7 +3313,7 @@ const modelEffortControl: ModelEffortControl = new ModelEffortControl({
     processAncestry(process.pid, async (argv) => (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout),
   readObservation: (sessionId) => readObservation(MODEL_CONTROL_DIR, sessionId),
   helpText: claudeHelpText,
-  exec: async (argv) => (await execFileAsync(argv[0]!, argv.slice(1), { timeout: 5_000 })).stdout,
+  exec: (argv, expected) => guardedTmux(argv, runTmux, expected),
   sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now: Date.now,
   log,
@@ -3435,7 +3465,7 @@ async function compactAsOwner(chatId: string): Promise<void> {
     const injectedAt = Date.now()
     for (const step of buildInjectionSteps(compactTarget, 'compact')) {
       if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+      await guardedTmux(step.argv, runTmux, step.expected)
     }
     log(
       `remote compact: injected /compact into tmux target ${compactTarget.target} ` +
@@ -12863,6 +12893,9 @@ function onHookPayload(payload: Record<string, unknown>, line?: SpoolLine): void
   const hookSessionId = String(event.sessionId ?? '').trim()
   // Every admitted event decides it: a SessionEnd names the session that is
   // over, anything else is a live one again (a new session bound, a resume).
+  // A resume can reuse the ID and the process. Invalidate the previous
+  // generation immediately, even if the watcher misses the entire gap.
+  accountSession.onHook(event.name, hookSessionId)
   hookEndedSessionId = event.name === 'SessionEnd' ? hookSessionId || null : null
   if (hookSessionId && hookSessionId !== liveSessionId) {
     liveSessionId = hookSessionId
@@ -15810,7 +15843,7 @@ async function runGoalInjection(steps: InjectionStep[], label: string): Promise<
     await steerGate.pressDone()
     for (const step of steps) {
       if (step.delayMsBefore > 0) await sleepMs(step.delayMsBefore)
-      await execFileAsync(step.argv[0]!, step.argv.slice(1), { timeout: 5_000 })
+      await guardedTmux(step.argv, runTmux, step.expected)
     }
     return true
   } catch (err) {
@@ -17682,6 +17715,24 @@ function sessionStatusFacts(): SessionFacts {
   }
 }
 
+// The daemon after this one, under the same claude, goes on with the same conversation (one stop, one card). It is taken up
+// only once the hook lines written in between were read, and only the lock holder reads or writes it.
+let accountClaude: { pid: number; startedAtMs: number | null } | null = null
+const accountSession = createAccountSessionTracker(createAccountSessionStore({
+  path: pathJoin(pathDirname(CURSOR_FILE_PATH), ACCOUNT_SESSION_FILE_NAME),
+  claude: () => {
+    const pid = lockHeld && hookIntake !== null ? agentClaudePid() : null
+    if (pid === null) return null
+    if (accountClaude?.pid !== pid) {
+      accountClaude = { pid, startedAtMs: readClaudeStartMs({ platform: process.platform, pid, execSync: defaultExecSync, win32StartedAtMs: claudeAncestorStartedAtMs }) }
+    }
+    return accountClaude
+  },
+}))
+function currentAccountSession() {
+  return accountSession.current(liveSessionId ?? agentTranscript().sessionId)
+}
+
 const agentStatePublisher = new AgentStatePublisher({
   path: pathJoin(pathDirname(CURSOR_FILE_PATH), AGENT_STATE_FILE_NAME),
   pid: process.pid,
@@ -17717,6 +17768,7 @@ const agentStatePublisher = new AgentStatePublisher({
     // binding chain proved (a reply marker, the CLI assigned id) does. A
     // session whose SessionEnd was consumed is not live, and is not named.
     sessionId: (hookEndedSessionId === null ? liveSessionId : null) ?? agentTranscript().sessionId,
+    sessionGeneration: currentAccountSession()?.sessionGeneration,
     // The watcher's update deadline (lib/update-deadline.mjs) never restarts an agent with updates off, or with a
     // question of its own still open: the same readers this daemon's idle update uses.
     autoUpdateEnabled: autoUpdateEnabledNow(),
@@ -17943,7 +17995,8 @@ function updateDrainSnapshot() {
   return {
     activeOperations: messageActivity.freshOperations(nowMs, UPDATE_STALE_WORK_MS),
     pendingMessages: freshInbounds,
-    pendingPermissions: pendingPermissions.size,
+    // Claude Code's account question waits for its owner like a permission: no restart of the daemon's own ends it.
+    pendingPermissions: pendingPermissions.size + (accountQuestionWaits() ? 1 : 0),
   }
 }
 
@@ -23130,14 +23183,100 @@ async function main(): Promise<void> {
       }, LIVENESS_PROBE_POLL_MS).unref()
     }
 
-    // Step 2.64: the account screen's notice (lib/account-notice.ts). After the Claude login on this
-    // computer changed, the start up gate answered "This session belongs to another account" with Copy
-    // to <the login this computer uses now> and continue, then Continue (lib/gate-block.tcl, the
-    // account rule), and the launch's line lists both among the answered screens. Read here as tokens
-    // only, and said once per login change, in fixed words and the agents' names, in the owner's own chat (the limit notice's way).
-    // The same for the watcher's answer to an agent that was running (lib/watcher-account.mjs).
+    // Step 2.64: the consent card for a running agent, plus success notices
+    // for verified copies and launch records written by older installations.
     const accountNoticeDir = agentStateDir(homedir(), ASSISTANT_ID)
     if (accountNoticeDir) {
+      // The running session cannot receive a channel turn here. The daemon posts and reads its
+      // own card, even while the session is stopped on the question. No generic click grants consent.
+      const accountFs = nodeFs()
+      const activeClaude = () => lockHeld && !updateDrainMode ? agentClaudePid() : null
+      let accountAgentName = `Agent ${ASSISTANT_ID}`
+      void agentIdentityAtBoot.then(({ name }) => { if (name) accountAgentName = name }, () => {})
+      const accountRow = (row: ChatMessage['message'] | undefined) => {
+        if (!row || !ownerLaneVerdict(row).deliver) return null
+        const sender = row.senderAssistantId ?? row.sender_assistant_id
+        return sender == null || String(sender) === ASSISTANT_ID ? row : null
+      }
+      const sendAccountNotice = async (chat: string, text: string, button?: { text: string; callbackData: string }) => {
+        try {
+          return await sendConnectionNotice(chat, text, button)
+        } catch (err) {
+          // Retry only an explicit refusal. Timeouts and server errors may follow acceptance.
+          if ([400, 401, 403, 404, 422, 429].includes(httpStatusOf(err) ?? 0)) return 'rejected' as const
+          throw err
+        }
+      }
+      // This agent's screen, for the walk after a tap and for the look at a stop that stands.
+      const accountScreen = () => {
+        const ctx = { home: homedir(), env: process.env, platform: process.platform, fs: accountFs }
+        const row = process.platform === 'win32'
+          ? listAgents(ctx).find(a => a.assistantId === ASSISTANT_ID)
+          : { assistantId: ASSISTANT_ID, stateDir: accountNoticeDir }
+        return row ? { row, ctx: {
+          ...ctx, claude: activeClaude, pidAlive: defaultPidAlive, now: Date.now, log,
+          tmuxPath: limitTmuxPath(ctx), helperDir: defaultLimitHelperDir(), exec: nodeExec(),
+          sleep: (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
+        } } : null
+      }
+      // The Helper's pass covers only agents it keeps running: a question answered in the window must not
+      // hold this agent's typing back for good (rvplug533).
+      let nextAccountTend = 0
+      const tendAccount = async () => {
+        // Also a start that left the question up: this daemon came up beside it and nothing else asks the owner.
+        if (Date.now() < nextAccountTend || (!accountFs.exists(pathJoin(accountNoticeDir, ACCOUNT_STOP_FILE_NAME)) && !startAsksOwner({ assistantId: ASSISTANT_ID, stateDir: accountNoticeDir }, { fs: accountFs, home: homedir(), env: process.env }, agentClaudePid))) return
+        nextAccountTend = Date.now() + ACCOUNT_STOP_TEND_MS
+        const screen = accountScreen()
+        if (screen) await tendAccountStop(screen.row, screen.ctx)
+      }
+      const accountCards = createAccountCardIntake({
+        dir: accountNoticeDir, fs: accountFs, now: Date.now, ownerId: USER_ID, log,
+        agentName: () => accountAgentName, login: agentLoginEmail, claude: activeClaude, session: currentAccountSession,
+        ownerChat: () => lockHeld && !updateDrainMode
+          ? mainChatIds.find(id => chatOwnership.isOwners(id) && !groupChatIds.has(id) && !meetingChatIds.has(id) && !humanMessageEdits.isChatDeleted(id)) ?? null
+          : null,
+        reach: async (chat) => {
+          const raw = await bgosGet(`chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&limit=1`, { conditional: false }) as ChatHistoryResponse
+          return raw.messages.reduce((newest, { message }) => Math.max(newest, message.id), 0)
+        },
+        said: (chat, text, after) => noticeArrived(text, after, async (beforeId) => {
+          const limit = CHAT_OLDER_PAGE_LIMIT
+          const raw = await bgosGet(
+            `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}${after > 0 ? `&afterId=${after}` : ''}${beforeId === null ? '' : `&beforeId=${beforeId}`}&limit=${limit}&withPagination=1`,
+            { conditional: false },
+          ) as ChatHistoryResponse
+          const rows = raw.messages.map(({ message }) => message)
+          return { rows, mayHaveOlder: pageMayHaveOlderRows({ rowCount: rows.length, hasMore: raw.hasMore, limit }) }
+        }),
+        post: sendAccountNotice,
+        findCard: async (chat, callbackData) => {
+          const raw = await bgosGet(
+            `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&limit=100`,
+            { conditional: false },
+          ) as ChatHistoryResponse
+          const match = findAccountCardRow(raw.messages, callbackData)
+          return match && accountRow(match)
+        },
+        notify: async (chat, text) => { if (await sendAccountNotice(chat, text) === 'rejected') return 'rejected' },
+        readMessage: async (chat, id) => {
+          // How old a tap is, is told by the server's clock alone: this computer's may be off.
+          let readAt: number | undefined
+          const raw = await bgosGet(
+            `chats/${encodeURIComponent(chat)}/messages?userId=${USER_ID}&afterId=${id - 1}&beforeId=${id + 1}&limit=1`,
+            { conditional: false, onServerTime: (ms) => { readAt = ms } },
+          ) as ChatHistoryResponse
+          const row = accountRow(raw.messages?.find(m => m.message.id === id)?.message)
+          return row && { ...row, readAt }
+        },
+        copy: async (key, approval) => {
+          const screen = accountScreen()
+          if (!screen) return { outcome: 'no_console' }
+          const { row, ctx } = screen
+          const result = await copyAccountForOwner(row, { ...ctx, approval, login: agentLoginEmail, session: currentAccountSession }, key)
+          if (result.outcome !== 'answered') log(`account screen: ${result.outcome}`)
+          return result
+        },
+      })
       const accountNotices = createAccountNoticeIntake({
         statusPaths: [pathJoin(accountNoticeDir, LAUNCH_STATUS_FILE), pathJoin(accountNoticeDir, ACCOUNT_LAUNCH_FILE)],
         postedPath: pathJoin(accountNoticeDir, ACCOUNT_NOTICE_POSTED_FILE_NAME),
@@ -23180,9 +23319,9 @@ async function main(): Promise<void> {
       setInterval(() => {
         if (accountNoticeBusy) return
         accountNoticeBusy = true
-        void accountNotices
-          .tick()
-          .catch((err) => log(`account notice failed: ${err}`))
+        const cards = tendAccount().catch(() => log('account screen: could not look at the screen again')).then(() => accountCards.tick())
+        void Promise.all([cards, accountNotices.tick()])
+          .catch(() => log('account notice: could not read the card or notice'))
           .finally(() => {
             accountNoticeBusy = false
           })

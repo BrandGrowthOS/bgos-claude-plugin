@@ -28,6 +28,7 @@ import {
   readComposer,
 } from '../lib/model-effort-pane.ts'
 import { PANE_STATE_FORMAT } from '../lib/compact-inject.ts'
+import { QUESTION_UNDER_BOX, UNDER_BOX, chatUnder } from './helpers/account-screens.ts'
 
 const RULE = '─'.repeat(60)
 const DIM = '\u001b[2m'
@@ -38,6 +39,36 @@ const UNINV = '\u001b[27m'
 function screen(...lines: string[]): string {
   return ['● Done. The tests pass.', '', ...lines, '  ⏵⏵ accept edits on (shift+tab to cycle)', ''].join('\n')
 }
+
+test('rvplug533 2: a box whose top line carries the chat\'s title is read as any other; a line that is not that box\'s own is not', () => {
+  const titled = (title: string, cells = title.length) => `${'─'.repeat(60 - cells - 3)} ${title} ─`
+  const TITLED = titled('Reply with the word ok. (Branch)')
+  assert.equal([...TITLED].length, 60)
+  const cursor = { x: 2, y: 3, visible: true }
+  const idle = screen(TITLED, `❯\u00a0${INV} ${UNINV}`, RULE)
+  assert.equal(readComposer(idle), 'empty')
+  assert.equal(readComposer(idle, cursor), 'empty')
+  assert.equal(readComposer(screen(TITLED, `❯ rm -rf${INV} ${UNINV}`, RULE)), 'draft')
+  assert.equal(composerText(screen(TITLED, '❯ /model opus', RULE)), '/model opus')
+  // the footer of a turn that runs, with the effort marker (2.1.354)
+  const running = ['● Working.', '', TITLED, `❯\u00a0${INV} ${UNINV}`, RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents', `${' '.repeat(40)}◐ medium · /effort`, ''].join('\n')
+  assert.equal(readComposer(running), 'empty')
+  for (const top of [TITLED.slice(1), `─${TITLED}`, TITLED.replace(/ ─$/, ''), 'Reply with the word ok.']) {
+    assert.equal(readComposer(screen(top, `❯\u00a0${INV} ${UNINV}`, RULE)), 'unknown', top)
+  }
+  // the title is never the bottom line
+  assert.equal(readComposer(screen(RULE, `❯\u00a0${INV} ${UNINV}`, TITLED)), 'unknown')
+})
+
+test('the message box is read whatever stands under it that is no question, and not at all over one that is', () => {
+  const box = (under: string[], draft = '') => chatUnder([]).replace(/^❯[^\S\n]*$/m, `❯\u00a0${draft}${INV} ${UNINV}`) + '\n' + under.join('\n')
+  for (const [what, under] of Object.entries(UNDER_BOX)) {
+    assert.equal(readComposer(box(under)), 'empty', what)
+    assert.equal(readComposer(box(under, 'wait')), 'draft', what)
+  }
+  // (an escape sequence is no row here: a styled capture is full of them)
+  for (const under of QUESTION_UNDER_BOX.filter(([row]) => !row!.includes('\x1b'))) assert.equal(readComposer(box(['  opus-5 | main', ...under])), 'unknown', JSON.stringify(under))
+})
 
 test('pane state: alive, dead, in a mode, and garbage', () => {
   assert.deepEqual(parsePaneState('%7:/dev/ttys012:0:0:4242\n'), {
@@ -141,6 +172,15 @@ test('a screen with no recognisable composer is unknown, never empty', () => {
   assert.equal(readComposer('❯ '), 'unknown', 'a bare prompt glyph with no frame may be a shell theme')
   assert.equal(readComposer(screen(RULE, '❯ ')), 'unknown', 'a frame that never closes')
   assert.equal(readComposer(screen('Do you want to proceed?', '❯ 1. Yes', '  2. No')), 'unknown')
+})
+
+test('a later dialog invalidates even an unchanged styled composer and typed literal', () => {
+  for (const overlay of ['❯ Continue', 'This session', 'New question?\n  ❯ Proceed']) {
+    const pane = (text: string) => screen(RULE, '❯ ' + text + INV + ' ' + UNINV, RULE) + '\n' + overlay
+    assert.equal(readComposer(pane('')), 'unknown', overlay)
+    assert.equal(composerText(pane('/model opus')), null)
+    assert.equal(cursorFollows(pane('/model opus'), '/model opus'), false)
+  }
 })
 
 test('the composer reader looks at the LAST composer on screen, not an old one in scrollback', () => {

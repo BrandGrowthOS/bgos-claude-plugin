@@ -6,8 +6,7 @@
  * parser) and asks the installed Claude Code for them: by painting the screens that need no login in a
  * throwaway config folder, by a signed out print turn, and, for the screens only a real account reaches,
  * by finding the words in Claude Code's own text. The account question is also replayed: the whole gate block
- * runs on the account screen recorded on a real Claude Code, and must pick Copy to <login> and continue, then
- * Continue; faults planted in a copy of the block show that every other pick fails the job by name. These tests
+ * runs on both recorded screens and must leave them untouched. A planted keypress fails the job. These tests
  * pin the pure halves on fakes and on the recorded paints in test/fixtures/gate-paints.json. The Tcl half runs
  * under expect or tclsh where one is installed, as test/gate-block.test.ts does. The promises about keys and
  * stops are pinned on fakes everywhere and on real processes on the platform at hand, with a stand in for Claude
@@ -107,7 +106,7 @@ test('the gate block\'s screens and their words come from lib/gate-block.tcl its
   assert.deepEqual(Object.keys(rules.refuse).sort(), ['login', 'theme'])
   assert.deepEqual(regexFragments(rules.refuse.theme), [['Choose the text style']])
   assert.deepEqual(regexFragments(rules.refuse.login), [['Select login method']])
-  // The account screen and the screen that confirms its copy go to the account rule, which answers them.
+  // The account screen and the screen that confirms its copy go to the account rule, which leaves them to the owner.
   assert.deepEqual(regexFragments(rules.account), [['This session belongs to another account', 'Started as another account'], ['Logged in as']])
   assert.deepEqual(regexFragments(rules.copy), [['Copy this session to']])
   assert.deepEqual(regexFragments(rules.footer), [['Enter to confirm', 'enter to confirm']])
@@ -125,7 +124,7 @@ test('a changed rule is read as changed: the check follows the block, not a copy
   // this check knows how to run: it says so instead of judging screens by a rule that is not there.
   const refused = block.replace('{ hoai_answer account $expect_out(0,string) [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }')
   assert.notEqual(refused, block)
-  assert.throws(() => readGateRules(refused), /answers the account screen/)
+  assert.throws(() => readGateRules(refused), /handles the account screen/)
   const noLive = block.replaceAll('{ hoai_saw_live }', '{ set hoai_outcome live }')
   assert.notEqual(noLive, block)
   assert.throws(() => readGateRules(noLive), /live/)
@@ -428,7 +427,7 @@ test('a screen the block does not take is red with what the block saw, not green
   assert.match(v.why, /Choose the text stile/)
   // Its heading is there and its rows read otherwise: the block presses nothing, and the job says so.
   const trust = { ...row, first: 'answer', gate: 'trust', state: 'no', words: 'Trust this folder? No, exit Yes, and every folder below' }
-  assert.deepEqual(screenVerdict('trust', trust), { ok: false, why: 'the gate block does not know the rows of the trust screen, so it presses nothing there; on screen: "Trust this folder? No, exit Yes, and every folder below"', plain: undefined })
+  assert.deepEqual(screenVerdict('trust', trust), { ok: false, why: 'the gate block does not know the trust screen word for word, so it presses nothing there and reports it; on screen: "Trust this folder? No, exit Yes, and every folder below"', plain: undefined })
   assert.deepEqual(screenVerdict('trust', { ...trust, state: 'yes', enter: 'second' }), { ok: true, why: 'the gate block would press Down, then Enter' })
   assert.equal(screenVerdict('trust', { ...trust, gate: 'bypass', state: 'yes', enter: 'second' }).ok, false)
 })
@@ -440,86 +439,32 @@ async function replayOf(blockText: string) {
   const dir = scratchDir('helper-check-replay-')
   return parseReplayOutput(await runTcl(tcl!, accountReplay(blockText, sources().paints), dir))
 }
-const ANSWERED = ['down', 'down', 'enter:account:2', 'up', 'enter:copy:0']
+const refusedReplays = ['account', 'copy'].flatMap(id => [id, `${id}-under-old-chat`].map(replay =>
+  ({ replay, outcome: `gate-refused:${id}`, keys: [] as string[], answered: [] as string[], words: '' })))
 
-test('the account screen recorded on a real Claude Code gets Copy to <login> and continue, then Continue, from the gate block itself', { skip: !tcl && 'no expect or tclsh here', timeout: 120_000 }, async () => {
+test('recorded account and confirmation replays leave both choices to the owner', { skip: !tcl && 'no expect or tclsh here' }, async () => {
   const replays = await replayOf(block)
-  // Alone, and under the end of an old chat that says "connecting", a word the block first takes as live.
-  assert.deepEqual(replays.map((r: { replay: string }) => r.replay), ['alone', 'under-old-chat'])
-  for (const r of replays) {
-    assert.deepEqual(r.keys, ANSWERED, r.replay)
-    assert.equal(r.outcome, 'live', r.replay)
-    assert.deepEqual(r.answered, ['account', 'copy'], r.replay)
+  for (const id of ['account', 'copy']) {
+    const verdict = replayVerdict(id, replays)
+    assert.equal(verdict.ok, true, verdict.why)
   }
-  const account = replayVerdict('account', replays)
-  assert.equal(account.ok, true, account.why)
-  assert.match(account.why, /picks Copy to <login> and continue/)
-  const copy = replayVerdict('copy', replays)
-  assert.equal(copy.ok, true, copy.why)
-  assert.match(copy.why, /confirms the copy with Continue/)
+  const refusal = 'set hoai_outcome "gate-refused:$gate"'
+  const changed = block.replaceAll(refusal, `send -- "\\r"\n    ${refusal}`)
+  const planted = await replayOf(changed)
+  for (const id of ['account', 'copy']) assert.match(replayVerdict(id, planted).why, /without owner consent/)
 })
 
-/** Faults planted in a copy of main's real gate block: what the account job and the copy job must say (null: a pass). */
-const WANT = 'set want [expr {$gate eq "account" ? 2 : 0}]'
-const ACCOUNT_FAULTS: [string, string, string, RegExp | null, RegExp][] = [
-  ['Enter on Exit Claude Code', WANT, 'set want [expr {$gate eq "account" ? 0 : 0}]', /picks "Exit Claude Code" on the account screen/, /picks "Exit Claude Code" on the account screen/],
-  ['Enter on Change login', WANT, 'set want [expr {$gate eq "account" ? 1 : 0}]', /picks "Change login" on the account screen/, /picks "Change login"/],
-  ["Enter on Continue, and don't ask again", WANT, 'set want [expr {$gate eq "account" ? 3 : 0}]', /picks "Continue, and don't ask again" on the account screen/, /Continue, and don't ask again/],
-  ['Enter on Go Back', WANT, 'set want [expr {$gate eq "account" ? 2 : 1}]', null, /picks "Go Back" on the screen that confirms the copy/],
-  ['the account screen refused again', '{ hoai_answer account $expect_out(0,string) [hoai_lead] }', '{ hoai_refuse account $expect_out(0,string) }', /did not answer the account screen/, /did not answer the account screen/],
-  ['the copy never confirmed', 'if {$gate eq "copy" && $led eq ""} { return unknown }', 'if {$gate eq "copy"} { return unknown }', null, /did not confirm the copy/],
-]
-
-// Its six replays take under a second on CI. Its bound stays under the runner's file deadline, so a hung replay
-// fails this test by its own name.
-test('a gate block that picks Exit Claude Code, Change login, Continue and don\'t ask again or Go Back, or answers nothing, fails the account or copy job by name', { skip: !tcl && 'no expect or tclsh here', timeout: 120_000 }, async () => {
-  for (const [what, from, to, account, copy] of ACCOUNT_FAULTS) {
-    assert.equal(block.split(from).length, 2, `${what}: planted exactly once`)
-    const replays = await replayOf(block.replace(from, to))
-    for (const [id, why] of [['account', account], ['copy', copy]] as const) {
-      const v = replayVerdict(id, replays)
-      if (why === null) {
-        assert.equal(v.ok, true, `${what}: the ${id} job (${v.why})`)
-        continue
-      }
-      assert.equal(v.ok, false, `${what}: the ${id} job`)
-      assert.match(v.why, why, `${what}: the ${id} job`)
+test('the replay rejects every key, hidden answers, missing frames and private output', () => {
+  for (const id of ['account', 'copy']) {
+    for (const change of [
+      ...['down', 'up', 'enter', 'other:31'].map(key => ({ keys: [key] })),
+      { answered: ['account'] }, { outcome: 'live' }, { outcome: 'error' }, { words: 'private' },
+    ]) {
+      const replays = refusedReplays.map(r => r.replay === `${id}-under-old-chat` ? { ...r, ...change } : r)
+      assert.equal(replayVerdict(id, replays).ok, false)
     }
+    assert.match(replayVerdict(id, []).why, /^could not run/)
   }
-})
-
-test('the account and copy verdicts pass only on Copy to <login> and continue, then Continue, and a live session, in every replay', () => {
-  const good = { replay: 'alone', outcome: 'live', answered: ['account', 'copy'], keys: ANSWERED, words: '' }
-  for (const id of ['account', 'copy'] as const) assert.equal(replayVerdict(id, [good, { ...good, replay: 'under-old-chat' }]).ok, true, id)
-  // [what changes in the second replay, the account job's failure (null: it passes), the copy job's failure]
-  const cases: [Record<string, unknown>, RegExp | null, RegExp][] = [
-    [{ keys: ['enter:account:0'], outcome: 'exited-during-startup' }, /picks "Exit Claude Code" on the account screen, when it is replayed under an old chat/, /picks "Exit Claude Code"/],
-    [{ keys: ['down', 'enter:account:1'], outcome: 'exited-during-startup' }, /picks "Change login" on the account screen/, /picks "Change login"/],
-    // Claude Code goes on after this one, so the block sees a live session: the pick alone is the failure.
-    [{ keys: ['down', 'down', 'down', 'enter:account:3'] }, /picks "Continue, and don't ask again" on the account screen/, /Continue, and don't ask again/],
-    [{ keys: ['down', 'down', 'enter:account:2', 'enter:copy:1'], outcome: 'exited-during-startup' }, null, /picks "Go Back" on the screen that confirms the copy/],
-    [{ keys: [...ANSWERED, 'live:enter'] }, null, /sent Enter into the live session after the account question/],
-    [{ keys: ['enter:account:0', 'gone:down'], outcome: 'exited-during-startup' }, /picks "Exit Claude Code"/, /picks "Exit Claude Code"/],
-    [{ keys: ['other:31'], outcome: 'gate-refused:account' }, /sent "1"/, /sent "1"/],
-    [{ keys: ['down', 'down', 'enter:account:2', 'other:1b'] }, /sent the byte 0x1b/, /sent the byte 0x1b/],
-    [{ keys: [], outcome: 'gate-refused:account', words: 'This session belongs to another account' }, /did not answer the account screen \(it ended gate-refused:account: "This session belongs/, /did not answer the account screen/],
-    [{ keys: ['down', 'down', 'enter:account:2'], outcome: 'gate-unrecognised' }, null, /did not confirm the copy with Continue \(it ended gate-unrecognised\)/],
-    [{ outcome: 'no-live-marker' }, null, /did not go live \(no-live-marker\)/],
-    [{ outcome: 'error', words: 'invalid command name "x"' }, /^could not run: the gate block stopped on the recorded account screen/, /^could not run/],
-  ]
-  for (const [change, account, copy] of cases) {
-    const replays = [good, { ...good, replay: 'under-old-chat', ...change }]
-    for (const [id, why] of [['account', account], ['copy', copy]] as const) {
-      const v = replayVerdict(id, replays)
-      if (why === null) {
-        assert.equal(v.ok, true, `${JSON.stringify(change)}: the ${id} job (${v.why})`)
-        continue
-      }
-      assert.equal(v.ok, false, `${JSON.stringify(change)}: the ${id} job`)
-      assert.match(v.why, why)
-    }
-  }
-  for (const id of ['account', 'copy'] as const) assert.match(replayVerdict(id, []).why, /^could not run/)
 })
 
 test('the replay refuses a recording that is not the account screen it knows how to play', () => {
@@ -532,35 +477,34 @@ test('the replay refuses a recording that is not the account screen it knows how
   assert.throws(() => accountReplay(block, JSON.stringify(gone)), /copy-confirm-2\.1\.352/)
 })
 
-test('the account and copy jobs, where their question is not brought up, fail on a wrong pick even when every word is there, and are never more than to confirm', async () => {
-  const good = { replay: 'alone', outcome: 'live', answered: ['account', 'copy'], keys: ANSWERED, words: '' }
+test('the account and copy jobs, where their question is not brought up, fail on any key even when every word is there, and are never more than to confirm', async () => {
+  const withKey = (gate: string) => refusedReplays.map(r => r.replay === gate ? { ...r, keys: ['enter'] } : r)
   const asked: string[] = []
   const run = (replays: unknown[], text: Buffer, tclFound: unknown = { file: 'tclsh', args: [] }) =>
     runCheck({ only: ['account', 'copy'], sources: sources(), claude: { version: '2.1.353', text }, tcl: tclFound, deps: { replay: async () => (asked.push('replay'), replays) } })
   const full = Buffer.from(fullText(), 'latin1')
-  const pass = await run([good], full)
-  // Right picks and every word found: still no pass, as no screen of this Claude Code was seen.
-  assert.deepEqual([pass.code, pass.line], [3, 'Helper check on Claude Code 2.1.353: nothing failed, 2 of 2 to confirm. Changed Claude account, Taking the chat to the new account: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.'])
+  const pass = await run(refusedReplays, full)
+  // Both left to the owner and every word found: still no pass, as no screen of this Claude Code was seen.
+  assert.deepEqual([pass.code, pass.line], [3, 'Helper check on Claude Code 2.1.353: nothing failed, 2 of 2 to confirm. Changed Claude account, Taking the chat to the new account: this check did not bring it up on this computer, so nobody has seen whether the Helper still knows it.'])
   assert.deepEqual(pass.results.map((r: { why: string }) => r.why), ["its words are all in Claude Code's text, but it was not brought up here", "its words are all in Claude Code's text, but it was not brought up here"])
   // One replay for both jobs, and it starts no Claude Code, so it needs no login status: nothing else was asked.
   assert.deepEqual(asked, ['replay'])
-  const wrong = await run([{ ...good, keys: ['down', 'down', 'down', 'enter:account:3'] }], full)
-  assert.equal(wrong.code, 1)
-  assert.match(wrong.results[0].why, /^the Helper picks "Continue, and don't ask again"/)
-  assert.match(wrong.line, /^Helper check on Claude Code 2\.1\.353: 2 of 2 failed\. Changed Claude account: after you change the Claude account, your agents stop/)
-  const back = await run([{ ...good, keys: ['down', 'down', 'enter:account:2', 'enter:copy:1'], outcome: 'exited-during-startup' }], full)
-  assert.match(back.results[1].why, /^the Helper picks "Go Back"/)
-  assert.match(back.line, /^Helper check on Claude Code 2\.1\.353: 1 of 2 failed, 1 to confirm\. Taking the chat to the new account: /)
-  const unsure = await run([good], Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
+  for (const [i, gate] of ['account', 'copy'].entries()) {
+    const wrong = await run(withKey(gate), full)
+    assert.equal(wrong.code, 1)
+    assert.match(wrong.results[i].why, /^the Helper sent a key without owner consent on /)
+    assert.match(wrong.line, /^Helper check on Claude Code 2\.1\.353: 1 of 2 failed, 1 to confirm\. /)
+  }
+  const unsure = await run(refusedReplays, Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
   assert.equal(unsure.code, 3)
   assert.match(unsure.results[0].why, /^"Change login" not found in Claude Code's text/)
   assert.match(unsure.line, /^Helper check on Claude Code 2\.1\.353: nothing failed, 2 of 2 to confirm\. Changed Claude account: only its words could be looked up here/)
-  const goBack = await run([good], Buffer.from(fullText().replace('Go Back', 'Go On'), 'latin1'))
+  const goBack = await run(refusedReplays, Buffer.from(fullText().replace('Go Back', 'Go On'), 'latin1'))
   assert.match(goBack.results[1].why, /^"Go Back" not found/)
-  const both = await run([{ ...good, keys: ['enter:account:0'], outcome: 'exited-during-startup' }], Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
+  const both = await run(withKey('account'), Buffer.from(fullText().replace('Change login', 'Switch login'), 'latin1'))
   assert.equal(both.code, 1)
-  assert.match(both.results[0].why, /^the Helper picks "Exit Claude Code"/)
-  const noTcl = await run([good], full, null)
+  assert.match(both.results[0].why, /^the Helper sent a key without owner consent on /)
+  const noTcl = await run(refusedReplays, full, null)
   assert.deepEqual([noTcl.code, noTcl.results[0].unrun], [1, true])
   assert.match(noTcl.results[0].why, /^could not run: no expect or tclsh here/)
 })
@@ -703,7 +647,7 @@ test('the login change job reads the usage limit job\'s own turn: one refused tu
   const run = (only: string[]) => runCheck({ only, sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps })
   const both = await run(['limit', 'swap'])
   assert.deepEqual(asked, ['status', 'served:limit'])
-  assert.equal(both.line, 'Helper check on Claude Code v: nothing failed, 1 of 2 pass, 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.')
+  assert.equal(both.line, 'Helper check on Claude Code v: nothing failed, 1 of 2 pass, 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still knows it.')
   // Asked for alone, it sends that one turn itself.
   asked.length = 0
   assert.equal((await run(['swap'])).line, 'Helper check on Claude Code v: pass, 1 of 1')
@@ -712,7 +656,7 @@ test('the login change job reads the usage limit job\'s own turn: one refused tu
   limit = { ...limit, transcript: limitRecord(now - 1000, resetsAtMs) }
   const unwoken = await run(['limit', 'swap'])
   assert.match(unwoken.results[1].why, /^Claude Code wrote no prompt/)
-  assert.equal(unwoken.line, 'Helper check on Claude Code v: 1 of 2 failed, 1 to confirm. Usage limit and another account: an agent that stopped at its usage limit does not go on by itself after you change to another Claude account. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.')
+  assert.equal(unwoken.line, 'Helper check on Claude Code v: 1 of 2 failed, 1 to confirm. Usage limit and another account: an agent that stopped at its usage limit does not go on by itself after you change to another Claude account. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still knows it.')
   // A turn that could not be sent is one failure for each job, and Claude Code is not started a second time for it.
   asked.length = 0
   limit = null
@@ -1026,12 +970,12 @@ test('runCheck runs only the jobs asked for, and a job whose question is not bro
   const text = Buffer.from(fullText().replace('Stop and wait for limit to reset', 'Stop and wait'), 'latin1')
   const result = await runCheck({ only: ['limit', 'resume'], sources: sources(), claude: { version: '2.1.352', text }, deps: servedWell() })
   assert.equal(result.code, 3)
-  assert.equal(result.line, 'Helper check on Claude Code 2.1.352: nothing failed, 2 of 2 to confirm. Old chats: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it. Usage limit: only its words could be looked up here, and not all of them were found, so it is not proven.')
+  assert.equal(result.line, 'Helper check on Claude Code 2.1.352: nothing failed, 2 of 2 to confirm. Old chats: this check did not bring it up on this computer, so nobody has seen whether the Helper still knows it. Usage limit: only its words could be looked up here, and not all of them were found, so it is not proven.')
   const limit = result.results.find((r: { id: string }) => r.id === 'limit')
   assert.deepEqual([limit.ok, limit.confirm], [false, true])
   assert.equal(limit.why, '"Stop and wait for limit to reset" not found in Claude Code\'s text; may still be painted, confirm on a real screen')
   const green = await runCheck({ only: ['limit'], sources: sources(), claude: { version: '2.1.352', text: Buffer.from(fullText(), 'latin1') }, deps: servedWell() })
-  assert.deepEqual([green.code, green.line], [3, 'Helper check on Claude Code 2.1.352: nothing failed, 1 of 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.'])
+  assert.deepEqual([green.code, green.line], [3, 'Helper check on Claude Code 2.1.352: nothing failed, 1 of 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still knows it.'])
   // So is a words job with every word found.
   const found = await runCheck({ only: ['channels'], sources: sources(), claude: { version: '2.1.352', text: Buffer.from(fullText(), 'latin1') }, deps: servedWell() })
   assert.deepEqual([found.code, found.results[0].confirm, found.results[0].why], [3, true, "its words are all in Claude Code's text, but it was not brought up here"])
@@ -1063,7 +1007,7 @@ test('the login expired and usage limit jobs each send one turn to the stand in,
   const run = () => runCheck({ only: ['limit', 'expired'], sources: sources(), claude: { version: 'v', text: Buffer.from(fullText(), 'latin1') }, deps })
   const result = await run()
   assert.deepEqual(asked, ['status', 'served:expired', 'served:limit'])
-  assert.equal(result.line, 'Helper check on Claude Code v: nothing failed, 1 of 2 pass, 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still answers it.')
+  assert.equal(result.line, 'Helper check on Claude Code v: nothing failed, 1 of 2 pass, 1 to confirm. Usage limit: this check did not bring it up on this computer, so nobody has seen whether the Helper still knows it.')
   // A limit record the watcher does not read fails the job, whatever its words say.
   turns.limit = { ...turns.limit, transcript: '' }
   const unread = await run()

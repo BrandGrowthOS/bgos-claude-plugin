@@ -830,6 +830,14 @@ test('restartAgent posix (design): a live hoai that is the canonical v2 service\
   const viaStatus = await restartAgent(row(LAUNCHD), { ...BASE_DEPS, platform: 'darwin', fs: statusFs, exec: recordingExec(0, '', ownServiceReadBack).exec, spawnDetached: recordingSpawn().spawnDetached, processes: [] } as any)
   assert.equal(viaStatus.how, 'service')
   assert.equal(viaStatus.ok, true, viaStatus.message)
+  // So does one that left Claude Code's account question up for the owner: only a supervised launch writes that.
+  for (const outcome of ['gate-refused:account', 'gate-refused:copy']) {
+    const f = memoryFs({ ...supervisorFile, [STATUS]: `2026-10-06 19:00:00 outcome=${outcome} answered=[] compact=on\n` })
+    f.touch(SUP, 1_000)
+    f.touch(STATUS, 2_000)
+    const out = await restartAgent(row(LAUNCHD), { ...BASE_DEPS, platform: 'darwin', fs: f, exec: recordingExec(0, '', ownServiceReadBack).exec, spawnDetached: recordingSpawn().spawnDetached, processes: [] } as any)
+    assert.equal(out.how, 'service', outcome)
+  }
   // A wait behind a hand-run hoai, or an older status than the launcher, is not.
   for (const [outcome, statusAt] of [['waiting-for-incumbent pids=3100', 2_000], ['live', 500]] as Array<[string, number]>) {
     const f = memoryFs({ ...supervisorFile, [STATUS]: `2026-10-06 19:00:00 outcome=${outcome}\n` })

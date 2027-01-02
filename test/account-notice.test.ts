@@ -37,6 +37,10 @@ import { ACCOUNT_LAUNCH_FILE_NAME, LAUNCH_STATUS_FILE_NAME } from '../bin/hoai-c
 
 const LIVE = '2026-01-02 03:04:05 outcome=live answered=[channels account copy] compact=on'
 
+test('the notice for several agents whose owner tapped Copy never says HOAI chose the login', () => {
+  for (const running of [true, false]) assert.doesNotMatch(accountNoticeText(null, { running, back: ['Ava', 'Ben'] }), /HOAI chose/)
+})
+
 test('a launch is read as copied only when the gate pressed both Copy and Continue and the session then came up, its live footer read or not', () => {
   assert.equal(answeredAccountLaunch(LIVE), '2026-01-02 03:04:05')
   // a footer that came too late to be read: words were up after Continue, and no start up screen
@@ -224,7 +228,7 @@ test('the words are plain, one paragraph, name no login, and say the chat came a
   }
   // an agent that was running did not start again: its words say nothing of a start
   assert.match(ACCOUNT_NOTICE_TEXT, /When it started again/)
-  assert.doesNotMatch(RUNNING_ACCOUNT_NOTICE_TEXT, /start/i)
+  assert.doesNotMatch(RUNNING_ACCOUNT_NOTICE_TEXT, /start|HOAI chose/i)
   assert.equal(accountNoticeText(null, { running: true }), RUNNING_ACCOUNT_NOTICE_TEXT)
   assert.equal(accountNoticeText(null), ACCOUNT_NOTICE_TEXT)
 })
@@ -234,8 +238,8 @@ test('a running agent on a saved account is told by that account\'s name, and al
   h.files.set(`/s/${ACCOUNT_ANSWER_FILE}`, answer('2026-01-02T05:00:00.000Z'))
   assert.deepEqual(await h.intake.tick(), { reason: 'posted' })
   assert.deepEqual(h.posts, [accountNoticeText({ label: 'Studio' }, { running: true })])
-  assert.match(h.posts[0]!, /back on the saved Claude account "Studio", with its chat\. Claude Code asked/)
-  assert.doesNotMatch(h.posts[0]!, /start/i)
+  assert.match(h.posts[0]!, /back on the saved Claude account "Studio", with its chat\./)
+  assert.doesNotMatch(h.posts[0]!, /start|HOAI chose/i)
   // at a start the same account says it did
   assert.match(accountNoticeText({ label: 'Studio' }), /When it started again/)
 })

@@ -626,7 +626,7 @@ async function limitSwitchRig(t: any, probe: (env: any) => Promise<any>, opts: R
 
 // The simulated launcher consumes the real restart marker on the clock's
 // next step. Verification and the pin keeper share its scratch home.
-async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 'running' | 'newer write') {
+async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'asked' | 'old' | 'running' | 'newer write') {
   const rig = await limitSwitchRig(t, async () => true)
   const { home, row, credentials, cwd, pin, profileB, b, transcript, at, iso, write, state, clock } = rig
   const { assistantId, pairingId, userId } = JSON.parse(readFileSync(row.credentialsPath, 'utf8'))
@@ -672,7 +672,9 @@ async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 
     clock.skew += ms
     if (gate && clock.skew === 66_000) {
       const status = join(row.stateDir, 'launch-status')
-      write(status, 'outcome=gate-held:account\n')
+      write(status, gate === 'asked' ? 'outcome=gate-refused:account answered=[] compact=on\n' : 'outcome=gate-held:account\n')
+      // its daemon is up beside the question, and knows the session
+      if (gate === 'asked') state(202, { claudePid: 100, sessionId: pin, updatedAt: iso(now()), lastActivityAt: iso(at - 600_000) })
       const held = new Date(gate === 'old' ? at - 1000 : now())
       utimesSync(status, held, held)
       if (gate === 'newer write') stamp(pin, transcript, now() + 1)
@@ -692,7 +694,7 @@ async function pressedSwitchRig(t: any, liveAt: number, gate?: 'held' | 'old' | 
     home, credentials, now, env: {}, fs, pidAlive: (pid: number) => !gate || !restarts.length || pid !== 101,
     sleep: advance, platform: 'linux', uid: null,
     exec: async () => {
-      const command = gate && gate !== 'running' && restarts.length ? '/sbin/init' : `claude --resume ${restarts.length && !gate ? child : pin}`
+      const command = gate && gate !== 'running' && gate !== 'asked' && restarts.length ? '/sbin/init' : `claude --resume ${restarts.length && !gate ? child : pin}`
       return { code: 0, stdout: `100 1 501 Tue Aug 25 08:00:00 2026 ${command}\n`, stderr: '' }
     },
   }
@@ -2653,6 +2655,15 @@ test('a dead child held by the gate at 66 seconds rolls back on that verificatio
   assert.equal(r.target().choice, r.a)
 })
 
+test('a move whose new session asks the owner about the account has arrived: it stays on the new account and is not started again', async t => {
+  const r = await pressedSwitchRig(t, Infinity, 'asked')
+  await r.press()
+  assert.deepEqual(r.restarts, [0])
+  assert.equal(r.watcher.lastStatus(), 'back_online')
+  assert.equal(r.target().choice, r.b)
+  assert.ok(r.clock.skew < 93_000, 'no wait for an answer only the owner can give')
+})
+
 test('a dead child held with no activity for an hour also rolls back on the confirming poll', async t => {
   const r = await pressedSwitchRig(t, Infinity, 'held')
   r.state(101, { lastActivityAt: r.iso(r.at - 3_600_000) })
@@ -2859,6 +2870,22 @@ test('the real watcher reads the agent limit line from its transcript and switch
   // The same conversation, linked into the new login before the restart.
   assert.equal(readFileSync(transcriptPathFor({ configDir: profileB, cwd, sessionId: pin }), 'utf8'), readFileSync(transcript, 'utf8'))
 })
+
+for (const when of ['before the move', 'while the move is checked'] as const) {
+  test(`Switch at limit never ends a session that asks its owner which account to go on with: the question comes up ${when}, and the move is refused and said`, async (t) => {
+    const { job, watcher, b, calls, row, write, beforeLimit } = await limitSwitchRig(t, async (env) => ({ read: true, signedIn: true, account: folderAccount(env) }))
+    const before = row.recipe.claudeConfigDir
+    await beforeLimit()
+    let checks = 0
+    const ask = () => write(join(row.stateDir, 'account-stop.json'), '{}')
+    Object.defineProperty(calls, 'limitEligible', { get: () => checks, set: (n: number) => { checks = n; ask() } })
+    if (when === 'before the move') ask()
+    await job({ action: 'assign', mode: 'limit', accountId: b, assistantId: 11 }, [{ assistantId: 11, pairingId: 19 }])
+    await watcher.tick()
+    assert.deepEqual([checks, row.recipe.claudeConfigDir], [when === 'before the move' ? 0 : 1, before])
+    assert.equal((await watcher.snapshot()).agents[0].status, 'failed')
+  })
+}
 
 test('end to end on fakes, rule A: a saved login on the SAME Claude account is never switched to at the limit', async (t) => {
   const same = seatToken('same')

@@ -53,6 +53,7 @@
  * the transcript and the spool itself.
  */
 
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
@@ -68,6 +69,8 @@ import {
 } from './update-readiness.js'
 
 export const AGENT_STATE_FILE_NAME = 'agent-state.json'
+/** The conversation the account card is about, for the next daemon of the same claude (createAccountSessionStore). */
+export const ACCOUNT_SESSION_FILE_NAME = 'account-session.json'
 export const AGENT_STATE_SCHEMA_VERSION = 1
 /** The longest the file may go unwritten while this daemon holds the lock. */
 export const AGENT_STATE_MAX_INTERVAL_MS = 30_000
@@ -91,6 +94,7 @@ export interface AgentState {
   /** When the first owner message the daemon still owes a reply to reached it (helperwedge finding 3). */
   ownerWaitingSince: string | null
   sessionId: string | null
+  sessionGeneration?: string
   updatedAt: string
   /**
    * Whether this daemon would update by itself now (the owner's switch and BGOS_AUTO_UPDATE). The watcher's
@@ -121,8 +125,90 @@ export interface AgentStateSnapshot {
   /** oldestOwnerWaitMs over the pending inbounds: null when no owner message is owed. */
   ownerWaitingSinceMs?: number | null
   sessionId: string | null | undefined
+  sessionGeneration?: string
   autoUpdateEnabled?: boolean
   openAsks?: number
+}
+
+export type AccountSession = { sessionId: string; sessionGeneration: string }
+
+/** Where a tracker keeps its session for the daemon that comes after it under the same claude. */
+export type AccountSessionStore = {
+  /** The session the last daemon of THIS claude wrote, null for none, undefined while nobody can say yet. */
+  read(): AccountSession | null | undefined
+  write(session: AccountSession | null): void
+}
+
+/** The tracker's store: one small file beside agent-state.json. `claude` is the claude this daemon runs under, by its pid
+ *  and its start (a pid alone may be another process's by now), null while nobody can say. */
+export function createAccountSessionStore(deps: {
+  path: string
+  claude: () => { pid: number; startedAtMs: number | null } | null
+}): AccountSessionStore {
+  return {
+    read() {
+      const claude = deps.claude()
+      if (claude === null) return undefined
+      if (claude.startedAtMs === null) return null
+      try {
+        const kept = JSON.parse(readFileSync(deps.path, 'utf8'))
+        return kept?.schemaVersion === 1 && kept.claudePid === claude.pid && kept.claudeStartedAtMs === claude.startedAtMs &&
+          isSessionIdLike(kept.sessionId) && /^[0-9a-f]{32}$/.test(kept.sessionGeneration)
+          ? { sessionId: kept.sessionId, sessionGeneration: kept.sessionGeneration } : null
+      } catch {
+        return null
+      }
+    },
+    write(session) {
+      const claude = deps.claude()
+      if (session !== null && claude === null) return
+      try {
+        if (session === null || claude!.startedAtMs === null) return void unlinkSync(deps.path)
+        const body = { schemaVersion: 1, claudePid: claude!.pid, claudeStartedAtMs: claude!.startedAtMs, ...session }
+        writeFileSync(`${deps.path}.tmp`, JSON.stringify(body), { mode: 0o600 })
+        renameSync(`${deps.path}.tmp`, deps.path)
+      } catch {
+        // Nothing kept, or it could not be: the next daemon gives the conversation a generation of its own.
+      }
+    },
+  }
+}
+
+/** A conversation can resume under the same process and ID. Remember a
+ * generation only until an observed end, start or ID change. While no ID is
+ * known there is no session to answer for, and the same one coming back is
+ * still the same: every end and start of one reaches onHook. A daemon that
+ * starts again under the same claude goes on with the generation of the one
+ * before it (`store`): the hook lines written in between are still to come. */
+export function createAccountSessionTracker(store?: AccountSessionStore) {
+  let active: AccountSession | null = null
+  let ended = false
+  let restored = store === undefined
+  const restore = () => {
+    if (restored) return true
+    const kept = store!.read()
+    if (kept === undefined) return false
+    restored = true
+    active = kept
+    return true
+  }
+  const set = (session: AccountSession | null) => {
+    active = session
+    restored = true
+    store?.write(session)
+  }
+  return {
+    onHook(name: string, id: string) {
+      const known = restore()
+      ended = name === 'SessionEnd'
+      if (ended || name === 'SessionStart' || (known && id && id !== active?.sessionId)) set(null)
+    },
+    current(sessionId: string | null | undefined): AccountSession | null {
+      if (ended || !sessionId || !isSessionIdLike(sessionId) || !restore()) return null
+      if (active?.sessionId !== sessionId) set({ sessionId, sessionGeneration: randomBytes(16).toString('hex') })
+      return active
+    },
+  }
 }
 
 function count(value: unknown): number {
@@ -178,6 +264,8 @@ export function buildAgentState(
     lastActivityAt: isoOrNull(input.lastActivityAtMs),
     ownerWaitingSince: isoOrNull(input.ownerWaitingSinceMs),
     sessionId: session && isSessionIdLike(session) ? session : null,
+    ...(session && isSessionIdLike(session) && input.sessionGeneration && /^[a-f0-9]{32}$/.test(input.sessionGeneration)
+      ? { sessionGeneration: input.sessionGeneration } : {}),
     updatedAt: isoOrNull(input.nowMs) ?? new Date(0).toISOString(),
     // The update deadline's facts, only when the daemon gives them: a caller that does not is read as unknown.
     ...(typeof input.autoUpdateEnabled === 'boolean' ? { autoUpdateEnabled: input.autoUpdateEnabled } : {}),
