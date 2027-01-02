@@ -30,7 +30,7 @@ const SESSION = '0f6a3c2e-1b4d-4e8f-9a7b-5c6d7e8f9a0b'
 const KEY = 'a'.repeat(32)
 
 type Row = { id: number; chatId: number; sender: 'user' | 'assistant'; text: string; senderAssistantId: number | null; messageType: 'standard'; sentDate: string; buttons: string[] }
-type Sends = { how: '503' | 'no answer' | 'cut'; stores: boolean; times: number }
+type Sends = { how: '503' | '429' | 'no answer' | 'cut'; stores: boolean; times: number }
 
 async function until(check: () => boolean, what: string, tail: () => string, ms = 60_000): Promise<void> {
   for (const end = Date.now() + ms; !check(); await sleep(25)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}${tail()}`)
@@ -38,7 +38,11 @@ async function until(check: () => boolean, what: string, tail: () => string, ms 
 
 async function world() {
   const rows: Row[] = []
-  const state = { mainChat: 501, gone: new Set<number>(), sends: null as Sends | null, tried: [] as { chatId: number; text: string }[] }
+  const state = {
+    mainChat: 501, gone: new Set<number>(), sends: null as Sends | null, tried: [] as { chatId: number; text: string }[],
+    /** Runs while the daemon asks for the newest message alone: its look whether the server answers. */
+    onReach: null as (() => Promise<void>) | null,
+  }
   const store = (row: Pick<Row, 'chatId' | 'sender' | 'text'> & { buttons?: string[] }) => {
     const id = 1001 + rows.length
     rows.push({ id, senderAssistantId: row.sender === 'assistant' ? ASSISTANT_ID : null, messageType: 'standard', sentDate: new Date().toISOString(), buttons: [], ...row })
@@ -59,7 +63,7 @@ async function world() {
       if (--sends.times === 0) state.sends = null
       if (sends.stores) save()
       if (sends.how === 'cut') return void res.destroy()
-      if (sends.how === '503') return json({ message: 'Service Unavailable' }, 503)
+      if (sends.how !== 'no answer') return json({ message: 'Not now' }, Number(sends.how))
       return // no answer: the daemon's own deadline ends it
     }
     if (path === 'peers/inbox') return json({ chats: [{ id: state.mainChat, assistantId: ASSISTANT_ID, kind: 'main', userId: USER_ID }] })
@@ -67,6 +71,7 @@ async function world() {
     const chat = Number(/^chats\/(\d+)\/messages$/.exec(path)?.[1])
     if (req.method === 'GET' && chat) {
       if (state.gone.has(chat)) return json({ message: 'Not Found' }, 404)
+      if (url.searchParams.get('limit') === '1' && !url.searchParams.has('afterId')) await state.onReach?.()
       const asked = (name: string, otherwise: number) => Number(url.searchParams.get(name) ?? otherwise)
       // As the real one: the newest `limit` rows of what is asked for, oldest first.
       const all = rows.filter((row) => row.chatId === chat && row.id > asked('afterId', 0) && row.id < asked('beforeId', Infinity))
@@ -163,6 +168,7 @@ async function world() {
       writeFileSync(`${stopPath}.test`, stop)
       renameSync(`${stopPath}.test`, stopPath)
     }
+    clearInterval(helper)
     write()
     helper = setInterval(write, 50)
   }
@@ -185,7 +191,10 @@ async function world() {
     }
   }
   return {
-    state, store, start, stop: () => ask('stop'), question, answeredInTheWindow, minutes, minutesUntil, receipt, tail,
+    state, store, start, stop: () => ask('stop'), question, answeredInTheWindow, minutes, minutesUntil, tail,
+    /** Without a minute passing. So comes a card: once a minute the daemon looks at its window, and as there is none here, the card pauses. */
+    until: (check: () => boolean, what: string) => until(check, what, tail),
+    /** Is a notice still kept because nobody knows whether it arrived? */
     inDoubt: () => JSON.parse(receipt() ?? 'null')?.doubt != null,
     cards: () => rows.filter((row) => row.buttons.length > 0),
     notices: () => rows.filter((row) => row.sender === 'assistant' && row.buttons.length === 0),
@@ -217,7 +226,8 @@ describe('a whole server.ts against a server that answers reads and fails sends'
   test('the card gets a 503 and so does the notice that says so: kept over a restart, and said once', OPTS, play(async (w) => {
     w.state.sends = { how: '503', stores: false, times: 2 }
     await w.question(true)
-    await w.minutesUntil(() => w.state.tried.length === 2 && w.inDoubt(), 'the card and the notice to be tried')
+    await w.until(() => w.state.tried.length === 1, 'the card to be tried')
+    await w.minutesUntil(() => w.state.tried.length === 2, 'the notice to be tried')
     assert.deepEqual([w.cards().length, w.notices().length], [0, 0])
     await w.stop()
     await w.start()
@@ -230,29 +240,31 @@ describe('a whole server.ts against a server that answers reads and fails sends'
   test('the line is cut after the server took the notice: found in the chat by the daemon that comes next, and not said twice', OPTS, play(async (w) => {
     w.state.sends = { how: 'cut', stores: true, times: 1 }
     await w.question(false)
-    await w.minutesUntil(() => w.state.tried.length === 1 && w.inDoubt(), 'the notice to be tried')
+    await w.minutesUntil(() => w.state.tried.length === 1, 'the notice to be tried')
     // The chat goes on: the notice is not on its newest page any more.
     for (let i = 0; i < 230; i++) w.store({ chatId: w.state.mainChat, sender: 'assistant', text: `Working on step ${i}.` })
     await w.stop()
     await w.start()
-    await w.minutesUntil(() => !w.inDoubt(), 'the notice to be found')
-    await w.minutes(4)
-    assert.equal(w.state.tried.length, 1, w.tail())
+    await w.minutes(6)
+    assert.deepEqual([w.state.tried.length, w.inDoubt()], [1, false], w.tail())
     assert.match(w.notices()[0]!.text, /^(?!.*@).*may be waiting on Claude's account screen/)
   }))
 
   test('the server never answers the send: after the deadline the notice is looked for, and said once', OPTS, play(async (w) => {
+    // Of an earlier question, in the same words: it is not the one that is looked for.
+    const words = `Agent ${ASSISTANT_ID} may be waiting on Claude's account screen. I could not verify that screen, so I cannot offer the choice here. Nothing was copied, and automatic typing is paused. Open the agent window to check the account and choose there.`
+    w.store({ chatId: w.state.mainChat, sender: 'assistant', text: words })
     w.state.sends = { how: 'no answer', stores: false, times: 1 }
     await w.question(false)
-    await w.minutesUntil(() => w.notices().length > 0, 'the notice')
+    await w.minutesUntil(() => w.notices().length > 1, 'the notice')
     await w.minutes(4)
-    assert.deepEqual([w.state.tried.length, w.notices().length], [2, 1], w.tail())
+    assert.deepEqual([w.state.tried.map(({ text }) => text), w.notices().length], [[words, words], 2], w.tail())
   }))
 
   test('the main chat is another one when the connector is back, and the old one is gone: the kept notice is said in the new one, once', OPTS, play(async (w) => {
     w.state.sends = { how: '503', stores: false, times: 1 }
     await w.question(false)
-    await w.minutesUntil(() => w.state.tried.length === 1 && w.inDoubt(), 'the notice to be tried')
+    await w.minutesUntil(() => w.state.tried.length === 1, 'the notice to be tried')
     await w.stop()
     w.state.gone.add(w.state.mainChat)
     w.state.mainChat = 502
@@ -262,13 +274,29 @@ describe('a whole server.ts against a server that answers reads and fails sends'
     assert.deepEqual(w.notices().map(({ chatId }) => chatId), [502], w.tail())
   }))
 
-  test('the question is answered in the window while its notice is kept: nothing is said any more', OPTS, play(async (w) => {
+  test('the question is answered in the window before its notice could go out: nothing is said any more', OPTS, play(async (w) => {
     w.state.sends = { how: '503', stores: false, times: 1 }
-    await w.question(false)
-    await w.minutesUntil(() => w.state.tried.length === 1 && w.inDoubt(), 'the notice to be tried')
+    await w.question(true)
+    await w.until(() => w.state.tried.length === 1, 'the card to be tried')
+    w.state.sends = { how: '429', stores: false, times: Infinity }
+    await w.minutesUntil(() => w.state.tried.length === 2, 'the notice to be tried')
     w.answeredInTheWindow()
-    await w.minutesUntil(() => !w.inDoubt(), 'the notice to be dropped')
+    w.state.sends = null
+    await w.minutes(5)
+    assert.deepEqual([w.state.tried.length, w.cards().length, w.notices().length], [2, 0, 0], w.tail())
+  }))
+
+  test('the screen can be read again while the daemon asks whether the server answers: the card, and no notice that there is none', OPTS, play(async (w) => {
+    let asked = false
+    w.state.onReach = async () => {
+      w.state.onReach = null
+      await w.question(true)
+      asked = true
+    }
+    await w.question(false)
+    await w.minutesUntil(() => asked, 'the daemon to ask')
+    await w.until(() => w.cards().length === 1, 'the card')
     await w.minutes(3)
-    assert.deepEqual([w.state.tried.length, w.notices().length], [1, 0], w.tail())
+    assert.deepEqual([w.cards().length, w.notices().length, w.state.tried.length], [1, 0, 1], w.tail())
   }))
 })

@@ -28,6 +28,8 @@ function rig() {
     notifyLost: false,
     /** Chats whose history cannot be read, and how often somebody looked for a notice. */
     unreadable: new Set<string>(), looks: 0,
+    /** Runs right after the chat was read for a notice. */
+    onLooked: (): void => {},
     /** How far the server's clock is ahead of this computer's, in ms, once it is known to differ. */
     serverAhead: null as number | null, reads: 0, notifyCalls: 0, rows: new Map<number, any>() }
   const toldIn: string[] = []
@@ -42,7 +44,9 @@ function rig() {
     said: async (chat, text, after) => {
       state.looks++
       if (state.unreadable.has(chat)) throw new Error('no history')
-      return notices.some((notice, i) => notice === text && toldIn[i] === chat && 1001 + i > after)
+      const found = notices.some((notice, i) => notice === text && toldIn[i] === chat && 1001 + i > after)
+      state.onLooked()
+      return found
     },
     post: async (chat, text, button) => {
       state.attempts++
@@ -693,13 +697,16 @@ test('a notice that came late, after it was looked for and sent again, is found 
   const h = await inDoubt()
   const card = h.intake()
   h.state.notifyError = new Error('503')
+  // the very first one turns up right after the chat was read, before the second one is sent
+  h.state.onLooked = () => {
+    h.state.onLooked = () => {}
+    h.notices.push('something else', (JSON.parse(h.fs.readFile('/agent/account-card.json')!) as { doubt: { text: string } }).doubt.text)
+    h.toldIn.push('12', '12')
+  }
   h.advance()
   await card.tick()
   assert.deepEqual([h.state.looks, h.state.notifyCalls], [1, 2])
-  // the very first one turns up now
   h.state.notifyError = null
-  h.notices.push('something else', (JSON.parse(h.fs.readFile('/agent/account-card.json')!) as { doubt: { text: string } }).doubt.text)
-  h.toldIn.push('12', '12')
   await polls(h, card)
   assert.deepEqual([h.state.notifyCalls, h.notices.length], [2, 2])
 })
@@ -736,7 +743,7 @@ test('a kept notice does not wait for ever for an old main chat that cannot be r
   assert.equal(h.notices.length, 1)
 })
 
-test('a notice is not sent again while the card it speaks of can be used, and not for a question that is over', async () => {
+test('a kept notice that no card can be offered is not sent again once the card stands, and is owed anew when that card is no use', async () => {
   // "I cannot offer the choice here": its one send got a 503, and then the screen can be read.
   const h = rig()
   changeStop(h, { actionable: false })
@@ -836,6 +843,26 @@ test('a kept notice whose question is followed by another one: what arrived is n
       if (!arrived && says) assert.match(h.notices[0]!, says)
     }
   }
+})
+
+test('a kept notice that is dropped with its question does not take the next one along', async () => {
+  const h = rig()
+  const card = h.intake()
+  await card.tick()
+  USED_UP['a teammate tapped it']!.does(h)
+  h.state.notifyLost = true
+  await card.tick()
+  assert.equal(h.notices.length, 1)
+  h.state.notifyLost = false
+  // Behind it waits the answer to the owner's tap on an earlier card, and another question comes up.
+  const receipt = JSON.parse(h.fs.readFile('/agent/account-card.json')!) as { owed: string[] }
+  assert.deepEqual(receipt.owed, ['foreign'])
+  h.fs.writeFile('/agent/account-card.json', JSON.stringify({ ...receipt, owed: ['foreign', 'over'] }))
+  h.stop('b'.repeat(32))
+  await card.tick()
+  await polls(h, card)
+  assert.deepEqual([h.posts.length, h.notices.length], [2, 2])
+  assert.match(h.notices[1]!, /^The question behind that account choice is over/)
 })
 
 test('a stop file that cannot be read ends no question: what is owed is said', async () => {
